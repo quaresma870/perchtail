@@ -13,6 +13,7 @@
     flagHint,
     flagText,
     groupAccess,
+    groupsText,
     holdersByCapability,
     jsonExportName,
     loginMethod,
@@ -130,8 +131,9 @@
   <h1>Access review</h1>
   <p class="hint">
     Who can reach which sources, and with which capabilities, as PerchTail enforces it now: each
-    user's role, sign-in method, last sign-in and two-factor state, and the grant behind every
-    access. Only active users are listed. Viewing or exporting the report is recorded in the audit
+    user's role, groups, sign-in method, last sign-in and two-factor state, and the grant behind
+    every access: the role, a group, the user's own grant or a temporary grant, with its end and
+    reason. Only active users are listed. Viewing or exporting the report is recorded in the audit
     log. Times are shown in your time zone ({browserZone}).
   </p>
 
@@ -225,6 +227,7 @@
             <tr>
               <th>User</th>
               <th>Role</th>
+              <th>Groups</th>
               <th>Sign-in</th>
               <th>Last sign-in ({browserZone})</th>
               <th>MFA</th>
@@ -242,6 +245,7 @@
                   {#if user.display_name}<span class="display-name">{user.display_name}</span>{/if}
                 </td>
                 <td>{user.role.name}</td>
+                <td>{groupsText(user)}</td>
                 <td>{loginMethod(user)}</td>
                 <td class="nowrap">{user.last_login_at ? formatAuditTime(user.last_login_at) : 'Never'}</td>
                 <td>{mfaText(user.mfa)}</td>
@@ -272,7 +276,7 @@
               {#if open}
                 {@const query = accessQueries[user.id] ?? ''}
                 <tr class="access-row">
-                  <td colspan="8">
+                  <td colspan="9">
                     {#if user.access.length === 0}
                       <p class="hint">No access to any source in this report.</p>
                     {:else}
@@ -342,7 +346,7 @@
                     </td>
                     <td>{holder.role.name}</td>
                     <td class="via">
-                      {#each holder.via as v, j (j)}<span>{viaText(v)}</span>{/each}
+                      {#each holder.via as v, j (j)}<span>{viaText(v, formatAuditTime)}</span>{/each}
                     </td>
                   </tr>
                 {/each}

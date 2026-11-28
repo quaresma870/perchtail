@@ -289,8 +289,8 @@ The access report answers who holds what, where, for periodic reviews of access 
 
 **Settings → Access review** shows the report; the tab appears only to roles with **View access report**. The top of the page says when the report on screen was generated and by whom, in your time zone, and a delegated reviewer also sees a note that the report is limited to their scope (see [Delegated reviewers](#delegated-reviewers)). Opening the page, switching views and changing the number of days each generate a new report.
 
-- **By user** lists each user with their role, sign-in method (with the identity-provider group that gave the role, for an SSO account), last sign-in, MFA, global capabilities and flags. The filter box matches usernames, display names and roles; the flag checkboxes keep the users with any of the flags picked. **Access** on a user's row opens their access, grouped by customer and folder, each group collapsed until opened, with a search box that matches customers, folders and sources and opens what matches. Each source shows the user's capabilities on it and the grant that gave them.
-- **By source** lists each source with its customer and folders, and for each capability the users holding it, their role and the grant that gave it. The search box matches sources, customers and folders.
+- **By user** lists each user with their role, groups, sign-in method (with the identity-provider group that gave the role, for an SSO account), last sign-in, MFA, global capabilities and flags. The filter box matches usernames, display names, roles and groups; the flag checkboxes keep the users with any of the flags picked. **Access** on a user's row opens their access, grouped by customer and folder, each group collapsed until opened, with a search box that matches customers, folders and sources and opens what matches. Each source shows the user's capabilities on it and every grant that gave them: their role's, a group's, their own grant or a temporary grant (with whom it was given to, when it ends, in your time zone, and its reason).
+- **By source** lists each source with its customer and folders, and for each capability the users holding it, their role and the grants that gave it. The search box matches sources, customers and folders.
 - **Days without sign-in** (90 by default, 1 to 3650) sets when an account counts as inactive; changing it generates the report again.
 - **Export CSV** and **Export JSON** download the report from the server for the view and number of days on screen, so every export is generated, stamped and audited like any other report; the filters and searches on the page don't apply to the exports.
 
@@ -304,18 +304,25 @@ Only active accounts are listed. For each user:
 |---|---|
 | `username`, `display_name` | The account. Emails are not included. |
 | `role` | The user's role (id and name). |
+| `groups` | The groups the user is in (id and name), by name. |
 | `auth_provider` | `local` or `oidc`. |
 | `sso_role_group` | For an SSO account, the identity-provider group whose mapping gave the role at the user's last sign-in. Empty when no mapping matched, when an administrator changed the role by hand afterwards, and until the user's first sign-in after upgrading to the release that added it. Only this one group name is kept, never the account's other groups. |
 | `last_login_at` | The last sign-in, UTC; empty if the account never signed in. |
 | `mfa` | `enabled` or `disabled` for a local account; `idp` for an SSO account, whose second factor is the identity provider's. |
 | `global_capabilities` | The role's global capabilities; all of them for a super admin. |
 | `flags` | See below. |
-| `reaches_all_sources` | `capabilities`: the capabilities the user holds on every source in the report (the system source aside). `customer_grant_on_every_customer`: whether the role also has a grant on every customer, so that sources added later are reached too. |
+| `reaches_all_sources` | `capabilities`: the capabilities the user holds on every source in the report (the system source aside). `customer_grant_on_every_customer`: whether the user's role, groups, own grants or temporary grants also have a grant on every customer, so that sources added later are reached too. |
 | `access` (`users` view) | One entry per source where the user holds at least one capability: the source, its customer and folders, the `capabilities`, and `via`. |
 
 The `sources` view lists every source in the report, with its customer and folders, and for each user who holds something on it the `capabilities` and `via`. A source nobody holds anything on is listed with no users.
 
-`via` says what decided an access, as a list, so that other ways of holding access can be added later without changing the format. Each entry has `principal_type` (today always `role`), `principal_id` and `principal_name` (the role), and the scope of the grant that decided: `scope_type` (`customer`, `folder` or `source`, or `super_admin` for a super admin, whom no grant decides), `scope_id` and `scope_name`. When the grant sits above what the person generating the report may see, the entry keeps its `scope_type`, has no `scope_id` or `scope_name`, and `above_your_scope` is `true`.
+`via` says what decided an access: one entry for each of the user's principals that gives something there, as a user holds what all of them give together (see [How a grant is chosen](#how-a-grant-is-chosen)). Each entry has:
+
+- `principal_type`: `role`, `group`, `user` (the user's own grants) or `temporary` (one temporary grant);
+- `principal_id` and `principal_name`: the role or group; for own grants the user's id and username; for a temporary grant its id and the name of whom it was given to, the user or a group they are in, which `holder_type` (`user` or `group`) says;
+- `capabilities`: what that principal gives on the source;
+- for a temporary grant, `expires_at` (UTC) and `reason`, the reason it was given; both are empty for the others;
+- the scope of the grant that decided for that principal: `scope_type` (`customer`, `folder` or `source`, or `super_admin` for a super admin, whom no grant decides), `scope_id` and `scope_name`. When the grant sits above what the person generating the report may see, the entry keeps its `scope_type`, has no `scope_id` or `scope_name`, and `above_your_scope` is `true`.
 
 ### Flags
 
@@ -327,6 +334,7 @@ The `sources` view lists every source in the report, with its customer and folde
 | `must_change_password` | An account created with a temporary password that hasn't chosen its own yet. |
 | `inactive` | Never signed in, or not for more than `inactive_days` days. |
 | `reaches_all_sources` | The user holds at least one capability on every source in the report; `reaches_all_sources.capabilities` says which. |
+| `temporary_access` | A temporary grant gives the user something on a source in the report. One outside the reviewer's scope doesn't set it. |
 
 ### Delegated reviewers
 
@@ -335,19 +343,29 @@ A super admin's report covers every user and every source, the built-in applicat
 - only the sources where they hold at least one capability themselves;
 - every active user who holds something on those sources, whatever their own privileges (super admins included), and only the access they hold there;
 - users without any access there only when the reviewer also has **Manage users**;
-- folder names above the reviewer's own grant are left out of a source's path (`folder_path_truncated` is `true`, and the CSV shows `…` in their place), and so are the id and name of a grant scope above it in `via`; `reaches_all_sources` and its customer detail only consider the sources and customers within that scope.
+- folder names above the reviewer's own grant are left out of a source's path (`folder_path_truncated` is `true`, and the CSV shows `…` in their place), and so are the id and name of a grant scope above it in `via`, and a temporary grant's `reason` there, which could name it (the CSV leaves out its `(reason: …)`); `reaches_all_sources` and its customer detail only consider the sources and customers within that scope.
+- `groups` lists only the groups within the reviewer's own access, as the Groups page does (see [Delegated administrators](#delegated-administrators));
 - a source's customer is always shown in its place (`customer_id` and `customer_name`, and the start of `path`), even when the reviewer's grant is on a folder below it, because the reviewer already sees it in the Sources list; a grant on that customer still shows as `above_your_scope` in `via`, without its id or name.
 
 ### CSV columns
 
 The CSV has one row per user and source (**By user**) or per source and user (**By source**). A user without access, or a source without users, gets one row with the other side empty. Lists inside a cell are separated by `; `. A cell starting with a tab, a carriage return or a line feed, or with `=`, `+`, `-`, `@` or their full-width forms (`＝`, `＋`, `－`, `＠`) after any leading spaces, gets a leading `'`, so a spreadsheet doesn't run it as a formula.
 
-- **By user** (`users`): `generated_at`, `generated_by`, `username`, `display_name`, `role`, `auth_provider`, `sso_role_group`, `last_login_at`, `mfa`, `global_capabilities`, `flags`, `source_id`, `source`, `path`, `capabilities`, `via`.
+- **By user** (`users`): `generated_at`, `generated_by`, `username`, `display_name`, `role`, `groups`, `auth_provider`, `sso_role_group`, `last_login_at`, `mfa`, `global_capabilities`, `flags`, `source_id`, `source`, `path`, `capabilities`, `via`.
 - **By source** (`sources`): `generated_at`, `generated_by`, `source_id`, `source`, `path`, `username`, `display_name`, `role`, `capabilities`, `via`.
 
-`path` is the customer and folders, separated by ` / `. `via` reads like `role Operators: folder Web servers`, `role Operators: customer above your scope` or `role Super Admin: super admin`.
+`path` is the customer and folders, separated by ` / `. `groups` lists the user's groups. `via` reads like `role Operators: folder Web servers`, `group Night shift: customer Acme`, `user alice: source web-01` (an own grant), `temporary (user alice) until 2026-12-01T10:00:00Z: source web-01 (reason: INC-42)`, `role Operators: customer above your scope` or `role Super Admin: super admin`.
 
 Every report generated, shown or downloaded, is recorded in the audit log as `access_report.generate`, with the view, format, scope, `inactive_days` and how many users and rows it held, never its content. A request without **View access report** is refused and recorded as `access.denied`.
+
+### Why can this user see a source?
+
+PerchTail can also answer, for one user and one source, the capabilities the user holds there and, for each, the principals that give it, with the same `via` entries as the report and the source's place cut at the caller's scope the same way. It is decided exactly as the report and every request decide. It needs **Manage users** or **View access report**, and answers only:
+
+- about a source the caller holds at least one capability on (any source for a super admin, the built-in application-log source included);
+- about a user the caller may see: with **Manage users**, one within their own access, as on the Users page; with **View access report**, an active user holding something on that source, as in the report.
+
+Anything else answers `404` as a user or source that doesn't exist, recorded as `access.denied` with the reason `source_out_of_reach` or `user_beyond_authority`. The source is checked before the user, so a source outside the caller's reach answers the same whether the user exists or not. Each answer is recorded in the audit log as `access_report.explain`, naming the user and the source, never what it said. The page that shows it comes in a later release.
 
 ## Single sign-on
 

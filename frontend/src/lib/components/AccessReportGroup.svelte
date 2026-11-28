@@ -1,5 +1,6 @@
 <script lang="ts">
   import { viaText, type AccessGroup } from '../access-report'
+  import { formatAuditTime } from '../audit-format'
   import { CAPABILITY_HINTS, CAPABILITY_LABELS } from '../capabilities'
 
   /** One customer or folder of a user's access in Settings -> Access review
@@ -41,7 +42,7 @@
         </span>
         <span class="via">
           {#each entry.via as v, i (i)}
-            <span>{viaText(v)}</span>
+            <span>{viaText(v, formatAuditTime)}</span>
           {/each}
         </span>
       </div>
