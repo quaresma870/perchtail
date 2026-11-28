@@ -28,9 +28,11 @@ summary.md next to run.json and prints it:
   operation, sessions, the incident (with PerchTail's and k6's CPU and
   memory over its window), the server's resources over time (also written
   as timeseries.csv), the trend per hour of the memory as docker stats
-  reports it, of the container's anonymous memory and of the process's
-  (a leak is judged by the last), and a verdict: within the limits, or
-  where not;
+  reports it, of the container's anonymous memory and of the process's,
+  over the whole run and over its steady part (from when the plan reaches
+  its peak; a leak is judged by the process's, on the steady part, and
+  only when that is at least 30 minutes long), and a verdict: within the
+  limits, or where not;
 - per phase, the failed requests the k6 code logged, grouped: TIMEOUT
   (k6's timeout passed), FAILED (no answer for another reason, status 0
   with k6's error, apart; or an unexpected answer outside 2xx, with
@@ -613,6 +615,12 @@ PRODUCTION_OPS = (
     "background",
 )
 LEAK_SHARE_PER_HOUR = 0.05
+# A leak is only judged on at least this much of the run after the rise
+# of users (the steady part).
+LEAK_MIN_STEADY_SECONDS = 30 * 60
+# Without a plan that says when the peak is reached, the steady part
+# starts after this share of the phase.
+STEADY_START_SHARE = 0.2
 
 
 def persona_rows(summary: dict, personas: list[str]) -> list[dict]:
@@ -737,10 +745,8 @@ MEMORY_COLUMNS = {
 }
 
 
-def memory_trend(server: list[dict], name: str = "mem_bytes") -> dict:
-    """A memory column's growth per hour, leaving out the first tenth of
-    the run (start-up and the first sign-ins), as MiB/h and as a share of
-    the median: a steady climb hints at a leak."""
+def memory_points(server: list[dict], name: str) -> list[tuple[float, float]]:
+    """A memory column's (seconds from the first sample, bytes) points."""
     points = []
     t0 = None
     for row in server:
@@ -750,28 +756,70 @@ def memory_trend(server: list[dict], name: str = "mem_bytes") -> dict:
             continue
         t0 = t if t0 is None else t0
         points.append((t - t0, mem))
+    return points
+
+
+def _slope_and_share(points: list[tuple[float, float]]) -> tuple[float | None, float | None]:
+    slope = slope_per_hour(points)
+    median = sorted(p[1] for p in points)[len(points) // 2] if points else None
+    return slope, slope / median if slope is not None and median else None
+
+
+def memory_trend(server: list[dict], name: str = "mem_bytes") -> dict:
+    """A memory column's growth per hour over the whole run, leaving out
+    its first tenth (start-up and the first sign-ins), as MiB/h and as a
+    share of the median."""
+    points = memory_points(server, name)
     if not points:
         return {}
     span = points[-1][0]
-    kept = [p for p in points if p[0] >= span * 0.1]
-    slope = slope_per_hour(kept)
-    median = sorted(p[1] for p in kept)[len(kept) // 2] if kept else None
+    slope, share = _slope_and_share([p for p in points if p[0] >= span * 0.1])
+    return {"column": name, "hours": span / 3600, "slope": slope, "share": share}
+
+
+def steady_start(plan: dict, span: float) -> float:
+    """Seconds from the start after which the load no longer rises: when
+    the production plan reaches its peak (`peak`, the end of its
+    ramp_up_minutes), or else after the first STEADY_START_SHARE of the
+    phase (`span`, its duration in seconds)."""
+    peak = plan.get("peak") or []
+    if peak and peak[0]:
+        return float(peak[0])
+    return float(plan.get("duration") or span) * STEADY_START_SHARE
+
+
+def steady_trend(server: list[dict], name: str, start: float) -> dict:
+    """A memory column's growth per hour from `start` seconds to the end
+    of the run (the steady part), as MiB/h and as a share of its median:
+    a steady climb there hints at a leak. `hours` is the steady part's
+    length, `from_minute` and `to_minute` where it lies."""
+    points = memory_points(server, name)
+    if not points:
+        return {}
+    end = points[-1][0]
+    slope, share = _slope_and_share([p for p in points if p[0] >= start])
     return {
         "column": name,
-        "hours": span / 3600,
+        "from_minute": start / 60,
+        "to_minute": end / 60,
+        "hours": max(0.0, end - start) / 3600,
         "slope": slope,
-        "share": slope / median if slope is not None and median else None,
+        "share": share,
     }
 
 
-def leak_trend(server: list[dict]) -> dict:
-    """The trend a leak is judged by: the first of MEMORY_COLUMNS the
-    collector measured (older runs only have mem_bytes)."""
+def leak_trend(server: list[dict], start: float = 0) -> dict:
+    """The trend a leak is judged by: the steady part (from `start`
+    seconds) of the first of MEMORY_COLUMNS the collector measured (older
+    runs only have mem_bytes)."""
     for name in MEMORY_COLUMNS:
-        trend = memory_trend(server, name)
-        if trend.get("slope") is not None:
-            return trend
+        if memory_trend(server, name).get("slope") is not None:
+            return steady_trend(server, name, start)
     return {}
+
+
+def _steady_judgeable(trend: dict) -> bool:
+    return trend.get("hours", 0) * 3600 >= LEAK_MIN_STEADY_SECONDS
 
 
 def production_verdict(summary: dict, trend: dict, refused: float) -> list[str]:
@@ -787,11 +835,16 @@ def production_verdict(summary: dict, trend: dict, refused: float) -> list[str]:
         for expr, result in metric.get("thresholds", {}).items():
             if not result.get("ok", True):
                 problems.append(f"`{key}` {expr}")
-    if trend.get("share") is not None and trend.get("hours", 0) >= 1:
+    if trend.get("share") is not None and _steady_judgeable(trend):
         if trend["share"] > LEAK_SHARE_PER_HOUR:
             column = trend.get("column")
+            where = (
+                f" from minute {trend['from_minute']:.0f} to {trend['to_minute']:.0f}"
+                if "from_minute" in trend
+                else ""
+            )
             problems.append(
-                f"memory grew {trend['slope'] / MIB:,.1f} MiB per hour "
+                f"memory grew {trend['slope'] / MIB:,.1f} MiB per hour{where} "
                 f"({trend['share'] * 100:.1f} % of its median"
                 + (f", `{column}`" if column else "")
                 + "), a possible leak"
@@ -801,28 +854,50 @@ def production_verdict(summary: dict, trend: dict, refused: float) -> list[str]:
     return problems
 
 
-def memory_trend_lines(server: list[dict], judged: dict) -> list[str]:
-    """Each memory column's trend per hour, and which one the verdict
-    judges a leak by."""
+def _share(trend: dict) -> str:
+    return (
+        f" ({trend['share'] * 100:+.1f} % of its median per hour)"
+        if trend.get("share") is not None
+        else ""
+    )
+
+
+def memory_trend_lines(server: list[dict], judged: dict, start: float = 0) -> list[str]:
+    """Each memory column's trend per hour over the whole run and over its
+    steady part (from `start` seconds), and which one the verdict judges a
+    leak by."""
     out = []
     for column, label in MEMORY_COLUMNS.items():
         trend = memory_trend(server, column)
         if trend.get("slope") is None:
             continue
-        share = (
-            f" ({trend['share'] * 100:+.1f} % of its median per hour)"
-            if trend["share"] is not None
+        steady = steady_trend(server, column, start)
+        steady_text = (
+            f"; steady part, minute {steady['from_minute']:.0f} to {steady['to_minute']:.0f}: "
+            f"{steady['slope'] / MIB:+,.1f} MiB per hour{_share(steady)}"
+            if steady.get("slope") is not None
             else ""
         )
         out.append(
-            f"- `{column}`, {label}: {trend['slope'] / MIB:+,.1f} MiB per hour over "
-            f"{trend['hours']:.1f} h{share}"
-            + ("; the verdict judges a leak by this one" if judged.get("column") == column else "")
+            f"- `{column}`, {label}: whole run, {trend['slope'] / MIB:+,.1f} MiB per hour over "
+            f"{trend['hours']:.1f} h{_share(trend)}{steady_text}"
+            + (
+                "; the verdict judges a leak by its steady part"
+                if judged.get("column") == column
+                else ""
+            )
             + "."
         )
     if not out:
         return []
-    note = "" if judged.get("hours", 0) >= 1 else " Too short a run to judge a leak."
+    if _steady_judgeable(judged) and judged.get("share") is not None:
+        note = ""
+    else:
+        minutes = judged.get("hours", 0) * 60
+        note = (
+            f" The steady part (after the rise of users) is {minutes:.0f} minutes long, "
+            f"under {LEAK_MIN_STEADY_SECONDS // 60} minutes: too short to judge a leak."
+        )
     return [f"Memory trend:{note}", "", *out, ""]
 
 
@@ -859,7 +934,9 @@ def production_markdown(name: str, summary: dict, phase_dir: Path, run: dict) ->
     bucket = 600 if total >= 3 * 3600 else 300 if total >= 3600 else 60
     series = time_series(server, stages, bucket)
     write_series_csv(phase_dir / "timeseries.csv", series)
-    trend = leak_trend(server)
+    stamps = [t for t in (_epoch(r.get("timestamp")) for r in server) if t is not None]
+    start = steady_start(plan, stamps[-1] - stamps[0] if stamps else 0)
+    trend = leak_trend(server, start)
     refused = sum(r["refused"] or 0 for r in series)
     sessions = {
         p: int(_metric(summary, f"sessions{{persona:{p}}}").get("count", 0)) for p in personas
@@ -931,7 +1008,7 @@ def production_markdown(name: str, summary: dict, phase_dir: Path, run: dict) ->
             f"{r['slots_max']:.0f} | {'–' if r['refused'] is None else f'{r["refused"]:.0f}'} |"
         )
     out.append("")
-    out += memory_trend_lines(server, trend)
+    out += memory_trend_lines(server, trend, start)
     problems = production_verdict(summary, trend, refused)
     if problems:
         out.append("**Verdict: not within the limits.** Where:")

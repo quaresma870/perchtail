@@ -1110,7 +1110,78 @@ class MemoryReportTests(unittest.TestCase):
         self.assertIn("`rss_anon_bytes`", lines)
         self.assertIn("`mem_anon_bytes`", lines)
         self.assertIn("`mem_bytes`", lines)
-        self.assertIn("the verdict judges a leak by this one", lines)
+        self.assertIn("the verdict judges a leak by its steady part", lines)
+
+    def series(self, steady_mib_per_minute: float) -> list[dict]:
+        # Two hours as in the production profile: the anonymous memory rises
+        # from 150 to 340 MiB while users arrive (minutes 0 to 31, the plan's
+        # peak), then grows by `steady_mib_per_minute`.
+        rows = []
+        for m in range(121):
+            if m < 31:
+                mib = 150 + 190 * m / 31
+            else:
+                mib = 340 + steady_mib_per_minute * (m - 31)
+            rows.append(
+                {
+                    "timestamp": f"2026-11-28T{10 + m // 60:02d}:{m % 60:02d}:00Z",
+                    "mem_bytes": str(int(mib * 1.5 * MIB)),
+                    "rss_anon_bytes": str(int(mib * MIB)),
+                }
+            )
+        return rows
+
+    PLAN = {"peak": [31 * 60, 91 * 60], "duration": 121 * 60}
+
+    def test_the_rise_of_users_is_not_a_leak(self) -> None:
+        rows = self.series(0)
+        start = report.steady_start(self.PLAN, 120 * 60)
+        self.assertEqual(start, 31 * 60)
+        # Over the whole run the climb looks like a leak...
+        self.assertTrue(
+            any(
+                "possible leak" in p
+                for p in report.production_verdict(
+                    {"metrics": {}}, report.memory_trend(rows, "rss_anon_bytes"), 0
+                )
+            )
+        )
+        # ...but the steady part, which the verdict judges, is flat.
+        trend = report.leak_trend(rows, start)
+        self.assertEqual(trend["column"], "rss_anon_bytes")
+        self.assertAlmostEqual(trend["slope"] / MIB, 0, delta=0.01)
+        self.assertEqual((trend["from_minute"], trend["to_minute"]), (31, 120))
+        self.assertEqual(report.production_verdict({"metrics": {}}, trend, 0), [])
+        lines = "\n".join(report.memory_trend_lines(rows, trend, start))
+        self.assertIn("whole run, +", lines)
+        self.assertIn("steady part, minute 31 to 120: +0.0 MiB per hour", lines)
+        self.assertNotIn("too short", lines)
+
+    def test_a_climb_in_the_steady_part_is_a_leak(self) -> None:
+        rows = self.series(0.5)  # 30 MiB per hour, about 8 % of its median
+        trend = report.leak_trend(rows, report.steady_start(self.PLAN, 120 * 60))
+        self.assertAlmostEqual(trend["slope"] / MIB, 30, delta=0.1)
+        problems = report.production_verdict({"metrics": {}}, trend, 0)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("from minute 31 to 120", problems[0])
+        self.assertIn("possible leak", problems[0])
+
+    def test_a_short_steady_part_is_not_judged(self) -> None:
+        # The steady part is 29 minutes long: no verdict, even with a climb.
+        rows = self.series(2)[:61]
+        trend = report.leak_trend(rows, 31 * 60)
+        self.assertGreater(trend["share"], report.LEAK_SHARE_PER_HOUR)
+        self.assertEqual(report.production_verdict({"metrics": {}}, trend, 0), [])
+        lines = "\n".join(report.memory_trend_lines(rows, trend, 31 * 60))
+        self.assertIn("29 minutes long, under 30 minutes: too short to judge a leak", lines)
+        # Exactly 30 minutes is enough.
+        enough = report.leak_trend(self.series(2)[:62], 31 * 60)
+        self.assertTrue(report.production_verdict({"metrics": {}}, enough, 0))
+
+    def test_without_a_peak_the_first_fifth_is_left_out(self) -> None:
+        self.assertEqual(report.steady_start({}, 100 * 60), 20 * 60)
+        self.assertEqual(report.steady_start({"duration": 50 * 60}, 100 * 60), 10 * 60)
+        self.assertEqual(report.steady_start({"peak": [0, 0]}, 100 * 60), 20 * 60)
 
     def test_the_incident_window_shows_k6_next_to_perchtail(self) -> None:
         run_info = {"phases": [{"name": "production", "started": "2026-11-26T10:00:00Z"}]}
