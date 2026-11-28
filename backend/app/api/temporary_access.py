@@ -7,6 +7,12 @@ it has been removed (app/auth/rbac.py, `UserAccessLookup` only loads the
 ones still running). The `temporary_access_expiry` job deletes the expired
 ones every minute, recording `access.expired` for each.
 
+Temporary access is given only while the `temporary_access_enabled` system
+setting is on (off by default). Turning it off revokes the running grants the
+super admin picks (app/api/system_settings.py, `_revoke_on_disable`); the
+others keep giving access until they end, and can still be listed and
+revoked: access is resolved without reading the setting.
+
 Authority follows a user's own grants (app/api/groups.py,
 app/api/users.py): the user or group within the actor's authority, the
 grant within what the actor holds at that scope (never counting the
@@ -76,6 +82,12 @@ GROUP_NOT_FOUND = "Group not found"
 INACTIVE_USER = "That user is deactivated: temporary access can't be given to them"
 
 GROUP_BEYOND_REASON = "group_beyond_authority"
+
+TEMPORARY_ACCESS_DISABLED = "temporary_access_disabled"
+DISABLED_MESSAGE = (
+    "Temporary access is turned off. A super admin can turn it on under"
+    " Settings → Sign-in security."
+)
 
 MAX_REASON_CHARS = 500
 
@@ -200,6 +212,28 @@ def _outside_purview(session: Session, actor: User, grant: TemporaryGrant) -> st
     )
 
 
+def _require_enabled(session: Session, actor: User) -> None:
+    """No temporary access is given while the `temporary_access_enabled`
+    setting is off: 409 `temporary_access_disabled`, audited as
+    `access.denied` with that reason. Listing and revoking go on, and the
+    grants already given run to their end."""
+    if system_settings.get_bool(session, "temporary_access_enabled"):
+        return
+    record_audit_event(
+        session,
+        user_id=actor.id,
+        action="access.denied",
+        target_type=None,
+        target_id=None,
+        metadata={"attempted": "POST /temporary-access", "reason": TEMPORARY_ACCESS_DISABLED},
+    )
+    session.commit()
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"message": DISABLED_MESSAGE, "error_code": TEMPORARY_ACCESS_DISABLED},
+    )
+
+
 def _require_duration(session: Session, expires_at: datetime, now: datetime) -> None:
     """In the future, and no further than the longest temporary access the
     system settings allow. Refused with 422, not audited: it's a value out of
@@ -269,6 +303,7 @@ def create_temporary_access(
     user: User = Depends(require_manage_users),
     session: Session = Depends(get_session),
 ):
+    _require_enabled(session, user)
     now = utcnow()
     _require_duration(session, payload.expires_at, now)
     target_user = group = None

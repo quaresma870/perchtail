@@ -296,10 +296,11 @@ A super admin also has **End every other session**, which signs out every accoun
 
 #### Temporary access
 
-This setting isn't shown on the page yet.
+These settings aren't shown on the page yet.
 
 | Key | On screen | Default | Accepted values | Effect |
 |---|---|---|---|---|
+| `temporary_access_enabled` | — | off | on, off | Whether administrators can give temporary access ([admin-guide.md](admin-guide.md#temporary-access)). Off on every install, new or upgraded. While it is off, giving temporary access is refused (HTTP 409, error code `temporary_access_disabled`, audited as `access.denied`); the active list and **Revoke** keep working. Turning it off takes, in the same request, the active temporary grants to revoke at once (`revoke_temporary_grant_ids`: all, some or none of them; none when left out). Each one revoked is recorded as `access.revoked` with the reason `feature_disabled`, in the same transaction as the change; an id that isn't an active temporary grant (unknown, or already ended) is skipped. The ones not picked keep giving access until they end and can still be revoked. The list is refused (HTTP 422) in any request that doesn't turn the setting off. Turning it on changes nothing else. Only a super admin can change it, either way (`access.denied`, reason `temporary_access_changed`, for anyone else). |
 | `temporary_access_max_hours` | — | `168` | 1 to 2160 hours | The longest temporary access an administrator may give ([admin-guide.md](admin-guide.md#temporary-access)): its end can be at most this many hours ahead. Lowering it doesn't shorten temporary access already given. Whoever manages system settings can change it. |
 
 While **Require MFA for local accounts** is off, the system settings pages show "Two-factor authentication isn't required of every local account." at the top.

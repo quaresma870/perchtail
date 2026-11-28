@@ -10,12 +10,13 @@ from app import backup, key_strength, password_policy, system_settings
 from app.api.auth import get_current_active_user
 from app.audit import record_audit_event
 from app.auth import password_reset
-from app.auth.models import GlobalCapability, User
-from app.auth.rbac import forbidden, require_global_capability
+from app.auth.models import GlobalCapability, TemporaryGrant, User
+from app.auth.rbac import forbidden, record_temporary_revoked, require_global_capability
 from app.config import get_settings
 from app.db import TLS_ADVICE, database_tls_not_verified, get_session
 from app.models import Protocol, Source
 from app.source_roots import HARD_MAX_ROOTS, max_roots
+from app.timeutils import utcnow
 
 router = APIRouter(prefix="/system-settings", tags=["system-settings"])
 
@@ -84,6 +85,8 @@ class SystemSettingsPublic(BaseModel):
     # unused session lasts (0 = no limit).
     password_context_words: list[str]
     session_idle_minutes: int
+    # Temporary access (#247): changed by super admins only.
+    temporary_access_enabled: bool
     # The longest temporary access an admin may give, in hours (#247).
     temporary_access_max_hours: int
     # Why it can't be turned on or doesn't work now (email not set up and
@@ -128,6 +131,10 @@ AUDIT_RETENTION_MIN_DAYS = 90
 # Settings whose value is a secret: the audit entry says they changed,
 # never what to.
 SECRET_SETTINGS: frozenset[str] = frozenset()
+
+
+# The most temporary grants one request turning temporary access off can name.
+MAX_REVOKE_TEMPORARY_GRANTS = 10_000
 
 
 class SystemSettingsUpdate(BaseModel):
@@ -201,6 +208,15 @@ class SystemSettingsUpdate(BaseModel):
     password_context_words: list[str] | None = Field(default=None, max_length=200)
     # 0 = no limit; otherwise at least 5 minutes (checked in the endpoint).
     session_idle_minutes: int | None = Field(default=None, ge=0, le=SESSION_IDLE_MAX_MINUTES)
+    # Super admins only, either way (_check_temporary_access).
+    temporary_access_enabled: bool | None = None
+    # Not a setting: the temporary grants to revoke as the request turns
+    # temporary access off (422 in any other request). Empty or left out,
+    # none is; an id that isn't a running temporary grant is skipped. The
+    # ones not named run to their end (_revoke_on_disable).
+    revoke_temporary_grant_ids: list[int] | None = Field(
+        default=None, max_length=MAX_REVOKE_TEMPORARY_GRANTS
+    )
     # 1 hour to 90 days; temporary access already given keeps its expiry.
     temporary_access_max_hours: int | None = Field(
         default=None, ge=TEMPORARY_ACCESS_MIN_HOURS, le=TEMPORARY_ACCESS_MAX_HOURS
@@ -352,7 +368,9 @@ def update_system_settings(
     # set_int/set_bool, which would stringify it into a value the getters
     # can't parse back (int("None") raises) on every read after this.
     changed = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    revoke_ids = changed.pop("revoke_temporary_grant_ids", None)
     before = _read_all(session).model_dump()
+    _check_temporary_access(user, before["temporary_access_enabled"], changed, revoke_ids)
     _check_redaction_settings(user, changed)
     _check_audit_retention(user, before["audit_retention_days"], changed)
     _check_audit_folder_listings(user, before["audit_folder_listings"], changed)
@@ -413,6 +431,8 @@ def update_system_settings(
     # needs right away, not at each account's next change (#245).
     if "password_history" in changed:
         password_policy.trim_all_history(session, changed["password_history"])
+    if revoke_ids is not None:
+        _revoke_on_disable(session, user, revoke_ids)
     record_audit_event(
         session,
         user_id=user.id,
@@ -548,6 +568,48 @@ def _check_password_reset(user: User, before: dict, changed: dict) -> None:
         )
     if changed.get("password_reset_enabled") is True and before["password_reset_unavailable"]:
         raise HTTPException(status_code=422, detail=before["password_reset_unavailable"])
+
+
+def _check_temporary_access(
+    user: User, current: bool, changed: dict, revoke_ids: list[int] | None
+) -> None:
+    """Whether temporary access can be given is a super admin's call, both
+    ways (#247). The grants to revoke are only taken in the request that
+    turns it off."""
+    value = changed.get("temporary_access_enabled")
+    if value is not None and value != current and not user.role.is_super_admin:
+        raise forbidden(
+            "Only a super admin can turn temporary access on or off",
+            reason="temporary_access_changed",
+            user=user,
+        )
+    if revoke_ids is not None and not (current and value is False):
+        raise HTTPException(
+            status_code=422,
+            detail="Temporary access to revoke is only taken when turning temporary access off",
+        )
+
+
+def _revoke_on_disable(session: Session, user: User, revoke_ids: list[int]) -> None:
+    """Deletes each running temporary grant named in `revoke_ids`, recording
+    `access.revoked` (reason `feature_disabled`) by the super admin who turned
+    temporary access off, in the request's transaction. An id that isn't a
+    temporary grant, or names one that has expired, is skipped: the expiry
+    job records those. The grants not named run to their end."""
+    wanted = set(revoke_ids)
+    if not wanted:
+        return
+    running = session.exec(
+        select(TemporaryGrant)
+        .where(TemporaryGrant.expires_at > utcnow())
+        .order_by(TemporaryGrant.id)
+    ).all()
+    for grant in running:
+        if grant.id in wanted:
+            record_temporary_revoked(
+                session, actor_user_id=user.id, grant=grant, reason="feature_disabled"
+            )
+            session.delete(grant)
 
 
 def _check_require_mfa(user: User, current: bool, changed: dict) -> None:

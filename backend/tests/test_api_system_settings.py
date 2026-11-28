@@ -75,6 +75,8 @@ _DEFAULTS = {
     "password_reset_minutes": 30,
     "password_context_words": [],
     "session_idle_minutes": 60,
+    # Off by default on every install (#247).
+    "temporary_access_enabled": False,
     "temporary_access_max_hours": 168,
     "password_reset_unavailable": "Set up email under Settings → Email and turn it on first",
 }
