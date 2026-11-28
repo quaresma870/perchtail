@@ -114,7 +114,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          gh release download --repo "$GITHUB_REPOSITORY" --pattern 'perchtail-agent-*' --dir bin
+          # Only the binaries: the release also carries the agent's SBOM,
+          # which govulncheck can't read.
+          gh release download --repo "$GITHUB_REPOSITORY" --dir bin             --pattern 'perchtail-agent-*-linux-amd64'             --pattern 'perchtail-agent-*-linux-arm64'             --pattern 'perchtail-agent-*-windows-amd64.exe'
           status=0
           for f in bin/*; do
             echo "== $f"
