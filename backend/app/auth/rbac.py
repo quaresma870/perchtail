@@ -953,29 +953,36 @@ def record_temporary_revoked(
     session: Session, *, actor_user_id: int | None, grant: TemporaryGrant, reason: str
 ) -> None:
     """The `access.revoked` entry of a temporary grant ended before it
-    expired. Doesn't commit."""
-    if grant.user_id is not None:
-        principal_type, principal_id = PRINCIPAL_USER, grant.user_id
-    else:
-        principal_type, principal_id = PRINCIPAL_GROUP, grant.group_id
+    expired, with why it ended (`reason`). Doesn't commit."""
     record_audit_event(
         session,
         user_id=actor_user_id,
         action="access.revoked",
         target_type="temporary_grant",
         target_id=grant.id,
-        metadata={
-            "temporary_grant_id": grant.id,
-            "principal_type": principal_type,
-            "principal_id": principal_id,
-            "scope_type": str(grant.scope_type),
-            "scope_id": grant.scope_id,
-            "capabilities": [str(c) for c in Capability if c in (grant.capabilities or [])],
-            "expires_at": grant.expires_at.isoformat(timespec="seconds") + "Z",
-            "granted_by": grant.created_by_id,
-            "reason": reason,
-        },
+        metadata={**temporary_grant_metadata(grant), "reason": reason},
     )
+
+
+def temporary_grant_metadata(grant: TemporaryGrant) -> dict:
+    """What the audit entries of a temporary grant record about it: who holds
+    it, where, what, until when (UTC), who gave it and the reason it was
+    given (`grant_reason`)."""
+    if grant.user_id is not None:
+        principal_type, principal_id = PRINCIPAL_USER, grant.user_id
+    else:
+        principal_type, principal_id = PRINCIPAL_GROUP, grant.group_id
+    return {
+        "temporary_grant_id": grant.id,
+        "principal_type": principal_type,
+        "principal_id": principal_id,
+        "scope_type": str(grant.scope_type),
+        "scope_id": grant.scope_id,
+        "capabilities": [str(c) for c in Capability if c in (grant.capabilities or [])],
+        "expires_at": grant.expires_at.isoformat(timespec="seconds") + "Z",
+        "granted_by": grant.created_by_id,
+        "grant_reason": grant.reason,
+    }
 
 
 def require_capability(capability: Capability, get_current_user: Callable[..., User]):

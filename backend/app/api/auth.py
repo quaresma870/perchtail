@@ -1,5 +1,6 @@
 import math
 import secrets
+from datetime import datetime
 from typing import NoReturn
 
 from fastapi import (
@@ -16,6 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from app import (
@@ -27,14 +29,20 @@ from app import (
     request_context,
 )
 from app.audit import record_audit_event
+from app.audit_labels import scope_name
 from app.auth import mfa, mfa_policy, password_reset
 from app.auth.models import (
     AuthProviderType,
     AuthSession,
+    Capability,
     GlobalCapability,
     Role,
+    ScopeType,
     SSOProviderConfig,
+    TemporaryGrant,
     User,
+    UserGroup,
+    UserGroupMember,
 )
 from app.auth.providers.local import (
     LocalPasswordProvider,
@@ -558,6 +566,74 @@ def logout(
 @router.get("/me", response_model=UserPublic)
 def me(user: User = Depends(get_current_user), session: Session = Depends(get_session)):
     return UserPublic.from_user(user, session)
+
+
+class MyGroup(BaseModel):
+    id: int
+    name: str
+    description: str | None
+
+
+class MyTemporaryAccess(BaseModel):
+    id: int
+    # The group it was given to, when it wasn't given to the user directly.
+    group_id: int | None
+    group_name: str | None
+    scope_type: ScopeType
+    scope_id: int
+    scope_name: str | None
+    capabilities: list[Capability]
+    # Naive UTC, like every other time in the API.
+    expires_at: datetime
+    reason: str
+
+
+class MyAccess(BaseModel):
+    groups: list[MyGroup]
+    temporary_access: list[MyTemporaryAccess]
+
+
+@router.get("/me/access", response_model=MyAccess)
+def my_access(
+    user: User = Depends(get_current_active_user), session: Session = Depends(get_session)
+):
+    """The groups the user is in and the temporary access they hold, given
+    to them or to one of their groups, that hasn't expired (#247): for My
+    profile. Read-only."""
+    groups = session.exec(
+        select(UserGroup)
+        .join(UserGroupMember, UserGroupMember.group_id == UserGroup.id)
+        .where(UserGroupMember.user_id == user.id)
+        .order_by(UserGroup.name)
+    ).all()
+    group_names = {group.id: group.name for group in groups}
+    held_by = TemporaryGrant.user_id == user.id
+    if group_names:
+        held_by = or_(held_by, TemporaryGrant.group_id.in_(list(group_names)))
+    grants = session.exec(
+        select(TemporaryGrant)
+        .where(held_by, TemporaryGrant.expires_at > utcnow())
+        .order_by(TemporaryGrant.expires_at, TemporaryGrant.id)
+    ).all()
+    return MyAccess(
+        groups=[
+            MyGroup(id=group.id, name=group.name, description=group.description) for group in groups
+        ],
+        temporary_access=[
+            MyTemporaryAccess(
+                id=grant.id,
+                group_id=grant.group_id,
+                group_name=group_names.get(grant.group_id) if grant.group_id else None,
+                scope_type=grant.scope_type,
+                scope_id=grant.scope_id,
+                scope_name=scope_name(session, grant.scope_type, grant.scope_id),
+                capabilities=[c for c in Capability if c in (grant.capabilities or [])],
+                expires_at=grant.expires_at,
+                reason=grant.reason,
+            )
+            for grant in grants
+        ],
+    )
 
 
 @router.post("/change-password", response_model=UserPublic)

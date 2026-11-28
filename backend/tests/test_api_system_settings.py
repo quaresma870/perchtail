@@ -75,6 +75,7 @@ _DEFAULTS = {
     "password_reset_minutes": 30,
     "password_context_words": [],
     "session_idle_minutes": 60,
+    "temporary_access_max_hours": 168,
     "password_reset_unavailable": "Set up email under Settings → Email and turn it on first",
 }
 
@@ -420,6 +421,11 @@ def test_name_index_interval_is_kept_between_5_minutes_and_a_day(session, client
         ({"backup_interval_hours": 168}, 200),
         ({"backup_interval_hours": -1}, 422),
         ({"backup_interval_hours": 169}, 422),
+        # The longest temporary access (#247): 1 hour to 90 days.
+        ({"temporary_access_max_hours": 1}, 200),
+        ({"temporary_access_max_hours": 2160}, 200),
+        ({"temporary_access_max_hours": 0}, 422),
+        ({"temporary_access_max_hours": 2161}, 422),
     ],
 )
 def test_limits_are_kept_within_their_ranges(session, client_for, payload, status):

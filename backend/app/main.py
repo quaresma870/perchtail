@@ -46,6 +46,8 @@ from app.api.smtp_settings import router as smtp_settings_router
 from app.api.sources import router as sources_router
 from app.api.sso import router as sso_router
 from app.api.system_settings import router as system_settings_router
+from app.api.temporary_access import register_expiry_job as register_temporary_access_expiry
+from app.api.temporary_access import router as temporary_access_router
 from app.api.updates import router as updates_router
 from app.api.users import router as users_router
 from app.audit_hash_chain import (
@@ -496,6 +498,9 @@ async def _started(app: FastAPI, settings, database_lock=None):
     # hours on a new install; an install upgraded from before 0.7.0 keeps 0
     # (app/system_settings.py, backup_interval_hours).
     register_job(scheduler, "backup", "Scheduled backup", run_scheduled_backup, BACKUP_TICK)
+    # Temporary access (#247): every minute, removes the temporary grants
+    # whose time has passed (they already gave nothing) and audits each.
+    register_temporary_access_expiry(scheduler)
     register_db_upkeep_jobs(scheduler)
     # PostgreSQL (#306): the one-instance lock in the database is checked
     # every minute and taken again if its connection was lost.
@@ -543,6 +548,7 @@ app.include_router(sources_router)
 app.include_router(rules_router)
 app.include_router(roles_router)
 app.include_router(groups_router)
+app.include_router(temporary_access_router)
 app.include_router(users_router)
 app.include_router(sso_router)
 app.include_router(agent_ws_router)

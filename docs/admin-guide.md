@@ -220,10 +220,10 @@ A delegated administrator is someone with **Manage users**, **Manage roles** or 
 - They can't create or edit a super-admin role.
 - They can only assign a role, create a user with it, duplicate it or map an SSO group to it when the whole role is within their own access.
 - They can't reset the password of, deactivate or edit a user whose access reaches beyond their own: the user's role, groups, own grants and active temporary grants all count. Their own account is always within reach (changing their own role is refused on its own).
-- They can't reset the password of, deactivate, change the role of, add to or remove from a group, or change the own grants of a user whose role has **Manage users** or **Manage roles**, even within their own access: only a super admin can. The refusal is recorded in the audit log as `access.denied` with the reason `peer_admin`.
+- They can't reset the password of, deactivate, change the role of, add to or remove from a group, change the own grants of, or give or revoke temporary access for a user whose role has **Manage users** or **Manage roles**, even within their own access: only a super admin can. The refusal is recorded in the audit log as `access.denied` with the reason `peer_admin`.
 - They only see the roles within their own access: the others are left out of the roles list and the role pickers, and opening one, or its grants, answers as if the role didn't exist. In **Users**, a user holding such a role shows it by id and can't be changed.
 - The same goes for groups: they only see, change, duplicate or delete a group whose grants are all within their own access, and only add a grant to a group or to a user when it is within it. A change that would take the group or the user beyond it (removing a narrower grant can widen a broader one) is refused and undone.
-- They can't change a group they are in, add themselves to a group or remove themselves from one, or change their own grants: that would change their own access. The refusal is recorded in the audit log as `access.denied` with the reason `own_access`.
+- They can't change a group they are in, add themselves to a group or remove themselves from one, change their own grants, or give or revoke temporary access for themselves or a group they are in: that would change their own access. The refusal is recorded in the audit log as `access.denied` with the reason `own_access`.
 
 The **Target** list of the role editor lists the customers and folders within the delegated administrator's own reach, and the sources they can view.
 
@@ -248,6 +248,22 @@ Besides their one role, a user can be in any number of **groups** and can have *
 - Deleting a group deletes its grants, its memberships and its temporary grants; each temporary grant that was still active is recorded in the audit log as `access.revoked` with the reason `group_deleted`.
 - A user's own grants are managed with **Manage users**, like their role.
 - Each change is recorded in the audit log (`group.*`, `group_grant.*`, `group_member.*`, `user_grant.*`, see [audit-events.md](audit-events.md)).
+
+### Temporary access
+
+An administrator with **Manage users** can give a user or a group access to a customer, folder or source for a limited time, for an incident or a ticket, without changing any role or group.
+
+- Temporary access names one user or one group, a customer, folder or source, at least one capability, the date and time it ends and a **reason** (1 to 500 characters, required). It only adds to what the user or the group's members hold, and gives everything below its scope, like any grant; several can be given on the same scope.
+- The end must be in the future and no further than the longest temporary access allowed, `temporary_access_max_hours` (168 hours, 7 days, by default; 1 to 2160 hours), see [configuration.md](configuration.md#settings--sign-in-security). Lowering it doesn't shorten temporary access already given.
+- It can't be given to a deactivated user. A group with no members can be given it; whoever joins the group before it ends holds it too.
+- No temporary access reaches the built-in application-log source.
+- The administrator gives no more than they hold themselves at that scope and below, counting their role, groups and own grants but never their own temporary access, and only to a user or group within their own access. Short of a super admin, nobody gives temporary access to themselves or to a group they are in, nor to a user whose role has **Manage users** or **Manage roles** (`own_access`, `peer_admin`).
+- The list of active temporary access shows, to whoever has **Manage users**, the ones whose customer, folder or source they reach and whose user or group is within their own access, soonest to end first, with who gave each and why. A super admin sees them all.
+- **Revoke** ends one at once. The same limits apply: nobody but a super admin revokes their own temporary access or a group's they are in, or that of a user whose role has **Manage users** or **Manage roles**.
+- When the time is up, it gives nothing more, on the very next request, whether or not it has been cleaned up yet: a download already being sent finishes, the next poll of a Tail is refused. Every minute, the `temporary_access_expiry` job deletes the ones that have ended.
+- There is no extending: revoke it and give a new one, with its own reason.
+- Deleting the customer, folder or source, or the group, ends the temporary access on it.
+- Every step is recorded in the audit log: `access.temporary_granted`, `access.revoked` and `access.expired`, each with the reason it was given (see [audit-events.md](audit-events.md)).
 
 ## Users
 

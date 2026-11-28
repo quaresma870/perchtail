@@ -147,6 +147,10 @@ INT_DEFAULTS: dict[str, str] = {
     # A session unused for this long, in minutes, ends (app/auth/sessions.py);
     # 0 turns it off, otherwise 5 to 720.
     "session_idle_minutes": "60",
+    # The longest temporary access an admin may give (#247,
+    # app/api/temporary_access.py), in hours, 1 to 2160. Lowering it doesn't
+    # shorten temporary access already given.
+    "temporary_access_max_hours": "168",
 }
 
 # Lists of words, stored one per line. A missing key is an empty list.

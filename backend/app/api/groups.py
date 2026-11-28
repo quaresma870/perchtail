@@ -233,9 +233,7 @@ def require_changed_user_within_authority(session: Session, actor: User, user: U
         raise forbidden(ROLE_BEYOND_AUTHORITY, reason="user_beyond_authority", user=actor)
 
 
-def _require_changed_group_within_authority(
-    session: Session, actor: User, group: UserGroup
-) -> None:
+def require_changed_group_within_authority(session: Session, actor: User, group: UserGroup) -> None:
     """As rbac.require_changed_role_within_authority, for a group: the whole
     group as it now stands, since removing or narrowing one grant can widen
     what another reaches. On refusal the change is rolled back."""
@@ -245,7 +243,7 @@ def _require_changed_group_within_authority(
         raise forbidden(GROUP_BEYOND_AUTHORITY, reason="group_beyond_authority", user=actor)
 
 
-def _is_member(session: Session, group_id: int, user_id: int) -> bool:
+def is_member(session: Session, group_id: int, user_id: int) -> bool:
     return (
         session.exec(
             select(UserGroupMember.id).where(
@@ -283,7 +281,7 @@ def _get_editable_group(session: Session, actor: User, group_id: int) -> UserGro
     own access."""
     group = _get_group(session, group_id)
     _require_group_within_authority(session, actor, group)
-    if not actor.role.is_super_admin and _is_member(session, group.id, actor.id):
+    if not actor.role.is_super_admin and is_member(session, group.id, actor.id):
         raise forbidden(OWN_ACCESS_REFUSED, reason="own_access", user=actor)
     return group
 
@@ -510,7 +508,7 @@ def duplicate_group(
             copies.append(copy)
         # Checked before anything is recorded: a refused copy leaves no audit
         # row behind.
-        _require_changed_group_within_authority(session, user, new_group)
+        require_changed_group_within_authority(session, user, new_group)
         _record_group_created(session, user, new_group, duplicated_from=source_group.id)
         for copy in copies:
             _record_grant_created(session, user, copy)
@@ -566,7 +564,7 @@ def create_group_grant(
     try:
         grant = GroupGrant(capabilities=list(payload.capabilities), **scope)
         session.add(grant)
-        _require_changed_group_within_authority(session, user, group)
+        require_changed_group_within_authority(session, user, group)
         _record_grant_created(session, user, grant)
         session.commit()
     except IntegrityError:
@@ -609,7 +607,7 @@ def update_group_grant(
     )
     grant.capabilities = list(payload.capabilities)
     session.add(grant)
-    _require_changed_group_within_authority(session, user, group)
+    require_changed_group_within_authority(session, user, group)
     record_audit_event(
         session,
         user_id=user.id,
@@ -637,7 +635,7 @@ def delete_group_grant(
     # flushes the delete.
     labels = audit_labels(session, "group_grant", grant.id, metadata)
     session.delete(grant)
-    _require_changed_group_within_authority(session, user, group)
+    require_changed_group_within_authority(session, user, group)
     record_audit_event(
         session,
         user_id=user.id,
@@ -704,7 +702,7 @@ def add_group_member(
     """Adds the user to the group; nothing changes (and nothing is recorded)
     when they are in it already."""
     group, target = _get_member_change(session, user, group_id, user_id)
-    if _is_member(session, group.id, target.id):
+    if is_member(session, group.id, target.id):
         return
     try:
         session.add(UserGroupMember(group_id=group.id, user_id=target.id))
@@ -715,7 +713,7 @@ def add_group_member(
         # Added by a concurrent request after the check above
         # (uq_groupmember): the outcome asked for is there.
         session.rollback()
-        if not _is_member(session, group.id, target.id):
+        if not is_member(session, group.id, target.id):
             raise
 
 
