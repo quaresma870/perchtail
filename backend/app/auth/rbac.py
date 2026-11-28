@@ -1,15 +1,31 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Protocol
 
 from fastapi import Depends, HTTPException, status
+from sqlalchemy import event, or_
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, select
 
 from app import request_context
 from app.audit import record_audit_event
-from app.auth.models import Capability, GlobalCapability, Role, RoleGrant, ScopeType, User
+from app.auth.models import (
+    Capability,
+    GlobalCapability,
+    GroupGrant,
+    Role,
+    RoleGrant,
+    ScopeType,
+    TemporaryGrant,
+    User,
+    UserGrant,
+    UserGroup,
+    UserGroupMember,
+)
 from app.db import get_session
 from app.models import Folder, Source
+from app.timeutils import utcnow
 
 
 class PermissionDenied(HTTPException):
@@ -56,72 +72,54 @@ def concealed(detail, *, reason: str, user: User | None = None) -> ConcealedDeni
     return ConcealedDenial(detail, reason=reason)
 
 
-def _find_grant(session: Session, *, role_id: int, scope_type: ScopeType, scope_id: int):
-    return session.exec(
-        select(RoleGrant).where(
-            RoleGrant.role_id == role_id,
-            RoleGrant.scope_type == scope_type,
-            RoleGrant.scope_id == scope_id,
-        )
-    ).first()
-
-
 # --- Grant resolution ------------------------------------------------------
 #
-# `resolve_access` is the one function that decides what a principal holds
-# on a source (or at a folder or customer): `resolve_capability` and the
-# access report (app/access_report.py) both use it. It reads grants and the
-# folder tree through a `GrantLookup`, so the same decision runs against
-# the database (one query at a time, `DbGrantLookup`) or against a snapshot
-# loaded once (the access report's), and it returns where the decision came
-# from (`AccessVia`) along with the capabilities.
-
-
-class GrantLookup(Protocol):
-    def find_grant(
-        self, *, role_id: int, scope_type: ScopeType, scope_id: int
-    ) -> RoleGrant | None: ...
-
-    def folder_parent(self, folder_id: int) -> int | None: ...
-
-
-class DbGrantLookup:
-    """`GrantLookup` over the database, one query per step."""
-
-    def __init__(self, session: Session) -> None:
-        self.session = session
-
-    def find_grant(self, *, role_id: int, scope_type: ScopeType, scope_id: int):
-        return _find_grant(self.session, role_id=role_id, scope_type=scope_type, scope_id=scope_id)
-
-    def folder_parent(self, folder_id: int) -> int | None:
-        return self.session.get(Folder, folder_id).parent_folder_id
-
+# A user's access is the union of what each of their principals gives: their
+# role, each group they are in, their own grants and each of their temporary
+# grants that hasn't expired (`resolve_user_access`). What one principal
+# gives is decided by `resolve_access`, today's rule: its most specific grant
+# decides alone, even when that grant holds less than a broader one of the
+# same principal. No principal ever takes away what another gives.
+#
+# Grants and the folder tree are read through a `GrantLookup`, so the same
+# decision runs against the database (`UserAccessLookup`, loaded once per
+# request in a fixed number of queries; `DbGrantLookup`, one query per step)
+# or against a snapshot loaded once (the access report's). Every decision
+# says where it came from (`AccessVia`) along with the capabilities.
 
 PRINCIPAL_ROLE = "role"
+PRINCIPAL_GROUP = "group"
+PRINCIPAL_USER = "user"
+PRINCIPAL_TEMPORARY = "temporary"
 # `AccessVia.scope_type` of a super admin's access, which no grant decides.
 VIA_SUPER_ADMIN = "super_admin"
 
 
 @dataclass(frozen=True)
 class Principal:
-    """Who access is resolved for. Today only a role (`PRINCIPAL_ROLE`):
-    every user holding a role has exactly its access."""
+    """Who holds grants: a role, a group, a user's own grants (`principal_id`
+    is the user's id) or one temporary grant (its id). Only a role can be a
+    super admin."""
 
     principal_type: str
     principal_id: int
     is_super_admin: bool = False
+    # A temporary grant's expiry, naive UTC.
+    expires_at: datetime | None = None
 
 
 @dataclass(frozen=True)
 class AccessVia:
-    """What decided an access: the principal, and the scope of its grant
-    that decided it, or `VIA_SUPER_ADMIN` with no scope id."""
+    """What decided an access: the principal, the scope of its grant that
+    decided it (or `VIA_SUPER_ADMIN` with no scope id), what that principal
+    gives there and, for a temporary grant, when it expires."""
 
     principal_type: str
     principal_id: int
     scope_type: str
     scope_id: int | None
+    capabilities: frozenset[Capability] = frozenset()
+    expires_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +133,232 @@ NO_ACCESS = AccessDecision(capabilities=frozenset())
 
 def role_principal(role: Role) -> Principal:
     return Principal(PRINCIPAL_ROLE, role.id, is_super_admin=role.is_super_admin)
+
+
+def temporary_principal(grant: TemporaryGrant) -> Principal:
+    return Principal(PRINCIPAL_TEMPORARY, grant.id, expires_at=grant.expires_at)
+
+
+@dataclass(frozen=True)
+class UserPrincipals:
+    """Every principal of one user: their role, their groups, their own
+    grants and their temporary grants (the user's and their groups') that
+    hadn't expired when these were gathered."""
+
+    role: Principal
+    groups: tuple[Principal, ...] = ()
+    user: Principal | None = None
+    temporary: tuple[Principal, ...] = ()
+
+    @property
+    def is_super_admin(self) -> bool:
+        return self.role.is_super_admin
+
+    def all(self, *, temporary: bool = True) -> tuple[Principal, ...]:
+        own = (self.user,) if self.user is not None else ()
+        return (self.role, *self.groups, *own, *(self.temporary if temporary else ()))
+
+    def permanent(self) -> "UserPrincipals":
+        """The same without the temporary grants: what delegated authority
+        is measured by, so access given for a few hours can't be used to
+        give access to others."""
+        return UserPrincipals(role=self.role, groups=self.groups, user=self.user)
+
+    def ordinary(self) -> "UserPrincipals":
+        """The same with the role resolved by its grants alone, never as a
+        super admin."""
+        return UserPrincipals(
+            role=Principal(PRINCIPAL_ROLE, self.role.principal_id),
+            groups=self.groups,
+            user=self.user,
+            temporary=self.temporary,
+        )
+
+
+class GrantLookup(Protocol):
+    def find_grant(self, principal: Principal, scope_type: ScopeType, scope_id: int): ...
+
+    def folder_parent(self, folder_id: int) -> int | None: ...
+
+
+def _scope_key(scope_type, scope_id: int) -> tuple[str, int]:
+    return (str(scope_type), scope_id)
+
+
+def _temporary_matches(grant, scope_type, scope_id: int) -> bool:
+    return grant is not None and _scope_key(grant.scope_type, grant.scope_id) == _scope_key(
+        scope_type, scope_id
+    )
+
+
+class DbGrantLookup:
+    """`GrantLookup` over the database, one query per step. A temporary
+    grant is found only while it hasn't expired at `now`."""
+
+    def __init__(self, session: Session, *, now: datetime | None = None) -> None:
+        self.session = session
+        self.now = now or utcnow()
+
+    def find_grant(self, principal: Principal, scope_type: ScopeType, scope_id: int):
+        kind = principal.principal_type
+        if kind == PRINCIPAL_TEMPORARY:
+            grant = self.session.get(TemporaryGrant, principal.principal_id)
+            if grant is None or grant.expires_at <= self.now:
+                return None
+            return grant if _temporary_matches(grant, scope_type, scope_id) else None
+        model, column = _GRANT_TABLES[kind]
+        return self.session.exec(
+            select(model).where(
+                getattr(model, column) == principal.principal_id,
+                model.scope_type == scope_type,
+                model.scope_id == scope_id,
+            )
+        ).first()
+
+    def folder_parent(self, folder_id: int) -> int | None:
+        folder = self.session.get(Folder, folder_id)
+        return folder.parent_folder_id if folder is not None else None
+
+
+# The permanent grant tables, by principal type, with the column naming the
+# principal.
+_GRANT_TABLES = {
+    PRINCIPAL_ROLE: (RoleGrant, "role_id"),
+    PRINCIPAL_GROUP: (GroupGrant, "group_id"),
+    PRINCIPAL_USER: (UserGrant, "user_id"),
+}
+
+
+def principal_grants(
+    session: Session, principal: Principal, *, now: datetime | None = None
+) -> list:
+    """Every grant of one principal, read from the database: none for a
+    temporary grant that has expired at `now`."""
+    if principal.principal_type == PRINCIPAL_TEMPORARY:
+        grant = session.get(TemporaryGrant, principal.principal_id)
+        if grant is None or grant.expires_at <= (now or utcnow()):
+            return []
+        return [grant]
+    model, column = _GRANT_TABLES[principal.principal_type]
+    return list(
+        session.exec(select(model).where(getattr(model, column) == principal.principal_id)).all()
+    )
+
+
+class UserAccessLookup:
+    """One user's principals and every grant they hold, with the folder
+    tree, loaded at once in a fixed number of queries whatever the number of
+    groups, grants or sources; a `GrantLookup` over them. Temporary grants
+    are those that hadn't expired at `now`, fixed when it is built, so one
+    request decides with one clock. Get it with `user_access_lookup`, which
+    keeps one per user and session until the session writes, commits or
+    rolls back."""
+
+    def __init__(self, session: Session, user: User, *, now: datetime | None = None) -> None:
+        self.now = now or utcnow()
+        role = user.role
+        role_p = role_principal(role)
+        self._grants: dict[tuple[str, int], dict[tuple[str, int], object]] = {}
+        self._parents: dict[int, int | None] = {}
+        if role.is_super_admin:
+            self.principals = UserPrincipals(role=role_p)
+            return
+
+        group_ids = sorted(
+            session.exec(
+                select(UserGroupMember.group_id).where(UserGroupMember.user_id == user.id)
+            ).all()
+        )
+        self._add(role_p, session.exec(select(RoleGrant).where(RoleGrant.role_id == role.id)))
+        groups = tuple(Principal(PRINCIPAL_GROUP, group_id) for group_id in group_ids)
+        if group_ids:
+            for grant in session.exec(
+                select(GroupGrant).where(GroupGrant.group_id.in_(group_ids))
+            ).all():
+                self._add(Principal(PRINCIPAL_GROUP, grant.group_id), [grant])
+        user_p = Principal(PRINCIPAL_USER, user.id)
+        self._add(user_p, session.exec(select(UserGrant).where(UserGrant.user_id == user.id)))
+
+        held_by = TemporaryGrant.user_id == user.id
+        if group_ids:
+            held_by = or_(held_by, TemporaryGrant.group_id.in_(group_ids))
+        temporary = []
+        for grant in session.exec(
+            select(TemporaryGrant)
+            .where(held_by, TemporaryGrant.expires_at > self.now)
+            .order_by(TemporaryGrant.id)
+        ).all():
+            principal = temporary_principal(grant)
+            temporary.append(principal)
+            self._add(principal, [grant])
+
+        self._parents = {
+            folder_id: parent_id
+            for folder_id, parent_id in session.exec(
+                select(Folder.id, Folder.parent_folder_id)
+            ).all()
+        }
+        self.principals = UserPrincipals(
+            role=role_p, groups=groups, user=user_p, temporary=tuple(temporary)
+        )
+
+    def still_current(self, now: datetime) -> bool:
+        """Whether this may still be used at `now`: none of its temporary
+        grants has expired since, and it is younger than `LOOKUP_MAX_AGE`
+        (a session kept open longer than a request, by a scheduled job,
+        then sees changes others commit)."""
+        if now - self.now >= LOOKUP_MAX_AGE:
+            return False
+        return all(p.expires_at is None or p.expires_at > now for p in self.principals.temporary)
+
+    def _add(self, principal: Principal, grants) -> None:
+        held = self._grants.setdefault((principal.principal_type, principal.principal_id), {})
+        for grant in grants:
+            held[_scope_key(grant.scope_type, grant.scope_id)] = grant
+
+    def find_grant(self, principal: Principal, scope_type: ScopeType, scope_id: int):
+        held = self._grants.get((principal.principal_type, principal.principal_id))
+        if not held:
+            return None
+        return held.get(_scope_key(scope_type, scope_id))
+
+    def grants_of(self, principal: Principal) -> list:
+        held = self._grants.get((principal.principal_type, principal.principal_id), {})
+        return list(held.values())
+
+    def folder_parent(self, folder_id: int) -> int | None:
+        return self._parents.get(folder_id)
+
+
+_LOOKUPS_KEY = "perchtail_user_access_lookups"
+LOOKUP_MAX_AGE = timedelta(seconds=5)
+
+
+def user_access_lookup(session: Session, user: User) -> UserAccessLookup:
+    """The `UserAccessLookup` of `user` for this session (one request),
+    built on first use. Forgotten whenever the session flushes, commits or
+    rolls back, so a change made in the request is always seen; pending
+    changes are flushed first, as a query would autoflush them."""
+    if session.autoflush and (session.new or session.dirty or session.deleted):
+        session.flush()
+    lookups = session.info.setdefault(_LOOKUPS_KEY, {})
+    key = (user.id, user.role_id)
+    lookup = lookups.get(key)
+    if lookup is not None and not lookup.still_current(utcnow()):
+        lookup = None
+    if lookup is None:
+        lookup = UserAccessLookup(session, user)
+        if session.autoflush:
+            lookups[key] = lookup
+    return lookup
+
+
+def _forget_lookups(session, *_args) -> None:
+    session.info.pop(_LOOKUPS_KEY, None)
+
+
+for _event in ("after_flush", "after_commit", "after_rollback", "after_soft_rollback"):
+    event.listen(OrmSession, _event, _forget_lookups)
 
 
 def resolve_access(
@@ -161,32 +385,29 @@ def resolve_access(
     A folder chain that loops back on itself (which the folders API never
     creates) holds nothing, rather than walking forever."""
     if principal.is_super_admin:
-        return AccessDecision(
-            capabilities=frozenset(Capability),
-            via=(
-                AccessVia(principal.principal_type, principal.principal_id, VIA_SUPER_ADMIN, None),
-            ),
-        )
+        return _super_admin_access(principal)
     if is_system:
         return NO_ACCESS
 
-    def decided(grant: RoleGrant) -> AccessDecision:
+    def decided(grant) -> AccessDecision:
         held = grant.capabilities or []
+        capabilities = frozenset(c for c in Capability if c in held)
         return AccessDecision(
-            capabilities=frozenset(c for c in Capability if c in held),
+            capabilities=capabilities,
             via=(
                 AccessVia(
                     principal.principal_type,
                     principal.principal_id,
                     str(grant.scope_type),
                     grant.scope_id,
+                    capabilities=capabilities,
+                    expires_at=principal.expires_at,
                 ),
             ),
         )
 
-    role_id = principal.principal_id
     if source_id is not None:
-        grant = lookup.find_grant(role_id=role_id, scope_type=ScopeType.source, scope_id=source_id)
+        grant = lookup.find_grant(principal, ScopeType.source, source_id)
         if grant is not None:
             return decided(grant)
 
@@ -195,38 +416,89 @@ def resolve_access(
         if folder_id in walked:
             return NO_ACCESS
         walked.add(folder_id)
-        grant = lookup.find_grant(role_id=role_id, scope_type=ScopeType.folder, scope_id=folder_id)
+        grant = lookup.find_grant(principal, ScopeType.folder, folder_id)
         if grant is not None:
             return decided(grant)
         folder_id = lookup.folder_parent(folder_id)
 
     if customer_id is not None:
-        grant = lookup.find_grant(
-            role_id=role_id, scope_type=ScopeType.customer, scope_id=customer_id
-        )
+        grant = lookup.find_grant(principal, ScopeType.customer, customer_id)
         if grant is not None:
             return decided(grant)
 
     return NO_ACCESS
 
 
-def resolve_folder_or_customer_capability(
+def _super_admin_access(principal: Principal) -> AccessDecision:
+    return AccessDecision(
+        capabilities=frozenset(Capability),
+        via=(AccessVia(principal.principal_type, principal.principal_id, VIA_SUPER_ADMIN, None),),
+    )
+
+
+def resolve_user_access(
+    lookup: GrantLookup,
+    principals: UserPrincipals,
+    *,
+    source_id: int | None = None,
+    is_system: bool = False,
+    folder_id: int | None,
+    customer_id: int | None,
+    temporary: bool = True,
+) -> AccessDecision:
+    """What a user (`principals`) holds on a source, or at a folder or a
+    customer's root, per CLAUDE.md's "Access control (RBAC + SSO)" section:
+
+    - a super admin (by role) holds everything;
+    - no group, own grant or temporary grant reaches a system source, nor
+      does a role short of super admin;
+    - otherwise the union of what each principal gives, each decided by
+      `resolve_access` (its most specific grant decides for it alone): the
+      role, each group, the user's own grants and, unless `temporary` is
+      False, each temporary grant the principals hold (only those that
+      hadn't expired when they were gathered). `via` lists each principal
+      that gave something, with what it gave.
+
+    A grant never takes away what another principal gives: a role's
+    narrower grant only narrows what the role itself gives."""
+    if principals.is_super_admin:
+        return _super_admin_access(principals.role)
+    if is_system:
+        return NO_ACCESS
+    capabilities: set[Capability] = set()
+    via: list[AccessVia] = []
+    for principal in principals.all(temporary=temporary):
+        decision = resolve_access(
+            lookup,
+            principal,
+            source_id=source_id,
+            folder_id=folder_id,
+            customer_id=customer_id,
+        )
+        if decision.capabilities:
+            capabilities |= decision.capabilities
+            via.extend(decision.via)
+    if not capabilities:
+        return NO_ACCESS
+    return AccessDecision(capabilities=frozenset(capabilities), via=tuple(via))
+
+
+def _user_access_at(
     session: Session,
     user: User,
     *,
     folder_id: int | None,
     customer_id: int | None,
-    capability: Capability,
-) -> bool:
-    """Grant resolution at a folder (its chain, nearest first, then the
-    customer) or at a customer's root, by the role's grants alone: the
-    super-admin short-circuit is the caller's concern, not this helper's,
-    so the role is resolved as an ordinary one here (see `resolve_access`)."""
-    principal = Principal(PRINCIPAL_ROLE, user.role_id)
-    decision = resolve_access(
-        DbGrantLookup(session), principal, folder_id=folder_id, customer_id=customer_id
+    temporary: bool = True,
+) -> AccessDecision:
+    lookup = user_access_lookup(session, user)
+    return resolve_user_access(
+        lookup,
+        lookup.principals,
+        folder_id=folder_id,
+        customer_id=customer_id,
+        temporary=temporary,
     )
-    return capability in decision.capabilities
 
 
 def holds_capability_at(
@@ -239,28 +511,30 @@ def holds_capability_at(
 ) -> bool:
     """Whether `user` holds `capability` at a folder (or, with no folder, at
     the customer's root), by the grant resolution a source placed there
-    would get: the folder, its ancestors, then the customer. Super admins
-    hold everything. Used to check both what is being moved and where it
-    goes, so a move can never widen the mover's own access."""
-    decision = resolve_access(
-        DbGrantLookup(session),
-        role_principal(user.role),
-        folder_id=folder_id,
-        customer_id=customer_id,
-    )
+    would get: the folder, its ancestors, then the customer, for each of the
+    user's principals. Super admins hold everything. Used to check both what
+    is being moved and where it goes, so a move can never widen the mover's
+    own access."""
+    decision = _user_access_at(session, user, folder_id=folder_id, customer_id=customer_id)
     return capability in decision.capabilities
 
 
-def _capabilities_at(
-    session: Session, user: User, *, folder_id: int | None, customer_id: int | None
-) -> set[Capability]:
-    return {
-        capability
-        for capability in Capability
-        if resolve_folder_or_customer_capability(
-            session, user, folder_id=folder_id, customer_id=customer_id, capability=capability
-        )
-    }
+class _Reparented:
+    """A `GrantLookup` that sees one folder under another parent: where a
+    folder being moved would sit."""
+
+    def __init__(self, lookup: GrantLookup, folder_id: int, parent_id: int | None) -> None:
+        self.lookup = lookup
+        self.folder_id = folder_id
+        self.parent_id = parent_id
+
+    def find_grant(self, principal: Principal, scope_type: ScopeType, scope_id: int):
+        return self.lookup.find_grant(principal, scope_type, scope_id)
+
+    def folder_parent(self, folder_id: int) -> int | None:
+        if folder_id == self.folder_id:
+            return self.parent_id
+        return self.lookup.folder_parent(folder_id)
 
 
 def move_keeps_access_within(
@@ -275,37 +549,105 @@ def move_keeps_access_within(
     to_customer_id: int | None,
 ) -> bool:
     """Whether moving a folder or source (`scope_type`/`scope_id`) from one
-    place to another leaves the mover with no capability on it they didn't
-    already have. With no grant of the mover's role on the moved item itself,
-    it inherits whatever governs where it lands, so the capabilities the
-    mover holds at the destination must all be held where it is now. With a
-    grant of its own, that grant keeps governing it and the move changes
-    nothing for the mover. Super admins hold everything."""
+    place to another leaves the mover with no capability they didn't
+    already have: the mover's effective access (the union of their role,
+    groups, own grants and temporary grants) on the item itself where it
+    lands must all be held where it is now.
+
+    For a folder, the same is checked at every folder and source below it
+    on which any of the mover's principals has a grant of its own: there
+    that principal keeps giving what it gives, while the others give what
+    they give where the folder lands, so the union there can change
+    differently from the item's (two principals swapping what they give
+    would otherwise let such a place gain). Everywhere else below, the
+    effective access is the item's or that of such a place above it.
+    Super admins hold everything."""
     if user.role.is_super_admin:
         return True
-    if _find_grant(session, role_id=user.role_id, scope_type=scope_type, scope_id=scope_id):
-        return True
-    return _capabilities_at(
-        session, user, folder_id=to_folder_id, customer_id=to_customer_id
-    ) <= _capabilities_at(session, user, folder_id=from_folder_id, customer_id=from_customer_id)
+    lookup = user_access_lookup(session, user)
+    principals = lookup.principals
+    if scope_type == ScopeType.source:
+        place = {"source_id": scope_id}
+        held_before = resolve_user_access(
+            lookup, principals, **place, folder_id=from_folder_id, customer_id=from_customer_id
+        ).capabilities
+        held_after = resolve_user_access(
+            lookup, principals, **place, folder_id=to_folder_id, customer_id=to_customer_id
+        ).capabilities
+        return held_after <= held_before
+
+    before_lookup = _Reparented(lookup, scope_id, from_folder_id)
+    after_lookup = _Reparented(lookup, scope_id, to_folder_id)
+    places: list[dict] = [{"folder_id": scope_id}]
+    places.extend(_granted_places_below(session, lookup, scope_id))
+    for place in places:
+        held_before = resolve_user_access(
+            before_lookup, principals, **place, customer_id=from_customer_id
+        ).capabilities
+        held_after = resolve_user_access(
+            after_lookup, principals, **place, customer_id=to_customer_id
+        ).capabilities
+        if not held_after <= held_before:
+            return False
+    return True
+
+
+def _granted_places_below(session: Session, lookup: UserAccessLookup, folder_id: int) -> list[dict]:
+    """Every folder strictly below `folder_id`, and every source in it or
+    below it, on which one of the user's principals (temporary grants
+    included) has a grant of its own, as `resolve_user_access` keyword
+    arguments."""
+    folder_ids: set[int] = set()
+    source_ids: set[int] = set()
+    for principal in lookup.principals.all():
+        for grant in lookup.grants_of(principal):
+            if grant.scope_type == ScopeType.folder:
+                folder_ids.add(grant.scope_id)
+            elif grant.scope_type == ScopeType.source:
+                source_ids.add(grant.scope_id)
+
+    def within(candidate: int | None) -> bool:
+        walked: set[int] = set()
+        while candidate is not None and candidate not in walked:
+            if candidate == folder_id:
+                return True
+            walked.add(candidate)
+            candidate = lookup.folder_parent(candidate)
+        return False
+
+    places: list[dict] = [
+        {"folder_id": below}
+        for below in sorted(folder_ids)
+        if below != folder_id and within(lookup.folder_parent(below))
+    ]
+    if source_ids:
+        for source_id, source_folder_id in session.exec(
+            select(Source.id, Source.folder_id).where(Source.id.in_(sorted(source_ids)))
+        ).all():
+            if within(source_folder_id):
+                places.append({"source_id": source_id, "folder_id": source_folder_id})
+    return places
 
 
 def resolve_capability(
     session: Session, user: User, source: Source, capability: Capability
 ) -> bool:
     """Grant-resolution logic per CLAUDE.md's "Access control (RBAC + SSO)"
-    section: no grant can reach a system source short of super-admin; the
-    most specific scope wins — a source-scoped grant beats a folder-scoped
-    one, which beats a (possibly deeper) parent folder's, which beats the
-    customer-scoped one; otherwise deny. Decided by `resolve_access`."""
+    section: no grant can reach a system source short of super-admin; for
+    each of the user's principals the most specific scope wins — a
+    source-scoped grant beats a folder-scoped one, which beats a (possibly
+    deeper) parent folder's, which beats the customer-scoped one — and the
+    user holds what any of them gives; otherwise deny. Decided by
+    `resolve_user_access`."""
     return capability in resolve_source_access(session, user, source).capabilities
 
 
 def resolve_source_access(session: Session, user: User, source: Source) -> AccessDecision:
     """Everything `user` holds on `source`, and what decided it."""
-    return resolve_access(
-        DbGrantLookup(session),
-        role_principal(user.role),
+    lookup = user_access_lookup(session, user)
+    return resolve_user_access(
+        lookup,
+        lookup.principals,
         source_id=source.id,
         is_system=source.is_system,
         folder_id=source.folder_id,
@@ -340,8 +682,9 @@ class OrgReach:
 def org_reach(session: Session, user: User) -> OrgReach | None:
     """The customers and folders `user` may see in the organization's
     structure, or None for all of them (super admin). Customers and folder
-    names are information of each customer, so a role only sees those its
-    own grants reach:
+    names are information of each customer, so a user only sees those the
+    grants of their principals (role, groups, own grants, temporary grants
+    not expired) reach:
 
     - a customer with a grant on it, on one of its folders or on one of its
       sources;
@@ -357,9 +700,13 @@ def org_reach(session: Session, user: User) -> OrgReach | None:
     if user.role.is_super_admin:
         return None
 
+    # Every principal's grants count: the role's, each group's, the user's
+    # own and each temporary grant that hasn't expired.
+    lookup = user_access_lookup(session, user)
     grants = [
         grant
-        for grant in session.exec(select(RoleGrant).where(RoleGrant.role_id == user.role_id)).all()
+        for principal in lookup.principals.all()
+        for grant in lookup.grants_of(principal)
         if grant.capabilities
     ]
     if not grants:
@@ -462,6 +809,23 @@ def record_access_denied(
     )
 
 
+def holds_on_customer_itself(
+    session: Session, user: User, customer_id: int, capability: Capability
+) -> bool:
+    """Whether any of `user`'s principals (role, groups, own grants,
+    temporary grants not expired) has a grant on the customer itself
+    holding `capability`; a grant on one of its folders or sources doesn't
+    count. Super admins hold everything."""
+    if user.role.is_super_admin:
+        return True
+    lookup = user_access_lookup(session, user)
+    for principal in lookup.principals.all():
+        grant = lookup.find_grant(principal, ScopeType.customer, customer_id)
+        if grant is not None and capability in (grant.capabilities or []):
+            return True
+    return False
+
+
 def customer_in_reach(session: Session, user: User, customer_id: int) -> bool:
     reach = org_reach(session, user)
     return reach is None or customer_id in reach.customer_ids
@@ -489,8 +853,9 @@ class FolderVisibilityContext:
 
     is_super_admin: bool
     folders_by_id: dict[int, Folder] = field(default_factory=dict)
-    source_grant_ids: set[int] = field(default_factory=set)
-    folder_grant_ids: set[int] = field(default_factory=set)
+    # Whose access decides the boundary, and the grants to decide it with.
+    lookup: GrantLookup | None = None
+    principals: UserPrincipals | None = None
 
 
 def build_folder_visibility_context(session: Session, user: User) -> FolderVisibilityContext:
@@ -498,12 +863,12 @@ def build_folder_visibility_context(session: Session, user: User) -> FolderVisib
     if user.role.is_super_admin:
         return FolderVisibilityContext(is_super_admin=True, folders_by_id=folders_by_id)
 
-    grants = session.exec(select(RoleGrant).where(RoleGrant.role_id == user.role_id)).all()
+    lookup = user_access_lookup(session, user)
     return FolderVisibilityContext(
         is_super_admin=False,
         folders_by_id=folders_by_id,
-        source_grant_ids={g.scope_id for g in grants if g.scope_type == ScopeType.source},
-        folder_grant_ids={g.scope_id for g in grants if g.scope_type == ScopeType.folder},
+        lookup=lookup,
+        principals=lookup.principals,
     )
 
 
@@ -519,38 +884,98 @@ def folder_path_boundary(ctx: FolderVisibilityContext, source: Source) -> int | 
     customer-level grant (or super-admin) already implies visibility into
     the customer's whole structure, so nothing is truncated there.
 
-    Assumes `source` is already known to be visible to the context's user
-    (e.g. via `visible_source_ids`) — it only determines which scope
-    governs that visibility, it doesn't re-check the `view` capability
-    itself. That's safe because `resolve_capability` never falls through
-    to a broader scope once a more specific one has any grant recorded, so
-    a source that's actually visible can't have an intervening ungranted
-    scope between it and whichever scope this finds.
-    """
+    The boundary is the broadest scope among the grants that give the user
+    something on the source (`AccessDecision.via`, one per principal that
+    gives something): a customer grant, none; else the highest folder
+    among them; else, with only source grants, the source's own folder.
+    One principal's narrower grant never hides what another principal's
+    broader grant shows. With nothing given on the source (it shouldn't be
+    shown at all), only its own folder."""
     if ctx.is_super_admin:
         return None
-    if source.id in ctx.source_grant_ids:
-        return source.folder_id
+    decision = (
+        resolve_user_access(
+            ctx.lookup,
+            ctx.principals,
+            source_id=source.id,
+            is_system=source.is_system,
+            folder_id=source.folder_id,
+            customer_id=source.customer_id,
+        )
+        if ctx.lookup is not None and ctx.principals is not None
+        else NO_ACCESS
+    )
+    if any(via.scope_type == ScopeType.customer for via in decision.via):
+        return None
+    granted_folders = {via.scope_id for via in decision.via if via.scope_type == ScopeType.folder}
 
+    boundary = source.folder_id
     folder_id = source.folder_id
-    while folder_id is not None:
-        if folder_id in ctx.folder_grant_ids:
-            return folder_id
+    walked: set[int] = set()
+    while folder_id is not None and folder_id not in walked:
+        walked.add(folder_id)
+        if folder_id in granted_folders:
+            boundary = folder_id
         folder = ctx.folders_by_id.get(folder_id)
         folder_id = folder.parent_folder_id if folder else None
+    return boundary
 
-    return None
 
-
-def delete_scope_grants(session: Session, scope_type: ScopeType, scope_id: int) -> None:
-    """RoleGrant.scope_id has no FK (it can point at three tables), so the
+def delete_scope_grants(
+    session: Session, scope_type: ScopeType, scope_id: int, *, actor_user_id: int | None
+) -> None:
+    """Grant scope ids have no FK (they can point at three tables), so the
     database won't clean these up itself when a customer/folder/source is
     deleted -- callers deleting one of those must call this in the same
-    transaction."""
+    transaction. Removes the role, group, user and temporary grants on that
+    scope; each temporary grant that hadn't expired yet is recorded as
+    revoked (`access.revoked`, reason `scope_deleted`), by `actor_user_id`.
+    Doesn't commit."""
+    now = utcnow()
+    for model in (RoleGrant, GroupGrant, UserGrant):
+        for grant in session.exec(
+            select(model).where(model.scope_type == scope_type, model.scope_id == scope_id)
+        ).all():
+            session.delete(grant)
     for grant in session.exec(
-        select(RoleGrant).where(RoleGrant.scope_type == scope_type, RoleGrant.scope_id == scope_id)
+        select(TemporaryGrant)
+        .where(TemporaryGrant.scope_type == scope_type, TemporaryGrant.scope_id == scope_id)
+        .order_by(TemporaryGrant.id)
     ).all():
+        if grant.expires_at > now:
+            record_temporary_revoked(
+                session, actor_user_id=actor_user_id, grant=grant, reason="scope_deleted"
+            )
         session.delete(grant)
+
+
+def record_temporary_revoked(
+    session: Session, *, actor_user_id: int | None, grant: TemporaryGrant, reason: str
+) -> None:
+    """The `access.revoked` entry of a temporary grant ended before it
+    expired. Doesn't commit."""
+    if grant.user_id is not None:
+        principal_type, principal_id = PRINCIPAL_USER, grant.user_id
+    else:
+        principal_type, principal_id = PRINCIPAL_GROUP, grant.group_id
+    record_audit_event(
+        session,
+        user_id=actor_user_id,
+        action="access.revoked",
+        target_type="temporary_grant",
+        target_id=grant.id,
+        metadata={
+            "temporary_grant_id": grant.id,
+            "principal_type": principal_type,
+            "principal_id": principal_id,
+            "scope_type": str(grant.scope_type),
+            "scope_id": grant.scope_id,
+            "capabilities": [str(c) for c in Capability if c in (grant.capabilities or [])],
+            "expires_at": grant.expires_at.isoformat(timespec="seconds") + "Z",
+            "granted_by": grant.created_by_id,
+            "reason": reason,
+        },
+    )
 
 
 def require_capability(capability: Capability, get_current_user: Callable[..., User]):
@@ -613,28 +1038,45 @@ ROLE_BEYOND_AUTHORITY = "Not permitted: that role has privileges beyond your own
 
 
 def _actor_holds_at_scope(
-    session: Session, actor: User, scope_type: ScopeType, scope_id: int, capability: Capability
-) -> bool:
-    """Whether `actor` holds `capability` at a customer, folder or source,
-    by their own grant resolution: granted there, or at a scope above it
-    that covers it, the most specific grant winning as always."""
+    session: Session, actor: User, scope_type: ScopeType, scope_id: int
+) -> frozenset[Capability] | None:
+    """What `actor` holds at a customer, folder or source for delegated
+    authority: their effective access there (the union of their role,
+    groups and own grants, each principal's most specific grant deciding
+    for it), without their temporary grants, so access given for a while
+    can't be used to give access to others. None when the scope no longer
+    exists (a grant there gives nothing)."""
+    lookup = user_access_lookup(session, actor)
+    principals = lookup.principals.ordinary()
     if scope_type == ScopeType.source:
         source = session.get(Source, scope_id)
-        return source is None or resolve_capability(session, actor, source, capability)
-    if scope_type == ScopeType.folder:
+        if source is None:
+            return None
+        decision = resolve_user_access(
+            lookup,
+            principals,
+            source_id=source.id,
+            is_system=source.is_system,
+            folder_id=source.folder_id,
+            customer_id=source.customer_id,
+            temporary=False,
+        )
+    elif scope_type == ScopeType.folder:
         folder = session.get(Folder, scope_id)
         if folder is None:
-            return True
-        return resolve_folder_or_customer_capability(
-            session,
-            actor,
+            return None
+        decision = resolve_user_access(
+            lookup,
+            principals,
             folder_id=folder.id,
             customer_id=folder.customer_id,
-            capability=capability,
+            temporary=False,
         )
-    return resolve_folder_or_customer_capability(
-        session, actor, folder_id=None, customer_id=scope_id, capability=capability
-    )
+    else:
+        decision = resolve_user_access(
+            lookup, principals, folder_id=None, customer_id=scope_id, temporary=False
+        )
+    return decision.capabilities
 
 
 def _scope_chain(session: Session, scope_type: ScopeType, scope_id: int) -> list[tuple]:
@@ -671,40 +1113,52 @@ def grant_within_authority(
     scope_id: int,
     capabilities: list[Capability],
     role_id: int | None = None,
+    target: Principal | None = None,
 ) -> bool:
     """Whether a grant of `capabilities` at one scope is within what `actor`
-    holds there themselves: by their grant resolution at that scope, and in
-    every narrower scope beneath it where the actor has a grant of their own
-    (a folder or source the actor holds less in). A narrower scope where the
-    role being changed (`role_id`) has its own grant, at it or between it and
-    this scope, is governed by that grant instead, so it isn't compared here.
-    A grant whose scope no longer exists gives nothing, so it is within
-    anyone's authority."""
+    holds there themselves: by their effective access at that scope (the
+    union of their role, groups and own grants, never their temporary
+    grants), and in every narrower scope beneath it where one of those
+    principals has a grant (a folder or source the actor may hold less
+    in), by their effective access there. A narrower scope where the
+    principal being changed (`target`: a role, a group, a user's own grants;
+    `role_id` is short for a role) has its own grant, at it or between it
+    and this scope, is governed by that grant instead, so it isn't compared
+    here. A grant whose scope no longer exists gives nothing, so it is
+    within anyone's authority."""
     if actor.role.is_super_admin:
         return True
+    if target is None and role_id is not None:
+        target = Principal(PRINCIPAL_ROLE, role_id)
     wanted = set(capabilities)
-    if not all(
-        _actor_holds_at_scope(session, actor, scope_type, scope_id, capability)
-        for capability in wanted
-    ):
+    held = _actor_holds_at_scope(session, actor, scope_type, scope_id)
+    if held is None:
+        return True
+    if not wanted <= held:
         return False
     if not wanted:
         return True
 
-    role_scopes: set[tuple] = set()
-    if role_id is not None:
-        role_scopes = {
-            (g.scope_type, g.scope_id)
-            for g in session.exec(select(RoleGrant).where(RoleGrant.role_id == role_id)).all()
+    target_scopes: set[tuple] = set()
+    if target is not None:
+        target_scopes = {
+            _scope_key(g.scope_type, g.scope_id) for g in principal_grants(session, target)
         }
-    target = (scope_type, scope_id)
-    for own in session.exec(select(RoleGrant).where(RoleGrant.role_id == actor.role_id)).all():
-        chain = _scope_chain(session, own.scope_type, own.scope_id)
-        if target not in chain[1:]:
-            continue
-        if any(scope in role_scopes for scope in chain[: chain.index(target)]):
-            continue
-        if not wanted <= set(own.capabilities):
+    lookup = user_access_lookup(session, actor)
+    here = _scope_key(scope_type, scope_id)
+    narrower: set[tuple[str, int]] = set()
+    for principal in lookup.principals.permanent().all():
+        for own in lookup.grants_of(principal):
+            scopes = _scope_chain(session, own.scope_type, own.scope_id)
+            chain = [_scope_key(st, sid) for st, sid in scopes]
+            if here not in chain[1:]:
+                continue
+            if any(scope in target_scopes for scope in chain[: chain.index(here)]):
+                continue
+            narrower.add(chain[0])
+    for narrow_type, narrow_id in sorted(narrower):
+        held_there = _actor_holds_at_scope(session, actor, ScopeType(narrow_type), narrow_id)
+        if held_there is not None and not wanted <= held_there:
             return False
     return True
 
@@ -739,6 +1193,92 @@ def role_within_authority(session: Session, actor: User, role: Role) -> bool:
         )
         for grant in grants
     )
+
+
+def _principal_within_authority(session: Session, actor: User, principal: Principal) -> bool:
+    return all(
+        grant_within_authority(
+            session,
+            actor,
+            scope_type=grant.scope_type,
+            scope_id=grant.scope_id,
+            capabilities=grant.capabilities or [],
+            target=principal,
+        )
+        for grant in principal_grants(session, principal)
+    )
+
+
+def group_within_authority(session: Session, actor: User, group: UserGroup) -> bool:
+    """Whether every grant of `group`, and every temporary grant it holds
+    that hasn't expired, is within `actor`'s authority (see
+    grant_within_authority). Groups carry no global capability."""
+    if actor.role.is_super_admin:
+        return True
+    if not _principal_within_authority(session, actor, Principal(PRINCIPAL_GROUP, group.id)):
+        return False
+    return all(
+        _principal_within_authority(session, actor, temporary_principal(grant))
+        for grant in _active_temporary_grants(session, TemporaryGrant.group_id == group.id)
+    )
+
+
+def user_within_authority(session: Session, actor: User, user: User) -> bool:
+    """Whether everything `user` holds is within `actor`'s authority: their
+    role (role_within_authority), each of their groups
+    (group_within_authority), their own grants and each of their temporary
+    grants that hasn't expired. Without this, a delegated admin could reset
+    the password of, and so take over, someone who holds more than they do
+    through a group or a grant of their own.
+
+    An actor is always within their own authority: changes to their own
+    access are refused separately (`OWN_ROLE_REFUSED` for their own role or
+    the role they hold, and the group and grant endpoints), and their
+    temporary grants, which their authority
+    leaves out, must not stop them editing their own account."""
+    if actor.role.is_super_admin or actor.id == user.id:
+        return True
+    return not _user_beyond_authority_reason(session, actor, user)
+
+
+def _user_beyond_authority_reason(session: Session, actor: User, user: User) -> str | None:
+    if not role_within_authority(session, actor, user.role):
+        return "role_beyond_authority"
+    group_ids = session.exec(
+        select(UserGroupMember.group_id).where(UserGroupMember.user_id == user.id)
+    ).all()
+    for group_id in sorted(group_ids):
+        group = session.get(UserGroup, group_id)
+        if group is not None and not group_within_authority(session, actor, group):
+            return "user_beyond_authority"
+    if not _principal_within_authority(session, actor, Principal(PRINCIPAL_USER, user.id)):
+        return "user_beyond_authority"
+    for grant in _active_temporary_grants(session, TemporaryGrant.user_id == user.id):
+        if not _principal_within_authority(session, actor, temporary_principal(grant)):
+            return "user_beyond_authority"
+    return None
+
+
+def _active_temporary_grants(session: Session, held_by) -> list[TemporaryGrant]:
+    return list(
+        session.exec(
+            select(TemporaryGrant)
+            .where(held_by, TemporaryGrant.expires_at > utcnow())
+            .order_by(TemporaryGrant.id)
+        ).all()
+    )
+
+
+def require_user_within_authority(session: Session, actor: User, user: User) -> None:
+    """Refuses (403, neutral) acting on `user` unless `user_within_authority`;
+    audited with the reason `role_beyond_authority` when it is their role,
+    `user_beyond_authority` when it is a group or a grant of theirs. The
+    actor themselves is exempt (see `user_within_authority`)."""
+    if actor.role.is_super_admin or actor.id == user.id:
+        return
+    reason = _user_beyond_authority_reason(session, actor, user)
+    if reason is not None:
+        raise forbidden(ROLE_BEYOND_AUTHORITY, reason=reason, user=actor)
 
 
 def is_last_active_super_admin(session: Session, user: User) -> bool:

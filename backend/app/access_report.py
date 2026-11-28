@@ -5,9 +5,11 @@ Built from the same grant resolution every request goes through
 (`app.auth.rbac.resolve_access`), run against a snapshot of roles, grants,
 customers, folders, sources and active users loaded once, so the report is
 what PerchTail actually enforces and its query count doesn't grow with the
-number of sources. Access depends only on a user's role today, so it is
-resolved once per role and source and then listed for each user holding
-that role.
+number of sources. A user's access is the union of their role, their groups,
+their own grants and their temporary grants not expired
+(`rbac.resolve_user_access`), so it is resolved once per combination of
+those principals and source, and listed for each user holding that
+combination: users with only a role share their role's lines, as before.
 
 What the generator sees (need-to-know):
 
@@ -41,19 +43,31 @@ from app.auth.models import (
     AuthProviderType,
     Capability,
     GlobalCapability,
+    GroupGrant,
     Role,
     RoleGrant,
     ScopeType,
+    TemporaryGrant,
     User,
+    UserGrant,
+    UserGroup,
+    UserGroupMember,
 )
 from app.auth.rbac import (
+    PRINCIPAL_GROUP,
+    PRINCIPAL_ROLE,
+    PRINCIPAL_TEMPORARY,
+    PRINCIPAL_USER,
     VIA_SUPER_ADMIN,
     AccessDecision,
     AccessVia,
     FolderVisibilityContext,
+    Principal,
+    UserPrincipals,
     folder_path_boundary,
-    resolve_access,
+    resolve_user_access,
     role_principal,
+    temporary_principal,
 )
 from app.models import Customer, Folder, Source
 from app.timeutils import utcnow
@@ -116,7 +130,8 @@ class _UserRow:
 @dataclass
 class Snapshot:
     """Everything the report reads, loaded in a fixed number of queries.
-    Also a `rbac.GrantLookup`, so `resolve_access` runs against it."""
+    Also a `rbac.GrantLookup`, so `resolve_access` runs against it.
+    `temporary_grants` holds only those that hadn't expired at `now`."""
 
     roles: dict[int, Role]
     grants: dict[tuple[int, str, int], RoleGrant]
@@ -124,13 +139,53 @@ class Snapshot:
     folders: dict[int, _FolderRow]
     sources: list[_SourceRow]
     users: list[_UserRow]
+    groups: dict[int, str] = field(default_factory=dict)
+    memberships: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    group_grants: dict[tuple[int, str, int], GroupGrant] = field(default_factory=dict)
+    user_grants: dict[tuple[int, str, int], UserGrant] = field(default_factory=dict)
+    temporary_grants: dict[int, TemporaryGrant] = field(default_factory=dict)
+    now: datetime | None = None
 
-    def find_grant(self, *, role_id: int, scope_type: ScopeType, scope_id: int):
-        return self.grants.get((role_id, str(scope_type), scope_id))
+    def find_grant(self, principal: Principal, scope_type: ScopeType, scope_id: int):
+        key = (principal.principal_id, str(scope_type), scope_id)
+        kind = principal.principal_type
+        if kind == PRINCIPAL_ROLE:
+            return self.grants.get(key)
+        if kind == PRINCIPAL_GROUP:
+            return self.group_grants.get(key)
+        if kind == PRINCIPAL_USER:
+            return self.user_grants.get(key)
+        if kind == PRINCIPAL_TEMPORARY:
+            grant = self.temporary_grants.get(principal.principal_id)
+            if grant is not None and (str(grant.scope_type), grant.scope_id) == key[1:]:
+                return grant
+        return None
 
     def folder_parent(self, folder_id: int) -> int | None:
         folder = self.folders.get(folder_id)
         return folder.parent_folder_id if folder is not None else None
+
+    def principals_of(self, user_id: int, role: Role) -> UserPrincipals:
+        """A user's principals, as `rbac.UserAccessLookup` gathers them."""
+        groups = self.memberships.get(user_id, ())
+        held = set(groups)
+        temporary = tuple(
+            temporary_principal(grant)
+            for grant_id, grant in sorted(self.temporary_grants.items())
+            if grant.user_id == user_id or (grant.group_id is not None and grant.group_id in held)
+        )
+        return UserPrincipals(
+            role=role_principal(role),
+            groups=tuple(Principal(PRINCIPAL_GROUP, group_id) for group_id in groups),
+            user=Principal(PRINCIPAL_USER, user_id),
+            temporary=temporary,
+        )
+
+    def has_own_grants(self, user_id: int) -> bool:
+        holders = self.__dict__.get("_own_grant_holders")
+        if holders is None:
+            holders = self.__dict__["_own_grant_holders"] = {key[0] for key in self.user_grants}
+        return user_id in holders
 
 
 @contextmanager
@@ -196,20 +251,44 @@ def _postgres_read_view(session: Session, connection) -> Iterator[Session]:
             yield reader
 
 
-def load_snapshot(session: Session) -> Snapshot:
-    """Roles, grants, customers, folders, sources and active users, read in
-    one read transaction (six queries, whatever their size), so the report
-    is one consistent view of access. Only the columns the report needs are
-    read."""
+def load_snapshot(session: Session, *, now: datetime | None = None) -> Snapshot:
+    """Roles, grants, groups and their members and grants, users' own
+    grants, temporary grants not expired at `now`, customers, folders,
+    sources and active users, read in one read transaction (eleven queries,
+    whatever their size), so the report is one consistent view of access.
+    Only the columns the report needs are read."""
+    now = now or utcnow()
     with _one_read_transaction(session) as reader:
-        return _read_snapshot(reader)
+        return _read_snapshot(reader, now)
 
 
-def _read_snapshot(session: Session) -> Snapshot:
+def _read_snapshot(session: Session, now: datetime) -> Snapshot:
     roles = {role.id: role for role in session.exec(select(Role)).all()}
     grants = {
         (grant.role_id, str(grant.scope_type), grant.scope_id): grant
         for grant in session.exec(select(RoleGrant)).all()
+    }
+    groups = {
+        row_id: name for row_id, name in session.exec(select(UserGroup.id, UserGroup.name)).all()
+    }
+    memberships: dict[int, list[int]] = {}
+    for group_id, user_id in session.exec(
+        select(UserGroupMember.group_id, UserGroupMember.user_id).order_by(UserGroupMember.group_id)
+    ).all():
+        memberships.setdefault(user_id, []).append(group_id)
+    group_grants = {
+        (grant.group_id, str(grant.scope_type), grant.scope_id): grant
+        for grant in session.exec(select(GroupGrant)).all()
+    }
+    user_grants = {
+        (grant.user_id, str(grant.scope_type), grant.scope_id): grant
+        for grant in session.exec(select(UserGrant)).all()
+    }
+    temporary_grants = {
+        grant.id: grant
+        for grant in session.exec(
+            select(TemporaryGrant).where(TemporaryGrant.expires_at > now)
+        ).all()
     }
     customers = {
         row_id: name for row_id, name in session.exec(select(Customer.id, Customer.name)).all()
@@ -249,6 +328,12 @@ def _read_snapshot(session: Session) -> Snapshot:
         folders=folders,
         sources=sources,
         users=users,
+        groups=groups,
+        memberships={user_id: tuple(ids) for user_id, ids in memberships.items()},
+        group_grants=group_grants,
+        user_grants=user_grants,
+        temporary_grants=temporary_grants,
+        now=now,
     )
 
 
@@ -357,16 +442,15 @@ class _Scope:
     """The generator's view of the organization: which sources the report
     covers, and how much of each source's place it may show."""
 
-    def __init__(self, snapshot: Snapshot, generator_role: Role) -> None:
+    def __init__(self, snapshot: Snapshot, generator_principals: UserPrincipals) -> None:
         self.snapshot = snapshot
-        self.full = generator_role.is_super_admin
-        self.principal = role_principal(generator_role)
-        own = [g for (role_id, _, _), g in snapshot.grants.items() if role_id == generator_role.id]
+        self.full = generator_principals.is_super_admin
+        self.principals = generator_principals
         self.ctx = FolderVisibilityContext(
             is_super_admin=self.full,
             folders_by_id=snapshot.folders,  # type: ignore[arg-type]
-            source_grant_ids={g.scope_id for g in own if g.scope_type == ScopeType.source},
-            folder_grant_ids={g.scope_id for g in own if g.scope_type == ScopeType.folder},
+            lookup=snapshot,
+            principals=generator_principals,
         )
         self.sources = [
             source
@@ -380,15 +464,15 @@ class _Scope:
             customer_id
             for customer_id in snapshot.customers
             if self.full
-            or resolve_access(
-                snapshot, self.principal, folder_id=None, customer_id=customer_id
+            or resolve_user_access(
+                snapshot, self.principals, folder_id=None, customer_id=customer_id
             ).capabilities
         }
 
     def _generator_access(self, source: _SourceRow) -> AccessDecision:
-        return resolve_access(
+        return resolve_user_access(
             self.snapshot,
-            self.principal,
+            self.principals,
             source_id=source.id,
             is_system=source.is_system,
             folder_id=source.folder_id,
@@ -432,8 +516,12 @@ class _Scope:
         return self._places[source.id]
 
     def via(self, source: _SourceRow, via: AccessVia) -> ViaEntry:
-        role = self.snapshot.roles.get(via.principal_id)
-        principal_name = role.name if role is not None else ""
+        principal_name = ""
+        if via.principal_type == PRINCIPAL_ROLE:
+            role = self.snapshot.roles.get(via.principal_id)
+            principal_name = role.name if role is not None else ""
+        elif via.principal_type == PRINCIPAL_GROUP:
+            principal_name = self.snapshot.groups.get(via.principal_id, "")
         scope_id: int | None = via.scope_id
         scope_name: str | None = None
         above = False
@@ -474,19 +562,19 @@ def build_report(
     """The access report as `generator` may see it (see the module
     docstring). Reads a snapshot (`load_snapshot`); doesn't write."""
     now = now or utcnow()
-    snapshot = load_snapshot(session)
+    snapshot = load_snapshot(session, now=now)
     generator_role = snapshot.roles[generator.role_id]
-    scope = _Scope(snapshot, generator_role)
+    scope = _Scope(snapshot, snapshot.principals_of(generator.id, generator_role))
 
-    access_cache: dict[tuple[int, int], AccessDecision] = {}
+    access_cache: dict[tuple[tuple, int], AccessDecision] = {}
 
-    def role_access(role: Role, source: _SourceRow) -> AccessDecision:
-        key = (role.id, source.id)
+    def access_of(holder: _Holder, source: _SourceRow) -> AccessDecision:
+        key = (holder.key, source.id)
         decision = access_cache.get(key)
         if decision is None:
-            decision = resolve_access(
+            decision = resolve_user_access(
                 snapshot,
-                role_principal(role),
+                holder.principals,
                 source_id=source.id,
                 is_system=source.is_system,
                 folder_id=source.folder_id,
@@ -495,14 +583,15 @@ def build_report(
             access_cache[key] = decision
         return decision
 
-    entry_cache: dict[tuple[int, int], AccessEntry | None] = {}
+    entry_cache: dict[tuple[tuple, int], AccessEntry | None] = {}
 
-    def role_entry(role: Role, source: _SourceRow) -> AccessEntry | None:
-        """The report line of one role on one source, None when it holds
-        nothing there. The same for every user holding the role."""
-        key = (role.id, source.id)
+    def entry_of(holder: _Holder, source: _SourceRow) -> AccessEntry | None:
+        """The report line of one combination of principals on one source,
+        None when it holds nothing there. The same for every user holding
+        that combination."""
+        key = (holder.key, source.id)
         if key not in entry_cache:
-            decision = role_access(role, source)
+            decision = access_of(holder, source)
             entry_cache[key] = (
                 AccessEntry(
                     place=scope.place(source),
@@ -521,39 +610,39 @@ def build_report(
     )
     inactive_before = now - timedelta(days=inactive_days)
 
-    role_cache: dict[int, tuple[list[AccessEntry], set[Capability], bool]] = {}
+    summary_cache: dict[tuple, tuple[list[AccessEntry], set[Capability], bool]] = {}
 
-    def role_summary(role: Role) -> tuple[list[AccessEntry], set[Capability], bool]:
-        """A role's report lines, the capabilities it holds on every source
-        in the report, and whether a customer grant of it covers every
-        customer the generator sees whole."""
-        if role.id not in role_cache:
+    def summary_of(holder: _Holder) -> tuple[list[AccessEntry], set[Capability], bool]:
+        """A combination of principals' report lines, the capabilities it
+        holds on every source in the report, and whether a customer grant
+        of it covers every customer the generator sees whole."""
+        if holder.key not in summary_cache:
             access = [
                 entry
                 for source in ordered_sources
-                if (entry := role_entry(role, source)) is not None
+                if (entry := entry_of(holder, source)) is not None
             ]
             everywhere: set[Capability] = set(Capability) if non_system else set()
             for source in non_system:
-                everywhere &= role_access(role, source).capabilities
+                everywhere &= access_of(holder, source).capabilities
                 if not everywhere:
                     break
             structural = bool(scope.customer_ids) and (
-                role.is_super_admin
+                holder.principals.is_super_admin
                 or all(
-                    _customer_grant_holds(snapshot, role, customer_id)
+                    _customer_grant_holds(snapshot, holder.principals, customer_id)
                     for customer_id in scope.customer_ids
                 )
             )
-            role_cache[role.id] = (access, everywhere, structural)
-        return role_cache[role.id]
+            summary_cache[holder.key] = (access, everywhere, structural)
+        return summary_cache[holder.key]
 
     users: list[UserEntry] = []
     for row in snapshot.users:
         role = snapshot.roles.get(row.role_id)
         if role is None:
             continue
-        access, everywhere, structural = role_summary(role)
+        access, everywhere, structural = summary_of(_holder(snapshot, row.id, role))
         if not access and not lists_everyone:
             continue
 
@@ -611,13 +700,34 @@ def build_report(
     )
 
 
-def _customer_grant_holds(snapshot: Snapshot, role: Role, customer_id: int) -> bool:
-    """Whether `role` has a grant holding something on the customer itself,
-    which also reaches the sources added there later."""
-    grant = snapshot.find_grant(
-        role_id=role.id, scope_type=ScopeType.customer, scope_id=customer_id
-    )
-    return grant is not None and bool(grant.capabilities)
+@dataclass(frozen=True)
+class _Holder:
+    """A user's principals, with the key users holding exactly the same
+    access share: their role, their groups, and their own grants and
+    temporary grants (which no one else holds) when they have any."""
+
+    principals: UserPrincipals
+    key: tuple
+
+
+def _holder(snapshot: Snapshot, user_id: int, role: Role) -> _Holder:
+    principals = snapshot.principals_of(user_id, role)
+    if principals.is_super_admin:
+        return _Holder(principals, (role.id,))
+    own = user_id if snapshot.has_own_grants(user_id) else None
+    temporary = tuple(p.principal_id for p in principals.temporary)
+    groups = tuple(sorted(p.principal_id for p in principals.groups))
+    return _Holder(principals, (role.id, groups, own, temporary))
+
+
+def _customer_grant_holds(snapshot: Snapshot, principals: UserPrincipals, customer_id: int) -> bool:
+    """Whether one of `principals` has a grant holding something on the
+    customer itself, which also reaches the sources added there later."""
+    for principal in principals.all():
+        grant = snapshot.find_grant(principal, ScopeType.customer, customer_id)
+        if grant is not None and grant.capabilities:
+            return True
+    return False
 
 
 def _place_key(place: SourcePlace) -> tuple:

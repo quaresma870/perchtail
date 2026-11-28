@@ -21,7 +21,16 @@ the page marks those as current names, not recorded ones."""
 from sqlalchemy import inspect
 from sqlmodel import Session, SQLModel, select
 
-from app.auth.models import Role, RoleGrant, ScopeType, SSOGroupRoleMapping, SSOProviderConfig, User
+from app.auth.models import (
+    Role,
+    RoleGrant,
+    ScopeType,
+    SSOGroupRoleMapping,
+    SSOProviderConfig,
+    TemporaryGrant,
+    User,
+    UserGroup,
+)
 from app.json_values import as_int
 from app.logging_config import get_logger
 from app.models import Alert, Customer, Folder, RedactionRule, Rule, SeverityPattern, Source
@@ -131,6 +140,18 @@ def _describe(session: Session, target_type: str, target_id) -> tuple[str | None
             return None, None
         scope = _scope_name(session, grant.scope_type, grant.scope_id) or f"#{grant.scope_id}"
         return f"{grant.scope_type} {scope}", _role_name(session, grant.role_id)
+    if target_type == "temporary_grant":
+        grant = _get(session, TemporaryGrant, target_id)
+        if grant is None:
+            return None, None
+        scope = _scope_name(session, grant.scope_type, grant.scope_id) or f"#{grant.scope_id}"
+        if grant.user_id is not None:
+            holder = _get(session, User, grant.user_id)
+            context = holder.username if holder else None
+        else:
+            holder = _get(session, UserGroup, grant.group_id)
+            context = holder.name if holder else None
+        return f"{grant.scope_type} {scope}", context
     if target_type == "rule":
         rule = _get(session, Rule, target_id)
         return (rule.pattern, _source_name(session, rule.source_id)) if rule else (None, None)
@@ -170,6 +191,7 @@ NAMED_TARGET_TYPES = frozenset(
         "user",
         "role",
         "role_grant",
+        "temporary_grant",
         "rule",
         "severity_pattern",
         "redaction_rule",
@@ -187,6 +209,7 @@ _TARGET_MODELS: dict[str, type[SQLModel]] = {
     "user": User,
     "role": Role,
     "role_grant": RoleGrant,
+    "temporary_grant": TemporaryGrant,
     "rule": Rule,
     "severity_pattern": SeverityPattern,
     "redaction_rule": RedactionRule,
@@ -218,7 +241,7 @@ def prefetch_targets(session: Session, targets) -> list:
     loaded = {kind: _load(session, _TARGET_MODELS[kind], ids) for kind, ids in by_type.items()}
     keep = [row for rows in loaded.values() for row in rows]
 
-    grants = loaded.get("role_grant", [])
+    grants = loaded.get("role_grant", []) + loaded.get("temporary_grant", [])
     scope_ids = {kind: set() for kind in (ScopeType.customer, ScopeType.folder, ScopeType.source)}
     for grant in grants:
         if grant.scope_type in scope_ids:

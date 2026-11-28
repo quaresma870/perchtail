@@ -913,7 +913,7 @@ def delete_source(
 
     # Everything that points at this source by id goes with it -- nothing may
     # outlive it and resurface under a later source (see app.models.NO_ID_REUSE).
-    delete_scope_grants(session, ScopeType.source, source_id)
+    delete_scope_grants(session, ScopeType.source, source_id, actor_user_id=user.id)
     forget_source(session, source_id)
     session.execute(sa_delete(FileNameEntry).where(FileNameEntry.source_id == source_id))
     drop_scoped_alerts(session, source_id=source_id)

@@ -8,7 +8,19 @@ from types import SimpleNamespace
 
 import pytest
 from app import access_report
-from app.auth.models import AuthProviderType, Capability, GlobalCapability, Role, ScopeType, User
+from app.auth.models import (
+    AuthProviderType,
+    Capability,
+    GlobalCapability,
+    GroupGrant,
+    Role,
+    ScopeType,
+    TemporaryGrant,
+    User,
+    UserGrant,
+    UserGroup,
+    UserGroupMember,
+)
 from app.auth.rbac import (
     DbGrantLookup,
     create_role_grant,
@@ -457,6 +469,99 @@ def test_query_count_does_not_grow_with_sources(session, org):
     assert large == small
 
 
+def _union_principals(session, org):
+    """Groups, own grants and temporary grants (one expired) on top of the
+    org's roles (#246, #247)."""
+    group = _add(session, UserGroup(name="Ops"))
+    session.add(
+        GroupGrant(
+            group_id=group.id,
+            scope_type=ScopeType.folder,
+            scope_id=org.mid.id,
+            capabilities=[Capability.view, Capability.download],
+        )
+    )
+    session.add(UserGroupMember(group_id=group.id, user_id=org.u_nothing.id))
+    session.add(UserGroupMember(group_id=group.id, user_id=org.u_narrow.id))
+    session.add(
+        UserGrant(
+            user_id=org.u_folderish.id,
+            scope_type=ScopeType.source,
+            scope_id=org.s_beta_root.id,
+            capabilities=[Capability.view],
+        )
+    )
+    for hours, user in ((4, org.u_everything), (-1, org.u_customer_admin)):
+        session.add(
+            TemporaryGrant(
+                user_id=user.id,
+                scope_type=ScopeType.source,
+                scope_id=org.s_leaf.id,
+                capabilities=[Capability.manage_rules],
+                expires_at=utcnow() + timedelta(hours=hours),
+                reason="INC-1",
+            )
+        )
+    session.commit()
+    return group
+
+
+@pytest.mark.parametrize("generator", ["u_super", "u_folder_admin", "u_customer_admin"])
+def test_the_report_resolves_groups_own_and_temporary_grants_per_user(session, org, generator):
+    group = _union_principals(session, org)
+    admin = getattr(org, generator)
+    report = access_report.build_report(session, admin)
+    in_scope = {
+        s.id
+        for s in org.sources
+        if any(resolve_capability(session, admin, s, c) for c in Capability)
+    }
+    assert {p.source_id for p in report.sources} == in_scope
+    for user in report.users:
+        model = session.get(User, user.id)
+        for source in org.sources:
+            listed = _caps(report, user.username, source.id)
+            for capability in Capability:
+                expected = source.id in in_scope and resolve_capability(
+                    session, model, source, capability
+                )
+                assert (capability in listed) == expected, (user.username, source.name)
+
+    if generator == "u_super":
+        # Same role, different groups: different lines.
+        assert _caps(report, "narrow", org.s_leaf.id) == {Capability.view, Capability.download}
+        assert _caps(report, "gone", org.s_leaf.id) is None
+        nothing = next(u for u in report.users if u.username == "nothing")
+        (entry,) = [e for e in nothing.access if e.place.source_id == org.s_mid.id]
+        (via,) = entry.via
+        assert (via.principal_type, via.principal_id, via.principal_name) == (
+            "group",
+            group.id,
+            "Ops",
+        )
+        assert _caps(report, "everything", org.s_leaf.id) >= {Capability.manage_rules}
+        assert Capability.manage_rules not in _caps(report, "customer-admin", org.s_leaf.id)
+
+
+def test_the_report_query_count_does_not_grow_with_groups(session, org):
+    _union_principals(session, org)
+    small = _count_queries(session, lambda: access_report.build_report(session, org.u_super))
+    for i in range(10):
+        group = _add(session, UserGroup(name=f"extra-{i}"))
+        session.add(
+            GroupGrant(
+                group_id=group.id,
+                scope_type=ScopeType.customer,
+                scope_id=org.beta.id,
+                capabilities=[Capability.view],
+            )
+        )
+        session.add(UserGroupMember(group_id=group.id, user_id=org.u_narrow.id))
+    session.commit()
+    large = _count_queries(session, lambda: access_report.build_report(session, org.u_super))
+    assert large == small
+
+
 def _file_engine(path):
     engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
     event.listen(engine, "connect", configure_sqlite_connection)
@@ -591,10 +696,10 @@ def test_the_postgresql_snapshot_is_repeatable_read_and_read_only(session, monke
     seen = {}
     original = access_report._read_snapshot
 
-    def read_snapshot(reader):
+    def read_snapshot(reader, now):
         seen["isolation"] = reader.execute(text("SHOW transaction_isolation")).scalar()
         seen["read_only"] = reader.execute(text("SHOW transaction_read_only")).scalar()
-        return original(reader)
+        return original(reader, now)
 
     monkeypatch.setattr(access_report, "_read_snapshot", read_snapshot)
     access_report.load_snapshot(session)

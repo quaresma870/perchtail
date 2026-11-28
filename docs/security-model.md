@@ -29,6 +29,8 @@ Anyone who controls the PerchTail host, or holds both the database and `CREDENTI
 
 Each user has exactly one role. A role carries **global capabilities**, which apply everywhere, and **grants**, which give **scoped capabilities** on one customer, folder or source and everything below it, including sources added later.
 
+Grants can also come from elsewhere than the role: a user can be in any number of **groups**, each with grants of its own, can have **grants of their own**, and can hold **temporary grants**, given to them or to one of their groups until a date and time, with a reason. Groups, a user's own grants and temporary grants only carry scoped capabilities: global capabilities come from the role alone.
+
 Global capabilities:
 
 | Capability | What it allows |
@@ -56,21 +58,25 @@ A **super admin** role bypasses grants and is the only one that reaches the buil
 
 ### How access is decided
 
-- One function decides every capability check, and the access report uses the same one: the most specific grant wins (the source, then the nearest folder up the tree, then the customer). With no grant, access is denied.
-- A role holds at most one grant per scope, so there is never a choice between two grants on the same scope.
-- Customers and folders are only listed for a role whose grants reach them. Asking for one outside its grants answers 404, as if it didn't exist. So does a source the user holds no capability on, and, for a delegated administrator, reading a role beyond their authority; a source they reach without the capability needed, or an attempt to edit or assign a role beyond their authority, answers 403.
+- One function decides every capability check, and the access report uses the same one. A user holds the **union** of what each of their principals gives: their role, each of their groups, their own grants, and each temporary grant they or their groups hold that hasn't expired. With nothing given, access is denied.
+- Within one principal, the most specific grant decides alone (the source, then the nearest folder up the tree, then the customer), even when it gives less than a broader grant of that principal: a narrower grant only narrows what its own principal gives. Groups, own grants and temporary grants only ever add access; none of them takes away what the role or another principal gives.
+- A temporary grant gives nothing once its time has passed, checked on every request, whether or not it has been removed yet. A request that started before keeps what it was allowed (a download being sent finishes), the next one is refused.
+- A role, a group and a user's own grants each hold at most one grant per scope, so there is never a choice between two grants of one principal on the same scope; temporary grants are each a principal of their own.
+- No group, own grant or temporary grant reaches the built-in system log source: only a super admin does.
+- Customers and folders are only listed for a user whose grants (of any of their principals) reach them. Asking for one outside its grants answers 404, as if it didn't exist. So does a source the user holds no capability on, and, for a delegated administrator, reading a role beyond their authority; a source they reach without the capability needed, or an attempt to edit or assign a role beyond their authority, answers 403.
 - Every request a signed-in user makes without the permission it needs gives them a neutral message and is recorded in the audit log as `access.denied` with what was attempted and why. Failed sign-ins and lockouts are recorded too ([audit-events.md](audit-events.md)). These refusals are not recorded: a request without a valid session (401), a state-changing request blocked by the cross-site check (403), and a request from an account that must first change its password or set up two-factor authentication (403).
 
 ### Access is never widened by whoever administers it
 
 A delegated administrator (a role with `manage_users`, `manage_roles` or `manage_sso`, short of a super admin) can only give what they hold themselves:
 
-- They can't assign, edit or act on a role more powerful than their own: a super-admin role, one with a global capability they don't hold, or one with a grant reaching further than their own grant at that scope.
+- They can't assign, edit or act on a role more powerful than their own: a super-admin role, one with a global capability they don't hold, or one with a grant reaching further than what they hold at that scope. What they hold is their effective access from their role, groups and own grants, never their temporary grants, so access given for a few hours can't be used to give access to others.
+- They can't reset the password of, end the sessions of, deactivate or change the role of a user who holds more than they do through any of that user's role, groups, own grants or temporary grants.
 - They can't change the role they hold or move themselves to another role. Only a super admin can.
 - They can't reset the password of, deactivate or change the role of an account whose role has `manage_users` or `manage_roles`, even one within their authority, so one delegated administrator can't take over another. Only a super admin can.
 - A role's grants are checked as a whole after each change, so removing one grant can't make another reach further than the administrator's authority.
 - The last active super admin can't be deactivated or demoted, and the built-in roles ("Super Admin" and "No Access") can't be changed.
-- An SSO user whose groups match no mapping gets the "No Access" role at sign-in, also when they had another role before; the last active super admin keeps theirs. A delegated administrator only creates, changes or deletes a group mapping whose role is within their authority, placed before every mapping whose role isn't (the last matching mapping wins), and the mappings to a role beyond their authority don't show them its name; only a super admin deletes or turns off the SSO provider.
+- An SSO user whose groups match no mapping gets the "No Access" role at sign-in, also when they had another role before; the last active super admin keeps theirs. The identity provider only sets the role: PerchTail groups, own grants and temporary grants given to an SSO user by hand stay when the identity provider takes their role away, and are removed by hand. A delegated administrator only creates, changes or deletes a group mapping whose role is within their authority, placed before every mapping whose role isn't (the last matching mapping wins), and the mappings to a role beyond their authority don't show them its name; only a super admin deletes or turns off the SSO provider.
 - Customer names are unique across the installation, so renaming a customer to a name already in use is refused (409) even when that other customer is outside the admin's reach: the refusal tells a delegated admin that the name exists, and nothing else about it.
 
 ### Rules on individual fields

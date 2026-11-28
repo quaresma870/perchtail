@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
-import hashlib
 import json
 import os
 import re
@@ -480,26 +479,49 @@ NEWER_DATABASE = [
 ]
 
 
+# The database's content (every table's schema and rows, in order) and the
+# credential salt's bytes. The database is read from a copy with its
+# write-ahead log, so a release that only opens the database (and so lets
+# SQLite apply a log the previous run left behind) doesn't count as a
+# change; a row or a table it adds, alters or drops does.
+VOLUME_DIGEST = """
+import hashlib, pathlib, shutil, sqlite3, tempfile
+src = pathlib.Path("/data/db/perchtail.db")
+digest = hashlib.sha256()
+with tempfile.TemporaryDirectory() as tmp:
+    for suffix in ("", "-wal", "-shm"):
+        part = src.with_name(src.name + suffix)
+        if part.exists():
+            shutil.copyfile(part, pathlib.Path(tmp) / part.name)
+    db = sqlite3.connect(pathlib.Path(tmp) / src.name)
+    for line in db.iterdump():
+        digest.update(line.encode() + b"\\n")
+    db.close()
+digest.update(pathlib.Path("/data/db/credential_salt").read_bytes())
+print(digest.hexdigest())
+"""
+
+
 def volume_digest(volume: str, image: str) -> str:
-    out = subprocess.run(
+    """VOLUME_DIGEST run in `image` on the volume, mounted read-only."""
+    return subprocess.run(
         [
             "docker",
             "run",
             "--rm",
             "--entrypoint",
-            "sh",
+            "python",
             "-v",
-            f"{volume}:/data",
+            f"{volume}:/data:ro",
             image,
             "-c",
-            "cd /data/db && sha256sum perchtail.db* credential_salt",
+            VOLUME_DIGEST,
         ],
         capture_output=True,
         text=True,
         timeout=120,
         check=True,
-    ).stdout
-    return hashlib.sha256(out.encode()).hexdigest()
+    ).stdout.strip()
 
 
 # Copies the database with its write-ahead log and shared-memory files, when
