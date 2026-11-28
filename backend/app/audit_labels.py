@@ -9,7 +9,8 @@ renamed, so app.audit.record_audit_event stores, when it writes the entry:
   role);
 - the name next to each id already in the metadata: `source_name` for
   `source_id`, `role_name` for `role_id`, `customer_name` for
-  `customer_id`, `scope_name` for `scope_type` + `scope_id`.
+  `customer_id`, `group_name` for `group_id`, `scope_name` for
+  `scope_type` + `scope_id`.
 
 Explicit metadata always wins over these. They're written into the entry
 before it's chained, so they're covered by the hash chain like the rest.
@@ -22,6 +23,7 @@ from sqlalchemy import inspect
 from sqlmodel import Session, SQLModel, select
 
 from app.auth.models import (
+    GroupGrant,
     Role,
     RoleGrant,
     ScopeType,
@@ -29,6 +31,7 @@ from app.auth.models import (
     SSOProviderConfig,
     TemporaryGrant,
     User,
+    UserGrant,
     UserGroup,
 )
 from app.json_values import as_int
@@ -100,6 +103,21 @@ def _role_name(session: Session, role_id) -> str | None:
     return role.name if role else None
 
 
+def _group_name(session: Session, group_id) -> str | None:
+    group = _get(session, UserGroup, group_id)
+    return group.name if group else None
+
+
+def _username(session: Session, user_id) -> str | None:
+    user = _get(session, User, user_id)
+    return user.username if user else None
+
+
+def _grant_scope(session: Session, grant) -> str:
+    scope = _scope_name(session, grant.scope_type, grant.scope_id) or f"#{grant.scope_id}"
+    return f"{grant.scope_type} {scope}"
+
+
 def _scope_name(session: Session, scope_type, scope_id) -> str | None:
     model = {
         ScopeType.customer: Customer,
@@ -140,6 +158,18 @@ def _describe(session: Session, target_type: str, target_id) -> tuple[str | None
             return None, None
         scope = _scope_name(session, grant.scope_type, grant.scope_id) or f"#{grant.scope_id}"
         return f"{grant.scope_type} {scope}", _role_name(session, grant.role_id)
+    if target_type == "group":
+        return _group_name(session, target_id), None
+    if target_type == "group_grant":
+        grant = _get(session, GroupGrant, target_id)
+        if grant is None:
+            return None, None
+        return _grant_scope(session, grant), _group_name(session, grant.group_id)
+    if target_type == "user_grant":
+        grant = _get(session, UserGrant, target_id)
+        if grant is None:
+            return None, None
+        return _grant_scope(session, grant), _username(session, grant.user_id)
     if target_type == "temporary_grant":
         grant = _get(session, TemporaryGrant, target_id)
         if grant is None:
@@ -191,6 +221,9 @@ NAMED_TARGET_TYPES = frozenset(
         "user",
         "role",
         "role_grant",
+        "group",
+        "group_grant",
+        "user_grant",
         "temporary_grant",
         "rule",
         "severity_pattern",
@@ -209,6 +242,9 @@ _TARGET_MODELS: dict[str, type[SQLModel]] = {
     "user": User,
     "role": Role,
     "role_grant": RoleGrant,
+    "group": UserGroup,
+    "group_grant": GroupGrant,
+    "user_grant": UserGrant,
     "temporary_grant": TemporaryGrant,
     "rule": Rule,
     "severity_pattern": SeverityPattern,
@@ -241,7 +277,23 @@ def prefetch_targets(session: Session, targets) -> list:
     loaded = {kind: _load(session, _TARGET_MODELS[kind], ids) for kind, ids in by_type.items()}
     keep = [row for rows in loaded.values() for row in rows]
 
-    grants = loaded.get("role_grant", []) + loaded.get("temporary_grant", [])
+    grants = [
+        grant
+        for kind in ("role_grant", "group_grant", "user_grant", "temporary_grant")
+        for grant in loaded.get(kind, [])
+    ]
+    keep += _load(
+        session,
+        UserGroup,
+        {grant.group_id for grant in loaded.get("group_grant", [])}
+        | {g.group_id for g in loaded.get("temporary_grant", []) if g.group_id is not None},
+    )
+    keep += _load(
+        session,
+        User,
+        {grant.user_id for grant in loaded.get("user_grant", [])}
+        | {g.user_id for g in loaded.get("temporary_grant", []) if g.user_id is not None},
+    )
     scope_ids = {kind: set() for kind in (ScopeType.customer, ScopeType.folder, ScopeType.source)}
     for grant in grants:
         if grant.scope_type in scope_ids:
@@ -321,6 +373,10 @@ def _audit_labels(
             name = _role_name(session, metadata["role_id"])
             if name is not None:
                 labels["role_name"] = name
+        if "group_id" in metadata and "group_name" not in metadata:
+            name = _group_name(session, metadata["group_id"])
+            if name is not None:
+                labels["group_name"] = name
         if "customer_id" in metadata and "customer_name" not in metadata:
             customer = _get(session, Customer, metadata["customer_id"])
             if customer is not None:

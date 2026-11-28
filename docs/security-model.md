@@ -35,8 +35,8 @@ Global capabilities:
 
 | Capability | What it allows |
 |---|---|
-| `manage_users` | Create, edit and deactivate users and reset local passwords, only for roles within the admin's own authority. |
-| `manage_roles` | Create and edit roles and their grants, within the admin's own authority, never the role the admin holds. |
+| `manage_users` | Create, edit and deactivate users and reset local passwords, add users to groups and remove them, and change a user's own grants, only for users, groups and grants within the admin's own authority, never the admin's own groups or grants. Also read the groups within that authority and their members. |
+| `manage_roles` | Create and edit roles, groups and their grants, within the admin's own authority, never the role the admin holds nor a group the admin is in. |
 | `manage_sso` | Configure the SSO provider and the group-to-role mappings. |
 | `create_source` | Needed, together with `manage_source` on the scope, to add, edit, move and delete sources and folders, rename and delete customers, and manage agent tokens, saved credentials and agent upgrades. On its own it reaches nothing. |
 | `manage_system_settings` | Change the system settings: Settings → Source defaults, Sign-in security, Severity indicators, Explorer and limits, Alerts, Backups and updates, Monitoring, and the settings on the Audit log page. Some only a super admin may change: turning folder-listing audit off, shortening the audit retention, requiring MFA for every local account, password recovery and redaction. |
@@ -63,7 +63,7 @@ A **super admin** role bypasses grants and is the only one that reaches the buil
 - A temporary grant gives nothing once its time has passed, checked on every request, whether or not it has been removed yet. A request that started before keeps what it was allowed (a download being sent finishes), the next one is refused.
 - A role, a group and a user's own grants each hold at most one grant per scope, so there is never a choice between two grants of one principal on the same scope; temporary grants are each a principal of their own.
 - No group, own grant or temporary grant reaches the built-in system log source: only a super admin does.
-- Customers and folders are only listed for a user whose grants (of any of their principals) reach them. Asking for one outside its grants answers 404, as if it didn't exist. So does a source the user holds no capability on, and, for a delegated administrator, reading a role beyond their authority; a source they reach without the capability needed, or an attempt to edit or assign a role beyond their authority, answers 403.
+- Customers and folders are only listed for a user whose grants (of any of their principals) reach them. Asking for one outside its grants answers 404, as if it didn't exist. So does a source the user holds no capability on, and, for a delegated administrator, reading a role or a group beyond their authority; a source they reach without the capability needed, or an attempt to edit or assign a role or a group beyond their authority, answers 403.
 - Every request a signed-in user makes without the permission it needs gives them a neutral message and is recorded in the audit log as `access.denied` with what was attempted and why. Failed sign-ins and lockouts are recorded too ([audit-events.md](audit-events.md)). These refusals are not recorded: a request without a valid session (401), a state-changing request blocked by the cross-site check (403), and a request from an account that must first change its password or set up two-factor authentication (403).
 
 ### Access is never widened by whoever administers it
@@ -72,9 +72,10 @@ A delegated administrator (a role with `manage_users`, `manage_roles` or `manage
 
 - They can't assign, edit or act on a role more powerful than their own: a super-admin role, one with a global capability they don't hold, or one with a grant reaching further than what they hold at that scope. What they hold is their effective access from their role, groups and own grants, never their temporary grants, so access given for a few hours can't be used to give access to others.
 - They can't reset the password of, end the sessions of, deactivate or change the role of a user who holds more than they do through any of that user's role, groups, own grants or temporary grants.
-- They can't change the role they hold or move themselves to another role. Only a super admin can.
-- They can't reset the password of, deactivate or change the role of an account whose role has `manage_users` or `manage_roles`, even one within their authority, so one delegated administrator can't take over another. Only a super admin can.
-- A role's grants are checked as a whole after each change, so removing one grant can't make another reach further than the administrator's authority.
+- They can't change the role they hold or move themselves to another role, change a group they are in, add themselves to a group or remove themselves from one, or change their own grants. Only a super admin can.
+- They only see, change or delete the groups whose grants are all within their authority, add a user to a group only when both are within it, and give a group or a user a grant only within what they hold at its scope.
+- They can't reset the password of, deactivate, change the role of, add to or remove from a group, or change the own grants of an account whose role has `manage_users` or `manage_roles`, even one within their authority, so one delegated administrator can't take over another nor change what another holds. Only a super admin can.
+- A role's or a group's grants, and everything a user holds, are checked as a whole after each change, so removing one grant can't make another reach further than the administrator's authority; a change that would is refused and undone.
 - The last active super admin can't be deactivated or demoted, and the built-in roles ("Super Admin" and "No Access") can't be changed.
 - An SSO user whose groups match no mapping gets the "No Access" role at sign-in, also when they had another role before; the last active super admin keeps theirs. The identity provider only sets the role: PerchTail groups, own grants and temporary grants given to an SSO user by hand stay when the identity provider takes their role away, and are removed by hand. A delegated administrator only creates, changes or deletes a group mapping whose role is within their authority, placed before every mapping whose role isn't (the last matching mapping wins), and the mappings to a role beyond their authority don't show them its name; only a super admin deletes or turns off the SSO provider.
 - Customer names are unique across the installation, so renaming a customer to a name already in use is refused (409) even when that other customer is outside the admin's reach: the refusal tells a delegated admin that the name exists, and nothing else about it.
@@ -87,7 +88,7 @@ Some fields follow rules of their own, whoever may otherwise read or change the 
 - **An SSO account's name and email come from the identity provider.** They are set at every sign-in, shown read-only in My profile, and an administrator can't change them (only a local account's). Its role is set by the group mappings at every sign-in, so a role given in Settings → Users lasts until its next sign-in.
 - **A username never changes** once the account exists, so audit entries keep naming the same account.
 - **A user changes only their own profile fields**: display name, email (with the current password, since password-reset links go there), password and MFA. Their role, and whether the account is active, are an administrator's to change.
-- **Roles and grants stay within the administrator's authority**, as described above: a role, a grant or a group mapping beyond it can't be assigned, created or edited by a delegated administrator.
+- **Roles, groups and grants stay within the administrator's authority**, as described above: a role, a group, a grant, a group membership or a group mapping beyond it can't be assigned, created or edited by a delegated administrator.
 - **A few settings are a super admin's only**, even for someone with `manage_system_settings`: those listed under [Roles and grants](#roles-and-grants), and lengthening or turning off **End unused sessions after**.
 
 ### Signing in
