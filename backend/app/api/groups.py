@@ -10,7 +10,17 @@ back when it goes beyond it. Groups and their members are read with either
 capability. Short of a super admin, nobody changes a group they are in, adds
 or removes themselves, or changes their own grants: each would widen their
 own access; nor adds or removes an account whose role manages users or
-roles, or changes its own grants (`peer_admin`)."""
+roles, or changes its own grants (`peer_admin`).
+
+A group can name an identity provider group (`idp_group`): every SSO sign-in
+then makes the user a member of it while the token's group claim names that
+group, and takes them out when it no longer does (auth/providers/oidc.py,
+`sync_idp_groups`). Setting, changing or clearing it also needs
+`manage_sso`, as it decides who the identity provider puts in the group. A
+membership a sign-in added (`source` `idp`) isn't removed on its own: it goes
+at the member's next sign-in once the claim or the group no longer names that
+IdP group, or at once with `remove-sso-members`, which removes every one of
+them (those still in the IdP group come back at their next sign-in)."""
 
 from datetime import datetime
 
@@ -28,6 +38,7 @@ from app.auth.models import (
     Capability,
     GlobalCapability,
     GroupGrant,
+    MembershipSource,
     ScopeType,
     User,
     UserGroup,
@@ -72,10 +83,17 @@ USER_NOT_FOUND = "User not found"
 GROUP_BEYOND_AUTHORITY = "Not permitted: that group has privileges beyond your own"
 OWN_ACCESS_REFUSED = "You can't change your own access."
 NAME_IN_USE = "Name already in use"
+IDP_GROUP_IN_USE = "Another group already matches that identity provider group"
 DUPLICATE_GRANT_REFUSED = "This group already has a grant for that scope; edit it instead"
+IDP_MEMBER_REFUSED = (
+    "This member was added by single sign-on and can't be removed on their own. Use Remove "
+    "members added by SSO; those still in the identity provider group are added again at "
+    "their next sign-in."
+)
 
 MAX_NAME_CHARS = 200
 MAX_DESCRIPTION_CHARS = 1000
+MAX_IDP_GROUP_CHARS = 1000
 
 
 def _capability_list(capabilities) -> list[str]:
@@ -88,12 +106,23 @@ class GroupPublic(BaseModel):
     id: int
     name: str
     description: str | None
+    idp_group: str | None
     created_at: datetime
     member_count: int
     grant_count: int
 
 
 class _GroupFields(BaseModel):
+    @field_validator("idp_group", check_fields=False)
+    @classmethod
+    def _idp_group_or_none(cls, value: str | None) -> str | None:
+        """Blank clears it. Anything else is kept exactly as given: it is
+        compared with the token's group names exactly, as an SSO group-to-
+        role mapping's name is."""
+        if value is None or not value.strip():
+            return None
+        return value
+
     @field_validator("name", check_fields=False)
     @classmethod
     def _name_not_blank(cls, value: str | None) -> str | None:
@@ -115,11 +144,13 @@ class _GroupFields(BaseModel):
 class GroupCreate(_GroupFields):
     name: str = Field(min_length=1, max_length=MAX_NAME_CHARS)
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
+    idp_group: str | None = Field(default=None, max_length=MAX_IDP_GROUP_CHARS)
 
 
 class GroupUpdate(_GroupFields):
     name: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_CHARS)
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
+    idp_group: str | None = Field(default=None, max_length=MAX_IDP_GROUP_CHARS)
 
 
 class DuplicateGroupRequest(_GroupFields):
@@ -156,6 +187,13 @@ class GroupMemberPublic(BaseModel):
     username: str
     display_name: str | None
     active: bool
+    # `idp` when an SSO sign-in added them (removed only by a sign-in or by
+    # remove-sso-members), `manual` when an admin did.
+    source: MembershipSource
+
+
+class RemovedSsoMembers(BaseModel):
+    removed: int
 
 
 # --- Shared checks ----------------------------------------------------------
@@ -293,6 +331,31 @@ def _name_taken(session: Session, name: str, *, other_than: int | None = None) -
     return session.exec(query).first() is not None
 
 
+def _idp_group_taken(session: Session, idp_group: str, *, other_than: int | None = None) -> bool:
+    query = select(UserGroup.id).where(UserGroup.idp_group == idp_group)
+    if other_than is not None:
+        query = query.where(UserGroup.id != other_than)
+    return session.exec(query).first() is not None
+
+
+def _require_manage_sso(actor: User) -> None:
+    """Which identity provider group fills a group decides who the IdP puts
+    in it, so it also takes manage_sso, on top of manage_roles; refused
+    with a neutral 403, audited as access.denied."""
+    if actor.role.is_super_admin or GlobalCapability.manage_sso in actor.role.global_capabilities:
+        return
+    reason = f"missing_global_capability:{GlobalCapability.manage_sso}"
+    raise forbidden("Not permitted", reason=reason, user=actor)
+
+
+def _conflict_detail(session: Session, idp_group: str | None, group_id: int | None) -> str:
+    """After a unique constraint refused a group (a concurrent request took
+    the name or the IdP group after the checks), which one it was."""
+    if idp_group is not None and _idp_group_taken(session, idp_group, other_than=group_id):
+        return IDP_GROUP_IN_USE
+    return NAME_IN_USE
+
+
 def _counts(session: Session, model, group_ids: list[int]) -> dict[int, int]:
     if not group_ids:
         return {}
@@ -313,6 +376,7 @@ def groups_public(session: Session, groups: list[UserGroup]) -> list[GroupPublic
             id=group.id,
             name=group.name,
             description=group.description,
+            idp_group=group.idp_group,
             created_at=group.created_at,
             member_count=members.get(group.id, 0),
             grant_count=grants.get(group.id, 0),
@@ -382,18 +446,29 @@ def create_group(
     user: User = Depends(require_manage_roles),
     session: Session = Depends(get_session),
 ):
+    if payload.idp_group is not None:
+        _require_manage_sso(user)
     if _name_taken(session, payload.name):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NAME_IN_USE)
-    group = UserGroup(name=payload.name, description=payload.description)
+    if payload.idp_group is not None and _idp_group_taken(session, payload.idp_group):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=IDP_GROUP_IN_USE)
+    group = UserGroup(
+        name=payload.name, description=payload.description, idp_group=payload.idp_group
+    )
+    extra = {"idp_group": payload.idp_group} if payload.idp_group is not None else {}
     try:
         session.add(group)
         session.flush()
-        _record_group_created(session, user, group)
+        _record_group_created(session, user, group, **extra)
         session.commit()
     except IntegrityError:
-        # The same name taken by a concurrent request after the check above.
+        # The same name or IdP group taken by a concurrent request after the
+        # checks above.
         session.rollback()
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NAME_IN_USE) from None
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_conflict_detail(session, payload.idp_group, None),
+        ) from None
     session.refresh(group)
     return groups_public(session, [group])[0]
 
@@ -421,8 +496,22 @@ def update_group(
     changed = [field for field, value in changes.items() if getattr(group, field) != value]
     if not changed:
         return groups_public(session, [group])[0]
+    if "idp_group" in changed:
+        _require_manage_sso(user)
     if "name" in changed and _name_taken(session, changes["name"], other_than=group.id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NAME_IN_USE)
+    if (
+        "idp_group" in changed
+        and changes["idp_group"] is not None
+        and _idp_group_taken(session, changes["idp_group"], other_than=group.id)
+    ):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=IDP_GROUP_IN_USE)
+    metadata: dict = {"changed": sorted(changed)}
+    if "idp_group" in changed:
+        # Changing or clearing it leaves the memberships it added: they go
+        # at each member's next sign-in, or at once with remove-sso-members.
+        metadata["idp_group_before"] = group.idp_group
+        metadata["idp_group_after"] = changes["idp_group"]
     for field in changed:
         setattr(group, field, changes[field])
     session.add(group)
@@ -433,12 +522,15 @@ def update_group(
             action="group.update",
             target_type="group",
             target_id=group.id,
-            metadata={"name": group.name, "changed": sorted(changed)},
+            metadata={"name": group.name, **metadata},
         )
         session.commit()
     except IntegrityError:
         session.rollback()
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NAME_IN_USE) from None
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_conflict_detail(session, changes.get("idp_group"), group_id),
+        ) from None
     session.refresh(group)
     return groups_public(session, [group])[0]
 
@@ -483,7 +575,8 @@ def duplicate_group(
     user: User = Depends(require_manage_roles),
     session: Session = Depends(get_session),
 ):
-    """A new group with the same description and grants, and no members."""
+    """A new group with the same description and grants, and no members. Its
+    IdP group isn't copied: only one group matches each IdP group."""
     source_group = _get_group(session, group_id)
     _require_group_within_authority(session, user, source_group)
     new_name = payload.name or f"{source_group.name} (copy)"
@@ -657,12 +750,22 @@ def list_group_members(
     session: Session = Depends(get_session),
 ):
     group = _get_readable_group(session, user, group_id)
-    return session.exec(
-        select(User)
+    rows = session.exec(
+        select(User, UserGroupMember.source)
         .join(UserGroupMember, UserGroupMember.user_id == User.id)
         .where(UserGroupMember.group_id == group.id)
         .order_by(User.username)
     ).all()
+    return [
+        GroupMemberPublic(
+            id=member.id,
+            username=member.username,
+            display_name=member.display_name,
+            active=member.active,
+            source=source,
+        )
+        for member, source in rows
+    ]
 
 
 def _get_member_change(
@@ -681,14 +784,16 @@ def _get_member_change(
     return group, target
 
 
-def _record_member(session: Session, actor: User, action: str, group: UserGroup, target: User):
+def _record_member(
+    session: Session, actor: User, action: str, group: UserGroup, target: User, **extra
+):
     record_audit_event(
         session,
         user_id=actor.id,
         action=action,
         target_type="user",
         target_id=target.id,
-        metadata={"group_id": group.id, "user_id": target.id},
+        metadata={"group_id": group.id, "user_id": target.id, **extra},
     )
 
 
@@ -700,7 +805,7 @@ def add_group_member(
     session: Session = Depends(get_session),
 ):
     """Adds the user to the group; nothing changes (and nothing is recorded)
-    when they are in it already."""
+    when they are in it already, also when a sign-in added them."""
     group, target = _get_member_change(session, user, group_id, user_id)
     if is_member(session, group.id, target.id):
         return
@@ -732,6 +837,51 @@ def remove_group_member(
     ).first()
     if membership is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not a member")
+    if membership.source == MembershipSource.idp:
+        # The next sign-in would add it again; see remove_sso_members.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=IDP_MEMBER_REFUSED)
     session.delete(membership)
     _record_member(session, user, "group_member.remove", group, target)
     session.commit()
+
+
+@router.post("/{group_id}/remove-sso-members", response_model=RemovedSsoMembers)
+def remove_sso_members(
+    group_id: int,
+    user: User = Depends(require_manage_users),
+    session: Session = Depends(get_session),
+):
+    """Removes every member an SSO sign-in added (`source` `idp`), whether or
+    not the group still names an identity provider group, so access ends at
+    once (after the IdP group was changed, say); those the claim still puts in
+    the group come back at their next sign-in. Members added by hand stay.
+    Each member is checked as for removing them one by one (not the actor,
+    within the actor's authority, not a peer admin); if any of them isn't,
+    nothing is removed. Each removal is audited as group_member.remove."""
+    group = _get_group(session, group_id)
+    _require_group_within_authority(session, user, group)
+    rows = session.exec(
+        select(UserGroupMember, User)
+        .join(User, User.id == UserGroupMember.user_id)
+        .where(
+            UserGroupMember.group_id == group.id,
+            UserGroupMember.source == MembershipSource.idp,
+        )
+        .order_by(UserGroupMember.id)
+    ).all()
+    for _membership, target in rows:
+        require_not_own_access(user, target.id)
+        require_user_within_authority(session, user, target)
+        require_not_peer_admin(user, target)
+    for membership, target in rows:
+        session.delete(membership)
+        _record_member(
+            session,
+            user,
+            "group_member.remove",
+            group,
+            target,
+            source=MembershipSource.idp.value,
+        )
+    session.commit()
+    return RemovedSsoMembers(removed=len(rows))

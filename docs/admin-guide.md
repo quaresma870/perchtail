@@ -162,7 +162,7 @@ A role with no grants can't see any source.
 | **Create new sources** | `create_source` | Shows **Settings → Folders** and **Settings → Agents**. Together with `manage_source` where it applies: add, edit, move and delete sources, add, rename, move and delete folders, rename and delete customers, change credentials in bulk, regenerate agent tokens, use **Browse…** with a saved credential, and upgrade push agents. Lists only the customers and folders the role's grants reach. |
 | **Manage users** | `manage_users` | **Settings → Users**: create users, change their role, name and email, reset passwords, deactivate and reactivate. Also who is in each group and each user's own grants (see [Groups and a user's own grants](#groups-and-a-users-own-grants)), and reading the groups within their own access. |
 | **Manage roles** | `manage_roles` | **Settings → Roles**: create, edit, duplicate and delete roles and their grants. Also groups and their grants. Short of super admin, only the roles and groups within your own access are listed (see [Delegated administrators](#delegated-administrators)). |
-| **Manage SSO settings** | `manage_sso` | **Settings → Single sign-on**: the OIDC provider and the group-to-role mappings. |
+| **Manage SSO settings** | `manage_sso` | **Settings → Single sign-on**: the OIDC provider and the group-to-role mappings. With **Manage roles**, also which identity provider group fills a group (see [Groups filled by the identity provider](#groups-filled-by-the-identity-provider)). |
 | **Manage system settings (feature toggles)** | `manage_system_settings` | **Settings → Source defaults**, **Sign-in security**, **Severity indicators**, **Explorer and limits**, **Alerts**, **Backups and updates**, **Monitoring** (the monitoring token) and the settings on **Audit log**, and the system-wide agent upgrade policy and window. |
 | **View audit log** | `view_audit_log` | **Settings → Audit log**, including **Verify now**. |
 | **Create and edit alerts (webhooks export log content)** | `manage_alerts` | Create, edit, test, turn on and off your own alerts. Alerts send log lines to an outside URL, so viewing a source doesn't imply this. |
@@ -244,7 +244,8 @@ Besides their one role, a user can be in any number of **groups** and can have *
 
 - A group has a unique **name**, an optional **description**, its members and its grants. Groups and their grants are managed with **Manage roles**; who is in a group with **Manage users**. Either capability lists the groups, opens one and lists its members.
 - A group, and a user's own grants, hold at most one grant per customer, folder or source, and a grant needs at least one capability. No grant of a group or of a user reaches the built-in application-log source.
-- Duplicating a group copies its description and grants, not its members.
+- A group can name an **identity provider group**: SSO sign-ins then fill it from the identity provider (see [Groups filled by the identity provider](#groups-filled-by-the-identity-provider)). Setting, changing or clearing it needs **Manage SSO settings** as well as **Manage roles**.
+- Duplicating a group copies its description and grants, not its members nor its identity provider group.
 - Deleting a group deletes its grants, its memberships and its temporary grants; each temporary grant that was still active is recorded in the audit log as `access.revoked` with the reason `group_deleted`.
 - A user's own grants are managed with **Manage users**, like their role.
 - Each change is recorded in the audit log (`group.*`, `group_grant.*`, `group_member.*`, `user_grant.*`, see [audit-events.md](audit-events.md)).
@@ -369,6 +370,21 @@ The display name and email of an SSO account are updated from the identity provi
 - A role change from a mapping takes effect at the user's next SSO sign-in. Sessions already open keep the current role until then; to remove access at once, deactivate the user in **Settings → Users**.
 
 A delegated administrator can only create, change or delete a mapping whose role is within their own access, and only at a position before every mapping whose role is beyond it (the last matching mapping wins). They also can't enable a provider or change its issuer, client ID or group claim while any mapping points at a role beyond their access. Only a super admin removes the provider (**Remove** on **Settings → Single sign-on**) or turns it off. **Settings → Single sign-on** shows a delegated administrator every mapping, but a role beyond their access as "A role outside your access", without its name, and offers **Remove** only on the mappings they may remove.
+
+### Groups filled by the identity provider
+
+A PerchTail group can also follow an IdP group directly: give the group the IdP group's name as its **identity provider group**, exactly as the group claim sends it (the same comparison as a group-to-role mapping's **IdP group name**). Each IdP group can be named by one PerchTail group only. Setting, changing or clearing it needs **Manage SSO settings** as well as **Manage roles**, and the group within your own access; the change is recorded as `group.update` with `idp_group_before` and `idp_group_after`.
+
+At every SSO sign-in, once the role is decided:
+
+- The user becomes a member of each group whose identity provider group is in their group claim. Such a membership shows as added by SSO. Someone already in the group, added by hand, stays a member added by hand.
+- Each membership added by SSO whose identity provider group is no longer in the claim is removed. With no group claim, or none that matches, the user keeps no membership added by SSO.
+- Memberships added by hand are never added, changed or removed by a sign-in: a user an administrator put in a group stays in it when the identity provider takes their groups away, until someone removes them by hand.
+- Each membership a sign-in adds or removes is recorded as `group_member.add` or `group_member.remove` with `via` `sso` and the group's `idp_group`, never the user's whole group claim.
+
+The user then holds the union of what their role and all their groups give, as for any user. Both ways can be used together: a mapping gives the role, matched groups add grants on top of it.
+
+A member added by SSO can't be removed on their own (409): the next sign-in would add them back. Remove them from the group at the identity provider, or clear the group's identity provider group. Clearing it, or changing it, doesn't remove the memberships it added at once: each goes at that member's next sign-in. To cut access at once, use **Remove members added by SSO** on the group, with **Manage users**: it removes every member added by SSO, whether or not the group still names an identity provider group, and those still in the identity provider group come back at their next sign-in. It is refused as a whole if any of those members is beyond your own access, is you, or has a role with **Manage users** or **Manage roles** short of a super admin. Each removal is recorded as `group_member.remove` with `source` `idp`. Until a membership is removed, the member keeps what the group gives, in every session.
 
 ## Email
 

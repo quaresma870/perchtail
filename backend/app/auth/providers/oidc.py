@@ -30,7 +30,15 @@ from sqlmodel import Session, select
 
 from app import profile
 from app.audit import record_audit_event
-from app.auth.models import AuthProviderType, Role, SSOGroupRoleMapping, User
+from app.auth.models import (
+    AuthProviderType,
+    MembershipSource,
+    Role,
+    SSOGroupRoleMapping,
+    User,
+    UserGroup,
+    UserGroupMember,
+)
 from app.auth.rbac import is_last_active_super_admin
 from app.config import get_settings
 from app.crypto import decrypt_secret, encrypt_secret
@@ -158,6 +166,75 @@ def resolve_group_mapped_role_id(session: Session, claim_groups: list[str]) -> i
     `resolve_group_mapping`."""
     mapping = resolve_group_mapping(session, claim_groups)
     return mapping.role_id if mapping is not None else None
+
+
+def sync_idp_groups(session: Session, user: User, claim_groups: list[str]) -> None:
+    """Brings the user's SSO-added group memberships in line with this
+    sign-in's group claim, without committing (the sign-in commits it with
+    the rest). For each group whose `idp_group` the claim names (compared
+    exactly, as `resolve_group_mapping` compares), the user becomes a member
+    with `source` `idp`, unless they are a member already (a `manual`
+    membership stays `manual`). Each `idp` membership whose group no longer
+    names a group in the claim (it left the claim, or the group's `idp_group`
+    was changed or cleared) is removed. `manual` memberships are never
+    touched. Each change is audited as group_member.add or
+    group_member.remove with `via: sso` and the group's `idp_group`, never
+    the claim itself."""
+    claim_set = set(claim_groups)
+    matched: list[UserGroup] = []
+    if claim_set:
+        matched = list(
+            session.exec(
+                select(UserGroup)
+                .where(UserGroup.idp_group.is_not(None), UserGroup.idp_group.in_(sorted(claim_set)))
+                .order_by(UserGroup.id)
+            ).all()
+        )
+    memberships = {
+        membership.group_id: membership
+        for membership in session.exec(
+            select(UserGroupMember).where(UserGroupMember.user_id == user.id)
+        ).all()
+    }
+
+    for group in matched:
+        if group.id in memberships:
+            continue
+        session.add(
+            UserGroupMember(group_id=group.id, user_id=user.id, source=MembershipSource.idp)
+        )
+        _record_sso_membership(session, user, "group_member.add", group.id, group.idp_group)
+
+    kept = {group.id for group in matched}
+    for group_id, membership in sorted(memberships.items()):
+        if membership.source != MembershipSource.idp or group_id in kept:
+            continue
+        group = session.get(UserGroup, group_id)
+        session.delete(membership)
+        _record_sso_membership(
+            session, user, "group_member.remove", group_id, group.idp_group if group else None
+        )
+
+
+def _record_sso_membership(
+    session: Session, user: User, action: str, group_id: int, idp_group: str | None
+) -> None:
+    """Audits one membership a sign-in added or removed (`sync_idp_groups`),
+    recorded by the signed-in user, with `via: sso` and the group's
+    `idp_group`, never the claim itself."""
+    record_audit_event(
+        session,
+        user_id=user.id,
+        action=action,
+        target_type="user",
+        target_id=user.id,
+        metadata={
+            "group_id": group_id,
+            "user_id": user.id,
+            "via": "sso",
+            "idp_group": idp_group,
+        },
+    )
 
 
 def _idp_request(method: str, url: str, what: str, **kwargs) -> httpx.Response:
@@ -569,6 +646,9 @@ class OIDCProvider:
         user.sso_role_group = (
             mapping.group_name if mapping is not None and user.role_id == mapping.role_id else None
         )
+        # Then the groups the IdP fills (UserGroup.idp_group), in the same
+        # transaction: the union of role and groups is what the user holds.
+        sync_idp_groups(session, user, claim_groups)
 
         user.last_login_at = utcnow()
         session.add(user)

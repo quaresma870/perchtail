@@ -12,7 +12,7 @@ PerchTail supports single sign-on with OpenID Connect (OIDC); SAML isn't support
 | **Issuer URL** | The IdP's OIDC issuer URL, `https://` only | Your IdP — see the per-provider notes below |
 | **Client ID** / **Client secret** | The OAuth client credentials of PerchTail at the IdP | Created when you register PerchTail as a client at your IdP |
 | **Scopes** | OAuth scopes requested at login | Default `openid email profile` — leave as-is unless your IdP needs more to emit a group claim |
-| **Group claim** (optional) | Name of the ID token claim carrying group membership (e.g. `groups`, `roles`) | Only needed for group-to-role mapping; see below |
+| **Group claim** (optional) | Name of the ID token claim carrying group membership (e.g. `groups`, `roles`) | Needed for group-to-role mapping and for groups filled by the IdP; see below |
 | **Enabled** | Shows the SSO button on the login page and accepts SSO sign-ins | Switch it on after the test below |
 
 There's no field for a redirect URI — it's always `{PUBLIC_BASE_URL}/auth/sso/callback` (`PUBLIC_BASE_URL` is the `.env` setting from the [Quick start](../README.md#quick-start)), and that's the exact value to register at the IdP.
@@ -66,6 +66,21 @@ The last active super admin is never demoted by a sign-in: if their groups no lo
 
 See the per-provider notes below for what it takes to get a usable group claim onto the ID token — several IdPs don't include one by default.
 
+### IdP groups to PerchTail groups
+
+An IdP group can also fill a PerchTail group directly, alongside or instead of a role mapping. An admin with **Manage roles** and **Manage SSO settings** gives the PerchTail group the IdP group's name as its **identity provider group** (compared exactly, as a mapping's **IdP group name**; one PerchTail group per IdP group). It needs the same **Group claim**.
+
+At every sign-in, after the role is set, the user becomes a member of each group whose identity provider group is in their claim, and leaves each group they were added to this way whose identity provider group no longer is. Members an admin added by hand stay, whatever the claim says. Each membership added or removed is audited as `group_member.add` or `group_member.remove` with `via` `sso`.
+
+So there are two ways to give access from the IdP:
+
+- **IdP group → role** (the mappings above): sets the user's one role, last match wins.
+- **IdP group → PerchTail group**: adds the user to every matching group, each with its own grants.
+
+The user holds the union of what the role and every group they are in give, whether those groups were filled by the IdP or by hand. A membership added by SSO can't be removed on its own, since the next sign-in would add it back; changing or clearing a group's identity provider group removes its SSO members at their next sign-in. To cut access at once, use **Remove members added by SSO** on the group: it removes every member added by SSO, and those still in the IdP group come back at their next sign-in. See [Groups filled by the identity provider](admin-guide.md#groups-filled-by-the-identity-provider).
+
+### Delegated administrators
+
 An admin with **Manage SSO settings** who isn't a super admin can only create, change or delete a mapping whose role is within their own access: no super-admin role, no global capability they lack, and no capability in a customer, folder or source that they don't hold there themselves. Since the last matching mapping wins, they also can't create, change, move or delete a mapping at or after the position of a mapping whose role is beyond their own access: it would override that mapping, or uncover it, for people in both groups. They also can't create a provider, or change its **Issuer URL**, **Client ID** or **Group claim** or switch it on, while an existing mapping grants a role beyond their own access. Only a super admin deletes the provider (**Remove**) or switches it off. **Settings → Single sign-on** shows such an admin every mapping, but a role beyond their own access as "A role outside your access", without its name, and offers **Remove** only on the mappings they may remove.
 
 ## 3. Test before enabling
@@ -83,7 +98,7 @@ Test the whole flow with a test user before you tell anyone; keep a local super 
 - **Issuer URL**: `https://login.microsoftonline.com/{tenant-id}/v2.0`
 - Register under **App registrations** → **New registration**, platform **Web**, redirect URI as above.
 - **Client secret**: **Certificates & secrets** → **New client secret** — note its expiry; Entra ID secrets aren't permanent.
-- **Group claim gotcha**: Entra ID's `groups` claim, once enabled (**Token configuration** → **Add groups claim**), emits group **object IDs** (GUIDs), not display names, by default — use those GUIDs as the **IdP group name** of your mappings, unless you've configured a groups claim transformation. Accounts in more than 200 groups get a "groups overage" indicator instead of the claim, and PerchTail has no fallback for that (no Microsoft Graph lookup) — group mapping won't work for such accounts, and they sign in with the no-access role.
+- **Group claim gotcha**: Entra ID's `groups` claim, once enabled (**Token configuration** → **Add groups claim**), emits group **object IDs** (GUIDs), not display names, by default — use those GUIDs as the **IdP group name** of your mappings, unless you've configured a groups claim transformation. Accounts in more than 200 groups get a "groups overage" indicator instead of the claim, and PerchTail has no fallback for that (no Microsoft Graph lookup) — group mapping won't work for such accounts, and they sign in with the no-access role and leave every group the IdP filled (memberships added by hand stay).
 
 ### Okta
 

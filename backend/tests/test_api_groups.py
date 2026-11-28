@@ -15,6 +15,7 @@ from app.auth.models import (
     AuditLog,
     GlobalCapability,
     GroupGrant,
+    MembershipSource,
     Role,
     RoleGrant,
     ScopeType,
@@ -876,3 +877,182 @@ def test_groups_and_their_grants_are_named_also_after_a_delete(session, org):
     group_id = group.id
     session.delete(group)
     assert labels(target_type="group", target_id=group_id) == {"target_name": "Night shift"}
+
+
+# --- identity provider groups (#246, T-0120) -----------------------------------------
+
+
+def test_an_idp_group_is_set_changed_and_cleared_with_its_audit(session, real_app, org):
+    admin = _super(session)
+    client = _client(session, admin)
+
+    created = client.post("/groups", json={"name": "Ops", "idp_group": "perchtail-ops"})
+    assert created.status_code == 201, created.text
+    assert created.json()["idp_group"] == "perchtail-ops"
+    group_id = created.json()["id"]
+    [create] = _entries(session, "group.create")
+    assert create.event_metadata["idp_group"] == "perchtail-ops"
+
+    # Kept exactly as given, as an SSO group-to-role mapping's name is.
+    changed = client.patch(f"/groups/{group_id}", json={"idp_group": "CN=Ops,OU=Groups"})
+    assert changed.status_code == 200 and changed.json()["idp_group"] == "CN=Ops,OU=Groups"
+    [update] = _entries(session, "group.update")
+    meta = update.event_metadata
+    assert meta["changed"] == ["idp_group"]
+    assert (meta["idp_group_before"], meta["idp_group_after"]) == (
+        "perchtail-ops",
+        "CN=Ops,OU=Groups",
+    )
+
+    # Blank clears it, as null does.
+    cleared = client.patch(f"/groups/{group_id}", json={"idp_group": "  "})
+    assert cleared.status_code == 200 and cleared.json()["idp_group"] is None
+    last = _entries(session, "group.update")[-1].event_metadata
+    assert (last["idp_group_before"], last["idp_group_after"]) == ("CN=Ops,OU=Groups", None)
+    # A rename alone records no IdP group.
+    client.patch(f"/groups/{group_id}", json={"name": "Ops 2"})
+    assert "idp_group_before" not in _entries(session, "group.update")[-1].event_metadata
+
+
+def test_an_idp_group_matches_at_most_one_group(session, real_app, org):
+    client = _client(session, _super(session))
+    first = client.post("/groups", json={"name": "A", "idp_group": "ops"}).json()
+    second = client.post("/groups", json={"name": "B"}).json()
+    # Groups without one never collide.
+    assert client.post("/groups", json={"name": "C"}).status_code == 201
+
+    taken = client.post("/groups", json={"name": "D", "idp_group": "ops"})
+    assert taken.status_code == 409
+    assert taken.json()["detail"] == groups_api.IDP_GROUP_IN_USE
+    assert client.patch(f"/groups/{second['id']}", json={"idp_group": "ops"}).status_code == 409
+    # Compared exactly: another spelling is another IdP group.
+    assert client.patch(f"/groups/{second['id']}", json={"idp_group": "Ops"}).status_code == 200
+    # Duplicating doesn't copy it.
+    copy = client.post(f"/groups/{first['id']}/duplicate", json={})
+    assert copy.status_code == 201 and copy.json()["idp_group"] is None
+
+
+def test_a_concurrent_idp_group_is_answered_409(session, real_app, org, monkeypatch):
+    client = _client(session, _super(session))
+    _group(session, name="Taken").idp_group = "ops"
+    session.commit()
+    monkeypatch.setattr(groups_api, "_idp_group_taken", lambda *args, **kwargs: False)
+    answer = client.post("/groups", json={"name": "New", "idp_group": "ops"})
+    assert answer.status_code == 409
+
+
+def test_setting_an_idp_group_needs_manage_sso(session, real_app, org):
+    actor = _role_admin(session, org)
+    client = _client(session, actor)
+    group = _group(session, grants=[(ScopeType.customer, org["a"].id, VIEW)])
+    named = _group(session, grants=[(ScopeType.customer, org["a"].id, VIEW)])
+    named.idp_group = "ops"
+    session.commit()
+
+    assert client.post("/groups", json={"name": "N", "idp_group": "x"}).status_code == 403
+    assert client.patch(f"/groups/{group.id}", json={"idp_group": "x"}).status_code == 403
+    assert client.patch(f"/groups/{named.id}", json={"idp_group": "y"}).status_code == 403
+    assert client.patch(f"/groups/{named.id}", json={"idp_group": None}).status_code == 403
+    reasons = [e.event_metadata["reason"] for e in _entries(session, "access.denied")]
+    assert reasons == ["missing_global_capability:manage_sso"] * 4
+    assert _changes(session) == []
+    # Everything else about the group stays theirs; the same IdP group sent
+    # back unchanged isn't a change.
+    assert client.patch(f"/groups/{named.id}", json={"name": "Renamed"}).status_code == 200
+    assert (
+        client.patch(f"/groups/{named.id}", json={"idp_group": "ops", "name": "R2"}).status_code
+        == 200
+    )
+
+    with_sso = _user(
+        session,
+        capabilities=[GlobalCapability.manage_roles, GlobalCapability.manage_sso],
+        grants=[(ScopeType.customer, org["a"].id, VIEW_DOWNLOAD)],
+    )
+    sso_client = _client(session, with_sso)
+    assert sso_client.patch(f"/groups/{group.id}", json={"idp_group": "x"}).status_code == 200
+    # manage_sso alone doesn't change groups.
+    sso_only = _user(session, capabilities=[GlobalCapability.manage_sso])
+    assert (
+        _client(session, sso_only).patch(f"/groups/{group.id}", json={"idp_group": "z"}).status_code
+        == 403
+    )
+    # Nor does it reach a group beyond the actor's authority.
+    beyond = _group(session, grants=[(ScopeType.customer, org["b"].id, VIEW)])
+    assert sso_client.patch(f"/groups/{beyond.id}", json={"idp_group": "b"}).status_code == 403
+
+
+def test_a_member_added_by_sso_shows_its_source_and_isnt_removed_by_hand(session, real_app, org):
+    actor = _user_admin(session, org)
+    group = _group(session, grants=[(ScopeType.customer, org["a"].id, VIEW)])
+    group.idp_group = "ops"
+    by_hand = _user(session)
+    by_sso = _user(session)
+    session.add(UserGroupMember(group_id=group.id, user_id=by_hand.id))
+    session.add(UserGroupMember(group_id=group.id, user_id=by_sso.id, source=MembershipSource.idp))
+    session.commit()
+    client = _client(session, actor)
+
+    sources = {m["id"]: m["source"] for m in client.get(f"/groups/{group.id}/members").json()}
+    assert sources == {by_hand.id: "manual", by_sso.id: "idp"}
+
+    refused = client.delete(f"/groups/{group.id}/members/{by_sso.id}")
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == groups_api.IDP_MEMBER_REFUSED
+    # Adding them by hand changes nothing: they are in already.
+    assert client.put(f"/groups/{group.id}/members/{by_sso.id}").status_code == 204
+    assert client.delete(f"/groups/{group.id}/members/{by_hand.id}").status_code == 204
+    assert _changes(session) == ["group_member.remove"]
+    session.expire_all()
+    [left] = session.exec(select(UserGroupMember).where(UserGroupMember.group_id == group.id)).all()
+    assert (left.user_id, left.source) == (by_sso.id, MembershipSource.idp)
+
+
+def test_members_added_by_sso_are_removed_while_the_idp_group_is_set(session, real_app, org):
+    actor = _user_admin(session, org)
+    group = _group(session, grants=[(ScopeType.customer, org["a"].id, VIEW)])
+    group.idp_group = "ops"
+    by_hand = _user(session)
+    by_sso = [_user(session), _user(session)]
+    session.add(UserGroupMember(group_id=group.id, user_id=by_hand.id))
+    for member in by_sso:
+        session.add(
+            UserGroupMember(group_id=group.id, user_id=member.id, source=MembershipSource.idp)
+        )
+    other = _group(session, grants=[(ScopeType.customer, org["a"].id, VIEW)])
+    session.add(UserGroupMember(group_id=other.id, user_id=by_sso[0].id, source="idp"))
+    session.commit()
+    client = _client(session, actor)
+    url = f"/groups/{group.id}/remove-sso-members"
+
+    # The group still names an IdP group (changed from another, say): every
+    # membership a sign-in added goes at once, those still in the IdP group
+    # come back at their next sign-in.
+    answer = client.post(url)
+    assert answer.status_code == 200 and answer.json() == {"removed": 2}
+    entries = _entries(session, "group_member.remove")
+    assert [e.target_id for e in entries] == [m.id for m in by_sso]
+    assert all(e.event_metadata["source"] == "idp" for e in entries)
+    assert all(e.user_id == actor.id for e in entries)
+    remaining = session.exec(select(UserGroupMember.user_id, UserGroupMember.group_id)).all()
+    assert set(remaining) == {(by_hand.id, group.id), (by_sso[0].id, other.id)}
+    # Nothing left to remove.
+    assert client.post(url).json() == {"removed": 0}
+
+
+def test_removing_sso_members_is_refused_whole_when_one_is_beyond_authority(session, real_app, org):
+    actor = _user_admin(session, org)
+    group = _group(session, grants=[(ScopeType.customer, org["a"].id, VIEW)])
+    within = _user(session)
+    beyond = _user(session, grants=[(ScopeType.customer, org["b"].id, VIEW)])
+    for member in (within, beyond):
+        session.add(UserGroupMember(group_id=group.id, user_id=member.id, source="idp"))
+    session.commit()
+
+    client = _client(session, actor)
+    assert client.post(f"/groups/{group.id}/remove-sso-members").status_code == 403
+    assert _changes(session) == []
+    assert len(session.exec(select(UserGroupMember)).all()) == 2
+    # manage_roles alone doesn't change who is in a group.
+    role_admin = _client(session, _role_admin(session, org))
+    assert role_admin.post(f"/groups/{group.id}/remove-sso-members").status_code == 403
