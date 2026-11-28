@@ -119,6 +119,12 @@ class UserGroup(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, index=True)
     description: str | None = None
+    # The identity provider's group whose members are made members of this
+    # group at each SSO sign-in (auth/providers/oidc.py, sync_idp_groups),
+    # compared exactly as SSOGroupRoleMapping.group_name is. Unique among the
+    # groups that have one (NULLs never collide in a unique index); set,
+    # changed and cleared only with manage_sso (api/groups.py).
+    idp_group: str | None = Field(default=None, unique=True, index=True)
     created_at: datetime = Field(default_factory=utcnow)
 
     members: list["UserGroupMember"] = Relationship(
@@ -130,6 +136,16 @@ class UserGroup(SQLModel, table=True):
     temporary_grants: list["TemporaryGrant"] = Relationship(
         sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
+
+
+class MembershipSource(StrEnum):
+    """How a user came to be in a group: added by an admin (`manual`), or by
+    an SSO sign-in because the identity provider's group claim named the
+    group's `idp_group` (`idp`). Sign-ins only add and remove `idp`
+    memberships; a `manual` one is never touched by them."""
+
+    manual = "manual"
+    idp = "idp"
 
 
 class UserGroupMember(SQLModel, table=True):
@@ -144,6 +160,11 @@ class UserGroupMember(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     group_id: int = Field(foreign_key="user_group.id", index=True)
     user_id: int = Field(foreign_key="user.id", index=True)
+    source: MembershipSource = Field(
+        default=MembershipSource.manual,
+        sa_type=Enum(MembershipSource, native_enum=False),
+        sa_column_kwargs={"server_default": MembershipSource.manual.value},
+    )
 
 
 class GroupGrant(SQLModel, table=True):

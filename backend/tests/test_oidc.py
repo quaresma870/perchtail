@@ -3,7 +3,16 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from app.audit import record_audit_event  # noqa: F401 - imported for readability of intent
-from app.auth.models import AuditLog, AuthProviderType, Role, SSOGroupRoleMapping, User
+from app.auth.models import (
+    AuditLog,
+    AuthProviderType,
+    MembershipSource,
+    Role,
+    SSOGroupRoleMapping,
+    User,
+    UserGroup,
+    UserGroupMember,
+)
 from app.auth.providers import oidc
 from app.auth.rbac import create_role
 from joserfc import jwt
@@ -977,6 +986,199 @@ def test_resolve_group_mapping_returns_the_last_matching_mapping(session):
     assert mapping is not None
     assert (mapping.group_name, mapping.role_id) == ("engineering", tier2.id)
     assert oidc.resolve_group_mapping(session, ["sales"]) is None
+
+
+# --- identity provider groups matched to user groups (#246, T-0120) ------------------
+
+
+def _idp_group(session, name: str, idp_group: str | None) -> UserGroup:
+    group = UserGroup(name=name, idp_group=idp_group)
+    session.add(group)
+    session.commit()
+    session.refresh(group)
+    return group
+
+
+def _memberships(session, user_id: int) -> dict[int, MembershipSource]:
+    session.expire_all()
+    rows = session.exec(select(UserGroupMember).where(UserGroupMember.user_id == user_id)).all()
+    return {row.group_id: row.source for row in rows}
+
+
+def _audited(session, action: str) -> list[AuditLog]:
+    return list(
+        session.exec(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id)).all()
+    )
+
+
+def test_a_sign_in_adds_the_user_to_the_groups_its_claim_names(
+    session, monkeypatch, discovery_document
+):
+    no_access = _no_access_role(session)
+    ops = _idp_group(session, "Ops", "perchtail-ops")
+    dba = _idp_group(session, "DBA", "perchtail-dba")
+    _idp_group(session, "Unnamed", None)
+
+    claim = ["perchtail-ops", "vpn", "Perchtail-DBA"]
+    user = _login_with_groups(session, monkeypatch, discovery_document, no_access, claim)
+
+    # Compared exactly: "Perchtail-DBA" isn't "perchtail-dba".
+    assert _memberships(session, user.id) == {ops.id: MembershipSource.idp}
+    [added] = _audited(session, "group_member.add")
+    assert (added.user_id, added.target_type, added.target_id) == (user.id, "user", user.id)
+    meta = added.event_metadata
+    assert (meta["group_id"], meta["user_id"], meta["via"], meta["idp_group"]) == (
+        ops.id,
+        user.id,
+        "sso",
+        "perchtail-ops",
+    )
+    assert meta["group_name"] == "Ops"
+    # Never the claim itself.
+    assert "groups" not in meta and "vpn" not in str(meta)
+    assert dba.id not in _memberships(session, user.id)
+
+    # The same groups again: nothing changes, nothing recorded.
+    _login_with_groups(session, monkeypatch, discovery_document, no_access, ["perchtail-ops"])
+    assert len(_audited(session, "group_member.add")) == 1
+
+
+def test_a_sign_in_never_touches_a_membership_added_by_hand(
+    session, monkeypatch, discovery_document
+):
+    no_access = _no_access_role(session)
+    ops = _idp_group(session, "Ops", "perchtail-ops")
+    support = _idp_group(session, "Support", None)
+    user = _login_with_groups(session, monkeypatch, discovery_document, no_access, [])
+    session.add(UserGroupMember(group_id=ops.id, user_id=user.id))
+    session.add(UserGroupMember(group_id=support.id, user_id=user.id))
+    session.commit()
+
+    # In the claim: already a member by hand, stays manual.
+    _login_with_groups(session, monkeypatch, discovery_document, no_access, ["perchtail-ops"])
+    expected = {ops.id: MembershipSource.manual, support.id: MembershipSource.manual}
+    assert _memberships(session, user.id) == expected
+    # Out of the claim: still a member, by hand.
+    _login_with_groups(session, monkeypatch, discovery_document, no_access, [])
+    assert _memberships(session, user.id) == expected
+    assert _audited(session, "group_member.add") == []
+    assert _audited(session, "group_member.remove") == []
+
+
+def test_leaving_the_idp_group_takes_the_user_out_at_the_next_sign_in(
+    session, monkeypatch, discovery_document
+):
+    no_access = _no_access_role(session)
+    ops = _idp_group(session, "Ops", "perchtail-ops")
+    dba = _idp_group(session, "DBA", "perchtail-dba")
+    support = _idp_group(session, "Support", None)
+    user = _login_with_groups(
+        session, monkeypatch, discovery_document, no_access, ["perchtail-ops", "perchtail-dba"]
+    )
+    session.add(UserGroupMember(group_id=support.id, user_id=user.id))
+    session.commit()
+    assert set(_memberships(session, user.id)) == {ops.id, dba.id, support.id}
+
+    _login_with_groups(session, monkeypatch, discovery_document, no_access, ["perchtail-dba"])
+
+    assert _memberships(session, user.id) == {
+        dba.id: MembershipSource.idp,
+        support.id: MembershipSource.manual,
+    }
+    [removed] = _audited(session, "group_member.remove")
+    meta = removed.event_metadata
+    assert (meta["group_id"], meta["via"], meta["idp_group"]) == (ops.id, "sso", "perchtail-ops")
+    assert removed.target_id == user.id
+
+
+def test_a_sign_in_with_no_matching_group_leaves_only_the_memberships_added_by_hand(
+    session, monkeypatch, discovery_document
+):
+    """Decision 9 of T-0115: what an admin gave by hand stays when the IdP
+    takes the groups away."""
+    no_access = _no_access_role(session)
+    ops = _idp_group(session, "Ops", "perchtail-ops")
+    support = _idp_group(session, "Support", None)
+    claim = ["perchtail-ops"]
+    user = _login_with_groups(session, monkeypatch, discovery_document, no_access, claim)
+    session.add(UserGroupMember(group_id=support.id, user_id=user.id))
+    session.commit()
+
+    # No group claim configured at all counts as no groups.
+    key_set = _make_key_set()
+    _patch_idp(
+        monkeypatch,
+        discovery=discovery_document,
+        tokens={"id_token": _sign_claims(key_set, _valid_claims(groups=["perchtail-ops"]))},
+        jwks=key_set.as_dict(),
+    )
+    settings = oidc.OIDCSettings(issuer=ISSUER, client_id=CLIENT_ID, client_secret="s3cret")
+    oidc.OIDCProvider(settings).complete_login(
+        session,
+        code="the-code",
+        redirect_uri="https://app.example.com/auth/sso/callback",
+        nonce="the-nonce",
+        code_verifier="the-verifier",
+        no_access_role_id=no_access.id,
+    )
+
+    assert _memberships(session, user.id) == {support.id: MembershipSource.manual}
+    assert ops.id not in _memberships(session, user.id)
+
+
+def test_clearing_the_idp_group_takes_its_members_out_at_their_next_sign_in(
+    session, monkeypatch, discovery_document
+):
+    no_access = _no_access_role(session)
+    ops = _idp_group(session, "Ops", "perchtail-ops")
+    claim = ["perchtail-ops"]
+    user = _login_with_groups(session, monkeypatch, discovery_document, no_access, claim)
+
+    ops.idp_group = None
+    session.commit()
+    # Not at once: the membership waits for the member's next sign-in.
+    assert _memberships(session, user.id) == {ops.id: MembershipSource.idp}
+
+    _login_with_groups(session, monkeypatch, discovery_document, no_access, ["perchtail-ops"])
+    assert _memberships(session, user.id) == {}
+    [removed] = _audited(session, "group_member.remove")
+    assert (removed.event_metadata["via"], removed.event_metadata["idp_group"]) == ("sso", None)
+
+
+def test_the_group_sync_is_committed_with_the_sign_in_or_not_at_all(
+    session, monkeypatch, discovery_document
+):
+    no_access = _no_access_role(session)
+    ops = _idp_group(session, "Ops", "perchtail-ops")
+    user = _login_with_groups(session, monkeypatch, discovery_document, no_access, [])
+
+    def failing_clock():
+        raise RuntimeError("sign-in failed after the group sync")
+
+    monkeypatch.setattr(oidc, "utcnow", failing_clock)
+    with pytest.raises(RuntimeError):
+        _login_with_groups(session, monkeypatch, discovery_document, no_access, ["perchtail-ops"])
+    session.rollback()
+
+    assert ops.id not in _memberships(session, user.id)
+    assert _audited(session, "group_member.add") == []
+
+
+def test_the_role_mapping_and_the_group_match_both_apply_at_a_sign_in(
+    session, monkeypatch, discovery_document
+):
+    no_access = _no_access_role(session)
+    tier1 = create_role(session, actor_user_id=None, name="Tier1")
+    session.add(SSOGroupRoleMapping(order=0, group_name="staff", role_id=tier1.id))
+    session.commit()
+    ops = _idp_group(session, "Ops", "perchtail-ops")
+
+    user = _login_with_groups(
+        session, monkeypatch, discovery_document, no_access, ["staff", "perchtail-ops"]
+    )
+
+    assert user.role_id == tier1.id
+    assert _memberships(session, user.id) == {ops.id: MembershipSource.idp}
 
 
 # --- the IdP over HTTPS only ----------------------------------------------------------

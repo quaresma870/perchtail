@@ -361,6 +361,195 @@ def test_an_interrupted_access_tables_upgrade_is_completed_by_the_next(tmp_path,
     assert "No new upgrade operations detected" in check.stdout + check.stderr
 
 
+@pytest.mark.parametrize(
+    "engine", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres_only)]
+)
+def test_idp_groups_and_membership_sources(tmp_path, request, engine):
+    """Migration d3b9f5a17c42 (#246): existing memberships become `manual`,
+    a group's `idp_group` is unique only among the groups that have one, and
+    going down and up again keeps ids never reused on SQLite."""
+    url = _engine_url(engine, tmp_path, request)
+    database = url or _sqlite_url(tmp_path)
+    _ok(_alembic(tmp_path, url, "upgrade", "e8c4a2f71d36"))
+    db = create_engine(database)
+    try:
+        with db.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO role (name, is_builtin, is_super_admin) "
+                    "VALUES ('r', false, false)"
+                )
+            )
+            role_id = connection.execute(text("SELECT id FROM role WHERE name = 'r'")).scalar()
+            connection.execute(
+                text(
+                    'INSERT INTO "user" (username, role_id, active, auth_provider, '
+                    "must_change_password, mfa_enabled) "
+                    "VALUES ('u', :r, true, 'local', false, false)"
+                ),
+                {"r": role_id},
+            )
+            user_id = connection.execute(text('SELECT id FROM "user"')).scalar()
+            for name in ("g1", "g2", "g3"):
+                connection.execute(
+                    text(
+                        "INSERT INTO user_group (name, created_at) "
+                        "VALUES (:n, '2026-11-28 00:00:00')"
+                    ),
+                    {"n": name},
+                )
+            group_id = connection.execute(text("SELECT id FROM user_group WHERE name = 'g1'"))
+            group_id = group_id.scalar()
+            connection.execute(
+                text("INSERT INTO user_group_member (group_id, user_id) VALUES (:g, :u)"),
+                {"g": group_id, "u": user_id},
+            )
+    finally:
+        db.dispose()
+
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    schema = _schema(database)
+    assert ("ix_user_group_idp_group", ("idp_group",), True) in schema["user_group"]["indexes"]
+    assert schema["user_group"]["columns"]["idp_group"] is True
+    assert schema["user_group_member"]["columns"]["source"] is False
+    db = create_engine(database)
+    try:
+        with db.begin() as connection:
+            assert connection.execute(text("SELECT source FROM user_group_member")).scalar() == (
+                "manual"
+            )
+            connection.execute(text("UPDATE user_group SET idp_group = 'ops' WHERE name = 'g1'"))
+        with pytest.raises(IntegrityError), db.begin() as connection:
+            connection.execute(text("UPDATE user_group SET idp_group = 'ops' WHERE name = 'g2'"))
+        with db.begin() as connection:
+            # Groups without one never collide; another spelling is another group.
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM user_group WHERE idp_group IS NULL")
+                ).scalar()
+                == 2
+            )
+            connection.execute(text("UPDATE user_group SET idp_group = 'Ops' WHERE name = 'g2'"))
+    finally:
+        db.dispose()
+
+    _ok(_alembic(tmp_path, url, "downgrade", "-1"))
+    schema = _schema(database)
+    assert "idp_group" not in schema["user_group"]["columns"]
+    assert "source" not in schema["user_group_member"]["columns"]
+    if engine == "sqlite":
+        db = create_engine(database)
+        try:
+            with db.connect() as connection:
+                for table in ("user_group", "user_group_member"):
+                    sql = connection.execute(
+                        text("SELECT sql FROM sqlite_master WHERE name = :t"), {"t": table}
+                    ).scalar()
+                    assert "AUTOINCREMENT" in sql, table
+        finally:
+            db.dispose()
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    check = _ok(_alembic(tmp_path, url, "check"))
+    assert "No new upgrade operations detected" in check.stdout + check.stderr
+
+
+IDP_GROUPS = "d3b9f5a17c42"
+
+
+def _undo(database: str, statements: list[str], version: str | None = None) -> None:
+    """Takes back part of a migration by hand, as an interruption would have
+    left it, and optionally sets the recorded revision."""
+    db = create_engine(database)
+    try:
+        with db.begin() as connection:
+            for statement in statements:
+                connection.execute(text(statement))
+            if version is not None:
+                connection.execute(
+                    text("UPDATE alembic_version SET version_num = :v"), {"v": version}
+                )
+    finally:
+        db.dispose()
+
+
+@pytest.mark.parametrize(
+    "engine", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres_only)]
+)
+@pytest.mark.parametrize(
+    "left_out",
+    [
+        pytest.param(
+            [
+                "DROP INDEX ix_user_group_idp_group",
+                "ALTER TABLE user_group_member DROP COLUMN source",
+            ],
+            id="idp_group_column_only",
+        ),
+        pytest.param(["ALTER TABLE user_group_member DROP COLUMN source"], id="without_source"),
+    ],
+)
+def test_an_interrupted_idp_groups_upgrade_is_completed_by_the_next(
+    tmp_path, request, engine, left_out
+):
+    """Migration d3b9f5a17c42 run again after an interruption (SQLite's DDL
+    isn't transactional): a column or the index already there isn't added
+    twice, and what is missing is added, so the schema ends complete."""
+    url = _engine_url(engine, tmp_path, request)
+    database = url or _sqlite_url(tmp_path)
+    _ok(_alembic(tmp_path, url, "upgrade", IDP_GROUPS))
+    complete = _schema(database)
+
+    _undo(database, left_out, version=_script().get_revision(IDP_GROUPS).down_revision)
+    interrupted = _schema(database)
+    assert "idp_group" in interrupted["user_group"]["columns"]
+    assert "source" not in interrupted["user_group_member"]["columns"]
+
+    _ok(_alembic(tmp_path, url, "upgrade", IDP_GROUPS))
+    assert _version(database) == IDP_GROUPS
+    assert _schema(database) == complete
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    check = _ok(_alembic(tmp_path, url, "check"))
+    assert "No new upgrade operations detected" in check.stdout + check.stderr
+
+
+@pytest.mark.parametrize(
+    "engine", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres_only)]
+)
+@pytest.mark.parametrize(
+    "done",
+    [
+        pytest.param(["DROP INDEX ix_user_group_idp_group"], id="index_dropped"),
+        pytest.param(
+            [
+                "DROP INDEX ix_user_group_idp_group",
+                "ALTER TABLE user_group_member DROP COLUMN source",
+            ],
+            id="index_and_source_dropped",
+        ),
+    ],
+)
+def test_an_interrupted_idp_groups_downgrade_is_completed_by_the_next(
+    tmp_path, request, engine, done
+):
+    """Going down from d3b9f5a17c42 again after an interruption: what was
+    already dropped isn't dropped twice, and the rest is, so the schema ends
+    as the revision before it left it; going up again checks clean."""
+    url = _engine_url(engine, tmp_path, request)
+    database = url or _sqlite_url(tmp_path)
+    before = _script().get_revision(IDP_GROUPS).down_revision
+    _ok(_alembic(tmp_path, url, "upgrade", before))
+    expected = _schema(database)
+    _ok(_alembic(tmp_path, url, "upgrade", IDP_GROUPS))
+
+    _undo(database, done)
+    _ok(_alembic(tmp_path, url, "downgrade", before))
+    assert _version(database) == before
+    assert _schema(database) == expected
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    check = _ok(_alembic(tmp_path, url, "check"))
+    assert "No new upgrade operations detected" in check.stdout + check.stderr
+
+
 @pytest.mark.postgres_only
 def test_migrating_is_refused_while_another_instance_holds_the_database(
     tmp_path, empty_postgres_url
