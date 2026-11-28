@@ -398,7 +398,7 @@ def test_csv_has_fixed_columns_and_neutralises_formulas(session, org):
     assert evil and all(r[2] == "'=cmd|' /C calc'!A0" and r[3] == "'+SUM(A1)" for r in evil)
     assert all(r[0] == rows[1][0] and r[1] == "root" for r in rows[1:])
     nothing = [r for r in rows[1:] if r[2] == "nothing"]
-    assert len(nothing) == 1 and nothing[0][11:] == ["", "", "", "", ""]
+    assert len(nothing) == 1 and nothing[0][12:] == ["", "", "", "", ""]
 
     rows = list(csv.reader(io.StringIO("".join(access_report.iter_csv(report, "sources")))))
     assert tuple(rows[0]) == access_report.SOURCES_CSV_COLUMNS
@@ -541,6 +541,147 @@ def test_the_report_resolves_groups_own_and_temporary_grants_per_user(session, o
         )
         assert _caps(report, "everything", org.s_leaf.id) >= {Capability.manage_rules}
         assert Capability.manage_rules not in _caps(report, "customer-admin", org.s_leaf.id)
+
+
+def test_the_report_names_groups_own_and_temporary_grants(session, org):
+    group = _union_principals(session, org)
+    report = access_report.build_report(session, org.u_super)
+    users = {u.username: u for u in report.users}
+
+    assert users["narrow"].groups == ((group.id, "Ops"),)
+    assert users["everything"].groups == ()
+
+    folderish = {e.place.source_id: e for e in users["folderish"].access}
+    (via,) = folderish[org.s_beta_root.id].via
+    assert (via.principal_type, via.principal_id, via.principal_name) == (
+        "user",
+        org.u_folderish.id,
+        "folderish",
+    )
+    assert via.capabilities == (Capability.view,)
+
+    everything = {e.place.source_id: e for e in users["everything"].access}
+    temporary = next(v for v in everything[org.s_leaf.id].via if v.principal_type == "temporary")
+    assert (temporary.principal_name, temporary.holder_type, temporary.reason) == (
+        "everything",
+        "user",
+        "INC-1",
+    )
+    assert temporary.expires_at is not None and temporary.capabilities == (Capability.manage_rules,)
+    role = next(v for v in everything[org.s_leaf.id].via if v.principal_type == "role")
+    assert (role.holder_type, role.expires_at, role.reason) == (None, None, None)
+
+    # The flag, for the temporary access that is shown; the expired one
+    # (customer-admin's) gives none.
+    assert "temporary_access" in users["everything"].flags
+    assert "temporary_access" not in users["customer-admin"].flags
+    assert "temporary_access" not in users["narrow"].flags
+
+    body = access_report.to_json(report, access_report.VIEW_USERS)
+    narrow = next(u for u in body["users"] if u["username"] == "narrow")
+    assert narrow["groups"] == [{"id": group.id, "name": "Ops"}]
+    line = next(
+        a
+        for u in body["users"]
+        if u["username"] == "everything"
+        for a in u["access"]
+        if a["source_id"] == org.s_leaf.id
+    )
+    temporary_dict = next(v for v in line["via"] if v["principal_type"] == "temporary")
+    assert temporary_dict["reason"] == "INC-1" and temporary_dict["expires_at"].endswith("Z")
+    assert temporary_dict["capabilities"] == ["manage_rules"]
+
+
+def test_a_temporary_grant_of_a_group_names_the_group(session, org):
+    group = _union_principals(session, org)
+    session.add(
+        TemporaryGrant(
+            group_id=group.id,
+            scope_type=ScopeType.source,
+            scope_id=org.s_beta_root.id,
+            capabilities=[Capability.run_now],
+            expires_at=utcnow() + timedelta(hours=2),
+            reason="CHG-9",
+        )
+    )
+    session.commit()
+
+    report = access_report.build_report(session, org.u_super)
+    nothing = next(u for u in report.users if u.username == "nothing")
+    (entry,) = [e for e in nothing.access if e.place.source_id == org.s_beta_root.id]
+    (via,) = entry.via
+    assert (via.principal_type, via.principal_name, via.holder_type, via.reason) == (
+        "temporary",
+        "Ops",
+        "group",
+        "CHG-9",
+    )
+    assert "temporary_access" in nothing.flags
+
+
+def test_the_temporary_access_flag_stays_within_a_delegated_scope(session, org):
+    """A temporary grant outside the reviewer's scope isn't revealed by the
+    flag."""
+    session.add(
+        TemporaryGrant(
+            user_id=org.u_narrow.id,
+            scope_type=ScopeType.source,
+            scope_id=org.s_beta_root.id,
+            capabilities=[Capability.view],
+            expires_at=utcnow() + timedelta(hours=2),
+            reason="INC-2",
+        )
+    )
+    session.commit()
+
+    assert (
+        "temporary_access"
+        in next(
+            u
+            for u in access_report.build_report(session, org.u_super).users
+            if u.username == "narrow"
+        ).flags
+    )
+    report = access_report.build_report(session, org.u_folder_admin)
+    narrow = next(u for u in report.users if u.username == "narrow")
+    assert "temporary_access" not in narrow.flags
+    assert "INC-2" not in json.dumps(access_report.to_json(report, access_report.VIEW_USERS))
+
+
+def test_csv_has_the_groups_and_words_each_kind_of_via(session, org):
+    group = _union_principals(session, org)
+    audit = _add(session, UserGroup(name="Audit"))
+    session.add(UserGroupMember(group_id=audit.id, user_id=org.u_narrow.id))
+    session.commit()
+    report = access_report.build_report(session, org.u_super)
+
+    rows = list(csv.reader(io.StringIO("".join(access_report.iter_csv(report, "users")))))
+    header = rows[0]
+    column = {name: header.index(name) for name in header}
+    narrow = [r for r in rows[1:] if r[column["username"]] == "narrow"]
+    assert {r[column["groups"]] for r in narrow} == {"Audit; Ops"}
+    leaf = next(r for r in narrow if r[column["source"]] == "acme-leaf")
+    assert leaf[column["via"]] == "group Ops: folder Acme-Mid"
+    assert group.name == "Ops"
+
+    folderish = next(
+        r
+        for r in rows[1:]
+        if r[column["username"]] == "folderish" and r[column["source"]] == "beta-root"
+    )
+    assert folderish[column["via"]] == "user folderish: source beta-root"
+
+    everything = next(
+        r
+        for r in rows[1:]
+        if r[column["username"]] == "everything" and r[column["source"]] == "acme-leaf"
+    )
+    assert re.search(
+        r"temporary \(user everything\) until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ:"
+        r" source acme-leaf \(reason: INC-1\)",
+        everything[column["via"]],
+    )
+    assert "temporary_access" in everything[column["flags"]]
 
 
 def test_the_report_query_count_does_not_grow_with_groups(session, org):

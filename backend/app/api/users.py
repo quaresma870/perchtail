@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app import password_policy, profile
+from app import access_report, password_policy, profile
 from app.api.auth import (
     SESSION_COOKIE_NAME,
     get_current_active_user,
@@ -42,15 +42,20 @@ from app.auth.providers.local import create_local_user, set_password
 from app.auth.rbac import (
     OWN_ROLE_REFUSED,
     PRINCIPAL_USER,
+    SOURCE_NOT_FOUND,
     Principal,
+    concealed,
     forbidden,
+    require_any_global_capability,
     require_global_capability,
     require_role_within_authority,
     require_user_within_authority,
+    user_within_authority,
 )
 from app.auth.sessions import hash_token, revoke_all_sessions
 from app.db import get_session
 from app.initial_admin_password import remove_initial_admin_password
+from app.models import Source
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -586,3 +591,72 @@ def delete_user_grant(
         metadata={**labels, **metadata},
     )
     session.commit()
+
+
+# --- "Why can this user see X?" ---------------------------------------------
+
+require_explain = require_any_global_capability(
+    (GlobalCapability.manage_users, GlobalCapability.view_access_report),
+    get_current_active_user,
+)
+
+USER_NOT_FOUND = "User not found"
+
+
+@router.get("/{user_id}/access/sources/{source_id}")
+def explain_user_source_access(
+    user_id: int,
+    source_id: int,
+    user: User = Depends(require_explain),
+    session: Session = Depends(get_session),
+):
+    """What a user holds on one source and which principal (role, group,
+    own grant, temporary grant) gives each capability, decided as the access
+    report decides it (app/access_report.py, `explain_source_access`), with
+    the same scopes above the caller's own hidden.
+
+    Only for a source the caller reaches, and a user they may see: with
+    `manage_users`, one within their authority (as the Users page); with
+    `view_access_report`, an active user holding something on that source
+    (as the report). Anything else answers the same 404 as a user or source
+    that doesn't exist, audited (`concealed`). The source is decided before
+    the user, so a source outside the caller's reach answers the same
+    whether the user exists or not. Each answer given is audited as
+    `access_report.explain`, without its content."""
+    if session.get(Source, source_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=SOURCE_NOT_FOUND)
+    explainer = access_report.source_explainer(session, user, source_id)
+    if explainer is None:
+        raise concealed(SOURCE_NOT_FOUND, reason="source_out_of_reach", user=user)
+    target = session.get(User, user_id)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=USER_NOT_FOUND)
+    explanation = explainer.explain(target)
+    if not _may_explain(session, user, target, explanation):
+        raise concealed(USER_NOT_FOUND, reason="user_beyond_authority", user=user)
+    body = access_report.explanation_to_json(explanation, target)
+    record_audit_event(
+        session,
+        user_id=user.id,
+        action="access_report.explain",
+        target_type="user",
+        target_id=target.id,
+        metadata={"source_id": source_id},
+    )
+    session.commit()
+    return body
+
+
+def _may_explain(
+    session: Session, actor: User, target: User, explanation: access_report.SourceExplanation
+) -> bool:
+    if actor.role.is_super_admin:
+        return True
+    held = actor.role.global_capabilities or []
+    if GlobalCapability.manage_users in held and user_within_authority(session, actor, target):
+        return True
+    return (
+        GlobalCapability.view_access_report in held
+        and target.active
+        and bool(explanation.capabilities)
+    )

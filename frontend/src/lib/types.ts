@@ -223,17 +223,29 @@ export type AccessReportFlag =
   | 'must_change_password'
   | 'inactive'
   | 'reaches_all_sources'
+  | 'temporary_access'
+
+/** Who gives an access: a role, a group, the user's own grants or one
+ * temporary grant. */
+export type AccessReportPrincipalType = 'role' | 'group' | 'user' | 'temporary'
 
 /** What decided one access. A scope above the generator's own has no id
- * or name and `above_your_scope` set. */
+ * or name and `above_your_scope` set. `principal_name` is the role's or
+ * group's name, the username for own grants, and for a temporary grant the
+ * user or group it was given to (`holder_type`), with its end and reason. */
 export interface AccessReportVia {
-  principal_type: string
+  principal_type: AccessReportPrincipalType
   principal_id: number
   principal_name: string
   scope_type: ScopeType | 'super_admin'
   scope_id: number | null
   scope_name: string | null
   above_your_scope: boolean
+  /** What this principal gives on the source. */
+  capabilities: Capability[]
+  holder_type: 'user' | 'group' | null
+  expires_at: string | null
+  reason: string | null
 }
 
 /** A source and where it sits, cut at the generator's boundary. */
@@ -262,6 +274,7 @@ export interface AccessReportUser {
   username: string
   display_name: string | null
   role: AccessReportRoleRef
+  groups: AccessReportRoleRef[]
   auth_provider: 'local' | 'oidc' | 'saml'
   sso_role_group: string | null
   last_login_at: string | null

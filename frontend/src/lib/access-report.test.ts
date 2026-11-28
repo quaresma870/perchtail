@@ -4,6 +4,7 @@ import {
   FLAG_LABELS,
   filterSources,
   filterUsers,
+  groupsText,
   flagHint,
   flagText,
   groupAccess,
@@ -32,6 +33,10 @@ const via = (overrides: Partial<AccessReportVia> = {}): AccessReportVia => ({
   scope_id: 7,
   scope_name: 'Northwind',
   above_your_scope: false,
+  capabilities: ['view'],
+  holder_type: null,
+  expires_at: null,
+  reason: null,
   ...overrides,
 })
 
@@ -53,6 +58,7 @@ const user = (overrides: Partial<AccessReportUser> = {}): AccessReportUser => ({
   username: 'alice',
   display_name: 'Alice Doe',
   role: { id: 3, name: 'Ops' },
+  groups: [],
   auth_provider: 'local',
   sso_role_group: null,
   last_login_at: '2026-11-01T10:00:00Z',
@@ -145,6 +151,32 @@ describe('filterUsers', () => {
     expect(filterUsers(users, new Set(), 'roe').map((u) => u.id)).toEqual([2])
     expect(filterUsers(users, new Set(), 'auditors').map((u) => u.id)).toEqual([2])
     expect(filterUsers(users, new Set(['local_without_mfa']), 'bob')).toEqual([])
+  })
+
+  it('matches the query on the groups too', () => {
+    const grouped = [...users, user({ id: 4, username: 'dave', groups: [{ id: 9, name: 'Night shift' }] })]
+    expect(filterUsers(grouped, new Set(), 'night').map((u) => u.id)).toEqual([4])
+  })
+
+  it('keeps users with temporary access when that flag is picked', () => {
+    const flagged = [...users, user({ id: 5, flags: ['temporary_access'] })]
+    expect(filterUsers(flagged, new Set(['temporary_access']), '').map((u) => u.id)).toEqual([5])
+  })
+})
+
+describe('groupsText', () => {
+  it('lists the group names, or a dash', () => {
+    expect(groupsText(user())).toBe('—')
+    expect(
+      groupsText(
+        user({
+          groups: [
+            { id: 1, name: 'Ops' },
+            { id: 2, name: 'Night shift' },
+          ],
+        }),
+      ),
+    ).toBe('Ops, Night shift')
   })
 })
 
@@ -250,6 +282,35 @@ describe('viaText', () => {
     expect(
       viaText(via({ scope_type: 'customer', scope_id: null, scope_name: null, above_your_scope: true })),
     ).toBe('Role Ops: customer above your scope')
+  })
+
+  it('names a group and an own grant', () => {
+    expect(viaText(via({ principal_type: 'group', principal_name: 'Night shift' }))).toBe(
+      'Group Night shift: Customer Northwind',
+    )
+    expect(viaText(via({ principal_type: 'user', principal_name: 'alice', scope_type: 'source', scope_name: 'web-01' }))).toBe(
+      'Own grant: Source web-01',
+    )
+  })
+
+  it('words a temporary grant with whom it was given to, its end and its reason', () => {
+    const temporary = via({
+      principal_type: 'temporary',
+      principal_id: 12,
+      principal_name: 'alice',
+      holder_type: 'user',
+      expires_at: '2026-12-01T10:00:00Z',
+      reason: 'INC-42',
+    })
+    expect(viaText(temporary)).toBe(
+      'Temporary access (alice) until 2026-12-01T10:00:00Z: Customer Northwind (reason: INC-42)',
+    )
+    expect(viaText({ ...temporary, holder_type: 'group', principal_name: 'Ops' }, () => 'soon')).toBe(
+      'Temporary access (group Ops) until soon: Customer Northwind (reason: INC-42)',
+    )
+    expect(viaText({ ...temporary, scope_id: null, scope_name: null, above_your_scope: true }, () => 'soon')).toBe(
+      'Temporary access (alice) until soon: customer above your scope (reason: INC-42)',
+    )
   })
 })
 

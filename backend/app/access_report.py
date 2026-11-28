@@ -10,6 +10,10 @@ their own grants and their temporary grants not expired
 (`rbac.resolve_user_access`), so it is resolved once per combination of
 those principals and source, and listed for each user holding that
 combination: users with only a role share their role's lines, as before.
+Each line says which principals give the access (`ViaEntry`): the role, a
+group, the user's own grants or a temporary grant, with its end and reason.
+`explain_source_access` answers the same for one user and one source ("Why
+can this user see X?", `GET /users/{id}/access/sources/{source_id}`).
 
 What the generator sees (need-to-know):
 
@@ -20,7 +24,9 @@ What the generator sees (need-to-know):
   holds something on those sources (whatever their own privileges), and
   only that access. Folder names above the generator's own grant aren't
   shown (`rbac.folder_path_boundary`), nor the id or name of a grant scope
-  above it. Users with no access in that scope are listed only to a
+  above it, nor a temporary grant's reason there. A user's groups are named
+  only when within the generator's authority (`rbac.group_within_authority`).
+  Users with no access in that scope are listed only to a
   generator who also holds `manage_users`, who sees every user in the
   Users list anyway.
 
@@ -36,6 +42,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import cached_property
 
 from sqlmodel import Session, select
 
@@ -65,6 +72,7 @@ from app.auth.rbac import (
     Principal,
     UserPrincipals,
     folder_path_boundary,
+    group_within_authority,
     resolve_user_access,
     role_principal,
     temporary_principal,
@@ -88,6 +96,7 @@ FLAG_LOCAL_WITHOUT_MFA = "local_without_mfa"
 FLAG_MUST_CHANGE_PASSWORD = "must_change_password"  # nosec B105 - a flag name
 FLAG_INACTIVE = "inactive"
 FLAG_REACHES_ALL_SOURCES = "reaches_all_sources"
+FLAG_TEMPORARY_ACCESS = "temporary_access"
 
 MFA_ENABLED = "enabled"
 MFA_DISABLED = "disabled"
@@ -180,6 +189,12 @@ class Snapshot:
             user=Principal(PRINCIPAL_USER, user_id),
             temporary=temporary,
         )
+
+    def usernames(self) -> dict[int, str]:
+        names = self.__dict__.get("_usernames")
+        if names is None:
+            names = self.__dict__["_usernames"] = {row.id: row.username for row in self.users}
+        return names
 
     def has_own_grants(self, user_id: int) -> bool:
         holders = self.__dict__.get("_own_grant_holders")
@@ -345,7 +360,15 @@ class ViaEntry:
     """What decided one access, as the generator may see it. `scope_type`
     is `customer`, `folder`, `source` or `super_admin`. A scope above the
     generator's own boundary keeps its type, with no id or name, and
-    `above_your_scope` set."""
+    `above_your_scope` set.
+
+    `principal_type` is `role`, `group`, `user` (the user's own grants) or
+    `temporary` (one temporary grant, `principal_id` its id). The
+    `principal_name` is the role's or group's name, the username for own
+    grants, and for a temporary grant the name of whom it was given to:
+    the user, or the group (`holder_type` says which). A temporary grant
+    also carries when it ends and the reason it was given. `capabilities`
+    is what this principal gives on the source."""
 
     principal_type: str
     principal_id: int
@@ -354,6 +377,10 @@ class ViaEntry:
     scope_id: int | None
     scope_name: str | None
     above_your_scope: bool = False
+    capabilities: tuple[Capability, ...] = ()
+    holder_type: str | None = None
+    expires_at: datetime | None = None
+    reason: str | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -364,7 +391,16 @@ class ViaEntry:
             "scope_id": self.scope_id,
             "scope_name": self.scope_name,
             "above_your_scope": self.above_your_scope,
+            "capabilities": [str(c) for c in self.capabilities],
+            "holder_type": self.holder_type,
+            "expires_at": _iso(self.expires_at),
+            "reason": self.reason,
         }
+
+    def gives(self, capability: Capability) -> bool:
+        """Whether this principal gives `capability` (a super admin's role
+        gives every one)."""
+        return self.scope_type == VIA_SUPER_ADMIN or capability in self.capabilities
 
 
 @dataclass(frozen=True)
@@ -412,6 +448,8 @@ class UserEntry:
     reaches_all_capabilities: tuple[Capability, ...]
     customer_grant_on_every_customer: bool
     access: list[AccessEntry] = field(default_factory=list)
+    # The groups the user is in, (id, name), by name.
+    groups: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass
@@ -452,22 +490,33 @@ class _Scope:
             lookup=snapshot,
             principals=generator_principals,
         )
-        self.sources = [
-            source
-            for source in snapshot.sources
-            if self.full or self._generator_access(source).capabilities
-        ]
-        self._places = {source.id: self._place(source) for source in self.sources}
-        # The customers whose whole tree the generator sees: all of them for
-        # a super admin, else those where their own customer grant decides.
-        self.customer_ids = {
+        self._places: dict[int, SourcePlace] = {}
+        # Names of the holders of own and temporary grants: the active users,
+        # plus whoever an explanation is about (`explain_source_access`).
+        self.usernames = dict(snapshot.usernames())
+
+    @cached_property
+    def sources(self) -> list[_SourceRow]:
+        """The sources the report covers: every one for a super admin, else
+        those the generator holds something on."""
+        return [source for source in self.snapshot.sources if self.covers(source)]
+
+    @cached_property
+    def customer_ids(self) -> set[int]:
+        """The customers whose whole tree the generator sees: all of them
+        for a super admin, else those where their own customer grant
+        decides."""
+        return {
             customer_id
-            for customer_id in snapshot.customers
+            for customer_id in self.snapshot.customers
             if self.full
             or resolve_user_access(
-                snapshot, self.principals, folder_id=None, customer_id=customer_id
+                self.snapshot, self.principals, folder_id=None, customer_id=customer_id
             ).capabilities
         }
+
+    def covers(self, source: _SourceRow) -> bool:
+        return self.full or bool(self._generator_access(source).capabilities)
 
     def _generator_access(self, source: _SourceRow) -> AccessDecision:
         return resolve_user_access(
@@ -513,15 +562,32 @@ class _Scope:
         )
 
     def place(self, source: _SourceRow) -> SourcePlace:
-        return self._places[source.id]
+        place = self._places.get(source.id)
+        if place is None:
+            place = self._places[source.id] = self._place(source)
+        return place
 
     def via(self, source: _SourceRow, via: AccessVia) -> ViaEntry:
         principal_name = ""
+        holder_type: str | None = None
+        reason: str | None = None
         if via.principal_type == PRINCIPAL_ROLE:
             role = self.snapshot.roles.get(via.principal_id)
             principal_name = role.name if role is not None else ""
         elif via.principal_type == PRINCIPAL_GROUP:
             principal_name = self.snapshot.groups.get(via.principal_id, "")
+        elif via.principal_type == PRINCIPAL_USER:
+            principal_name = self.usernames.get(via.principal_id, "")
+        elif via.principal_type == PRINCIPAL_TEMPORARY:
+            grant = self.snapshot.temporary_grants.get(via.principal_id)
+            if grant is not None:
+                reason = grant.reason
+                if grant.group_id is not None:
+                    holder_type = PRINCIPAL_GROUP
+                    principal_name = self.snapshot.groups.get(grant.group_id, "")
+                else:
+                    holder_type = PRINCIPAL_USER
+                    principal_name = self.usernames.get(grant.user_id, "")
         scope_id: int | None = via.scope_id
         scope_name: str | None = None
         above = False
@@ -541,6 +607,9 @@ class _Scope:
                 scope_name = self.snapshot.customers.get(via.scope_id)
             else:
                 scope_id, above = None, True
+        if above:
+            # The reason is free text that may name the hidden scope.
+            reason = None
         return ViaEntry(
             principal_type=via.principal_type,
             principal_id=via.principal_id,
@@ -549,6 +618,10 @@ class _Scope:
             scope_id=scope_id,
             scope_name=scope_name,
             above_your_scope=above,
+            capabilities=_ordered(via.capabilities),
+            holder_type=holder_type,
+            expires_at=via.expires_at,
+            reason=reason,
         )
 
 
@@ -609,6 +682,15 @@ def build_report(
         GlobalCapability.manage_users in (generator_role.global_capabilities or [])
     )
     inactive_before = now - timedelta(days=inactive_days)
+    # A delegated generator sees only the groups within their authority by
+    # name (as the Groups page); a super admin sees every one.
+    shown_groups: set[int] | None = None
+    if not scope.full:
+        shown_groups = {
+            group.id
+            for group in session.exec(select(UserGroup)).all()
+            if group.id in snapshot.groups and group_within_authority(session, generator, group)
+        }
 
     summary_cache: dict[tuple, tuple[list[AccessEntry], set[Capability], bool]] = {}
 
@@ -661,6 +743,10 @@ def build_report(
             flags.append(FLAG_INACTIVE)
         if everywhere:
             flags.append(FLAG_REACHES_ALL_SOURCES)
+        # Only temporary access the report shows: one outside the
+        # generator's scope isn't revealed by the flag either.
+        if any(via.principal_type == PRINCIPAL_TEMPORARY for entry in access for via in entry.via):
+            flags.append(FLAG_TEMPORARY_ACCESS)
 
         if is_local:
             mfa = MFA_ENABLED if row.mfa_enabled else MFA_DISABLED
@@ -683,6 +769,7 @@ def build_report(
                 reaches_all_capabilities=_ordered(everywhere),
                 customer_grant_on_every_customer=structural,
                 access=list(access),
+                groups=_groups_of(snapshot, row.id, shown_groups),
             )
         )
 
@@ -698,6 +785,116 @@ def build_report(
         users=users,
         sources=places,
     )
+
+
+@dataclass(frozen=True)
+class SourceExplanation:
+    """Why a user holds what they hold on one source ("Why can this user
+    see X?"), as `generator` may see it. `in_scope` is False when the source
+    is outside the generator's own reach; nothing else is filled then."""
+
+    in_scope: bool
+    place: SourcePlace | None = None
+    capabilities: tuple[Capability, ...] = ()
+    via: tuple[ViaEntry, ...] = ()
+    generated_at: datetime | None = None
+
+    def by_capability(self) -> list[tuple[Capability, tuple[ViaEntry, ...]]]:
+        """Each capability held, with the principals that give it."""
+        return [
+            (capability, tuple(via for via in self.via if via.gives(capability)))
+            for capability in self.capabilities
+        ]
+
+
+@dataclass(frozen=True)
+class SourceExplainer:
+    """One source in the generator's reach, ready to explain any user's
+    access to it (`explain`). Made by `source_explainer`, which decides the
+    reach before any user is looked at, so a source outside it answers the
+    same whether the user asked about exists or not."""
+
+    scope: _Scope
+    source: _SourceRow
+    now: datetime
+
+    def explain(self, target: User) -> SourceExplanation:
+        snapshot = self.scope.snapshot
+        source = self.source
+        self.scope.usernames.setdefault(target.id, target.username)
+        role = snapshot.roles[target.role_id]
+        decision = resolve_user_access(
+            snapshot,
+            snapshot.principals_of(target.id, role),
+            source_id=source.id,
+            is_system=source.is_system,
+            folder_id=source.folder_id,
+            customer_id=source.customer_id,
+        )
+        return SourceExplanation(
+            in_scope=True,
+            place=self.scope.place(source),
+            capabilities=_ordered(decision.capabilities),
+            via=tuple(self.scope.via(source, via) for via in decision.via),
+            generated_at=self.now,
+        )
+
+
+def source_explainer(
+    session: Session,
+    generator: User,
+    source_id: int,
+    *,
+    now: datetime | None = None,
+) -> SourceExplainer | None:
+    """The explainer of the source `source_id` as `generator` may see it,
+    or None when the source isn't there or is outside the generator's own
+    reach (`_Scope.covers`). Doesn't write."""
+    now = now or utcnow()
+    snapshot = load_snapshot(session, now=now)
+    generator_role = snapshot.roles[generator.role_id]
+    scope = _Scope(snapshot, snapshot.principals_of(generator.id, generator_role))
+    source = next((row for row in snapshot.sources if row.id == source_id), None)
+    if source is None or not scope.covers(source):
+        return None
+    return SourceExplainer(scope=scope, source=source, now=now)
+
+
+def explain_source_access(
+    session: Session,
+    generator: User,
+    target: User,
+    source_id: int,
+    *,
+    now: datetime | None = None,
+) -> SourceExplanation:
+    """What `target` holds on the source `source_id` and which principal
+    gives each capability, decided exactly as the report decides it (the
+    same snapshot, resolution and hiding of scopes above the generator's
+    boundary, `_Scope.via`). Whether the generator may ask about `target`
+    at all is the caller's to check. Doesn't write."""
+    explainer = source_explainer(session, generator, source_id, now=now)
+    if explainer is None:
+        return SourceExplanation(in_scope=False)
+    return explainer.explain(target)
+
+
+def explanation_to_json(explanation: SourceExplanation, target: User) -> dict:
+    assert explanation.place is not None  # nosec B101 - only called in scope
+    return {
+        "generated_at": _iso(explanation.generated_at),
+        "user": {
+            "id": target.id,
+            "username": target.username,
+            "display_name": target.display_name,
+        },
+        "source": _place_dict(explanation.place),
+        "capabilities": [
+            {"capability": str(capability), "via": [via.as_dict() for via in vias]}
+            for capability, vias in explanation.by_capability()
+        ],
+        "via": [via.as_dict() for via in explanation.via],
+    }
 
 
 @dataclass(frozen=True)
@@ -718,6 +915,18 @@ def _holder(snapshot: Snapshot, user_id: int, role: Role) -> _Holder:
     temporary = tuple(p.principal_id for p in principals.temporary)
     groups = tuple(sorted(p.principal_id for p in principals.groups))
     return _Holder(principals, (role.id, groups, own, temporary))
+
+
+def _groups_of(
+    snapshot: Snapshot, user_id: int, shown: set[int] | None
+) -> tuple[tuple[int, str], ...]:
+    """The user's groups, by name; only those in `shown` unless it is None."""
+    named = [
+        (group_id, snapshot.groups[group_id])
+        for group_id in snapshot.memberships.get(user_id, ())
+        if group_id in snapshot.groups and (shown is None or group_id in shown)
+    ]
+    return tuple(sorted(named, key=lambda group: (group[1].casefold(), group[0])))
 
 
 def _customer_grant_holds(snapshot: Snapshot, principals: UserPrincipals, customer_id: int) -> bool:
@@ -778,6 +987,7 @@ def _user_dict(user: UserEntry) -> dict:
         "username": user.username,
         "display_name": user.display_name,
         "role": {"id": user.role_id, "name": user.role_name},
+        "groups": [{"id": group_id, "name": name} for group_id, name in user.groups],
         "auth_provider": user.auth_provider,
         "sso_role_group": user.sso_role_group,
         "last_login_at": _iso(user.last_login_at),
@@ -847,6 +1057,7 @@ USERS_CSV_COLUMNS = (
     "username",
     "display_name",
     "role",
+    "groups",
     "auth_provider",
     "sso_role_group",
     "last_login_at",
@@ -904,6 +1115,11 @@ def _via_text(via: ViaEntry) -> str:
         where = f"{via.scope_type} above your scope"
     else:
         where = f"{via.scope_type} {via.scope_name or via.scope_id}"
+    if via.principal_type == PRINCIPAL_TEMPORARY:
+        holder = f"{via.holder_type} {via.principal_name}" if via.holder_type else "unknown"
+        # Above the generator's scope the reason is hidden (`_Scope.via`).
+        reason = "" if via.above_your_scope else f" (reason: {via.reason or ''})"
+        return f"temporary ({holder}) until {_iso(via.expires_at)}: {where}{reason}"
     return f"{via.principal_type} {via.principal_name}: {where}"
 
 
@@ -930,6 +1146,7 @@ def iter_csv(report: AccessReport, view: str) -> Iterator[str]:
                 user.username,
                 user.display_name,
                 user.role_name,
+                _joined(name for _group_id, name in user.groups),
                 user.auth_provider,
                 user.sso_role_group,
                 _iso(user.last_login_at),

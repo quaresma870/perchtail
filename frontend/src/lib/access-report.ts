@@ -30,6 +30,7 @@ export const ALL_FLAGS: AccessReportFlag[] = [
   'must_change_password',
   'inactive',
   'reaches_all_sources',
+  'temporary_access',
 ]
 
 /** Short flag names, for the filters. A full `Record`, so a new flag
@@ -41,6 +42,7 @@ export const FLAG_LABELS: Record<AccessReportFlag, string> = {
   must_change_password: 'Must change password',
   inactive: 'Inactive',
   reaches_all_sources: 'Reaches every source',
+  temporary_access: 'Temporary access',
 }
 
 export const FLAG_HINTS: Record<AccessReportFlag, string> = {
@@ -50,6 +52,7 @@ export const FLAG_HINTS: Record<AccessReportFlag, string> = {
   must_change_password: 'Still has to change a temporary password.',
   inactive: 'Has not signed in within the number of days set above.',
   reaches_all_sources: 'Holds these capabilities on every source in this report.',
+  temporary_access: 'Holds access in this report through a temporary grant, which ends on its own.',
 }
 
 /** The text of one flag on one user, with what makes it specific. */
@@ -94,7 +97,7 @@ export function mfaText(mfa: AccessReportUser['mfa']): string {
 }
 
 /** Users with any of `flags` (all users when none is picked) whose
- * username, display name or role matches `query`. */
+ * username, display name, role or one of their groups matches `query`. */
 export function filterUsers(
   users: AccessReportUser[],
   flags: Set<AccessReportFlag>,
@@ -103,8 +106,17 @@ export function filterUsers(
   return users.filter(
     (user) =>
       (flags.size === 0 || user.flags.some((flag) => flags.has(flag))) &&
-      matchesText([user.username, user.display_name, user.role.name], query),
+      matchesText(
+        [user.username, user.display_name, user.role.name, ...user.groups.map((g) => g.name)],
+        query,
+      ),
   )
+}
+
+/** The names of a user's groups, or a dash. */
+export function groupsText(user: Pick<AccessReportUser, 'groups'>): string {
+  const names = user.groups.map((group) => group.name)
+  return names.length ? names.join(', ') : '—'
 }
 
 function placeMatches(place: AccessReportPlace, query: string): boolean {
@@ -191,13 +203,36 @@ export function holdersByCapability(
   })).filter((row) => row.holders.length > 0)
 }
 
-/** What gave an access: the role and the scope of its grant. */
-export function viaText(via: AccessReportVia): string {
-  const who = via.principal_type === 'role' ? `Role ${via.principal_name}` : via.principal_name
+/** Who gave an access: the role, a group, the user's own grant, or a
+ * temporary grant with whom it was given to and until when (`formatTime`
+ * words the end, in the browser's time zone on the page). */
+function viaWho(via: AccessReportVia, formatTime: (iso: string) => string): string {
+  switch (via.principal_type) {
+    case 'role':
+      return `Role ${via.principal_name}`
+    case 'group':
+      return `Group ${via.principal_name}`
+    case 'user':
+      return 'Own grant'
+    case 'temporary': {
+      const holder = via.holder_type === 'group' ? `group ${via.principal_name}` : via.principal_name
+      const until = via.expires_at ? ` until ${formatTime(via.expires_at)}` : ''
+      return `Temporary access (${holder})${until}`
+    }
+    default:
+      return via.principal_name
+  }
+}
+
+/** What gave an access: who (see `viaWho`) and the scope of its grant,
+ * with a temporary grant's reason last. */
+export function viaText(via: AccessReportVia, formatTime: (iso: string) => string = (iso) => iso): string {
+  const who = viaWho(via, formatTime)
   if (via.scope_type === 'super_admin') return `${who} (super admin)`
   const scope = SCOPE_TYPE_LABELS[via.scope_type]
-  if (via.above_your_scope) return `${who}: ${scope.toLowerCase()} above your scope`
-  return `${who}: ${scope} ${via.scope_name ?? `#${via.scope_id}`}`
+  const reason = via.principal_type === 'temporary' && via.reason ? ` (reason: ${via.reason})` : ''
+  if (via.above_your_scope) return `${who}: ${scope.toLowerCase()} above your scope${reason}`
+  return `${who}: ${scope} ${via.scope_name ?? `#${via.scope_id}`}${reason}`
 }
 
 /** The integer number of days, or null when it is outside what the API
