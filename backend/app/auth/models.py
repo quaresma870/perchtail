@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import JSON, Column, Enum
+from sqlalchemy import JSON, CheckConstraint, Column, Enum
 from sqlmodel import Field, Relationship, SQLModel, UniqueConstraint
 
 from app.timeutils import utcnow
@@ -98,6 +98,120 @@ class RoleGrant(SQLModel, table=True):
     capabilities: list[Capability] = Field(default_factory=list, sa_column=Column(JSON))
 
     role: Role = Relationship(back_populates="grants")
+
+
+# --- Groups, a user's own grants and temporary access (#246, #247) ---------
+#
+# A user's access is the union of what their role, each of their groups,
+# their own grants and each of their active temporary grants gives (see
+# app/auth/rbac.py, `resolve_user_access`): none of them ever takes away
+# what another gives. Global capabilities stay on the role only.
+
+
+class UserGroup(SQLModel, table=True):
+    """A group of users with grants of its own (`GroupGrant`)."""
+
+    __tablename__ = "user_group"
+    # See app.models.NO_ID_REUSE: members, grants and temporary grants point
+    # at groups by id, and the audit log names them by id.
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str = Field(unique=True, index=True)
+    description: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+    members: list["UserGroupMember"] = Relationship(
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+    )
+    grants: list["GroupGrant"] = Relationship(
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+    )
+    temporary_grants: list["TemporaryGrant"] = Relationship(
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+    )
+
+
+class UserGroupMember(SQLModel, table=True):
+    """One user in one group."""
+
+    __tablename__ = "user_group_member"
+    __table_args__ = (
+        UniqueConstraint("group_id", "user_id", name="uq_groupmember"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    group_id: int = Field(foreign_key="user_group.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+
+
+class GroupGrant(SQLModel, table=True):
+    """Scoped capabilities of a group, as a `RoleGrant` is of a role: one per
+    group and scope, and the most specific one of the group decides for the
+    group."""
+
+    __tablename__ = "group_grant"
+    __table_args__ = (
+        UniqueConstraint("group_id", "scope_type", "scope_id", name="uq_groupgrant_scope"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    group_id: int = Field(foreign_key="user_group.id", index=True)
+    # Points at customer.id, folder.id or source.id by scope_type, as in
+    # RoleGrant; removed with its scope (rbac.delete_scope_grants).
+    scope_type: ScopeType = Field(sa_type=Enum(ScopeType, native_enum=False))
+    scope_id: int
+    capabilities: list[Capability] = Field(default_factory=list, sa_column=Column(JSON))
+
+
+class UserGrant(SQLModel, table=True):
+    """Scoped capabilities given to one user directly, on top of their role
+    and groups: one per user and scope, the most specific one deciding for
+    the user's own grants."""
+
+    __tablename__ = "user_grant"
+    __table_args__ = (
+        UniqueConstraint("user_id", "scope_type", "scope_id", name="uq_usergrant_scope"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    scope_type: ScopeType = Field(sa_type=Enum(ScopeType, native_enum=False))
+    scope_id: int
+    capabilities: list[Capability] = Field(default_factory=list, sa_column=Column(JSON))
+
+
+class TemporaryGrant(SQLModel, table=True):
+    """Scoped capabilities given to a user or to a group until `expires_at`,
+    with the reason they were given. Each one adds to the access of whoever
+    holds it on its own, and never takes anything away; several may share a
+    scope. One past `expires_at` gives nothing, whether or not it has been
+    removed yet."""
+
+    __tablename__ = "temporary_grant"
+    __table_args__ = (
+        CheckConstraint(
+            "(user_id IS NULL AND group_id IS NOT NULL)"
+            " OR (user_id IS NOT NULL AND group_id IS NULL)",
+            name="ck_temporarygrant_one_principal",
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, foreign_key="user.id", index=True)
+    group_id: int | None = Field(default=None, foreign_key="user_group.id", index=True)
+    scope_type: ScopeType = Field(sa_type=Enum(ScopeType, native_enum=False))
+    scope_id: int
+    capabilities: list[Capability] = Field(default_factory=list, sa_column=Column(JSON))
+    # Naive UTC (app.timeutils).
+    expires_at: datetime = Field(index=True)
+    reason: str
+    created_by_id: int | None = Field(default=None, foreign_key="user.id")
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class User(SQLModel, table=True):

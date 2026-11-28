@@ -19,6 +19,7 @@ from app.auth.rbac import (
     forbidden,
     require_global_capability,
     require_role_within_authority,
+    require_user_within_authority,
 )
 from app.auth.sessions import hash_token, revoke_all_sessions
 from app.db import get_session
@@ -71,11 +72,12 @@ def _get_manageable_user(session: Session, actor: User, user_id: int) -> User:
     """A delegated admin can't act on an account more privileged than
     themselves -- resetting a super-admin's password, for example, would
     otherwise hand the account (and its role) to whoever holds
-    manage_users. See rbac.role_within_authority."""
+    manage_users. The whole account counts: its role, its groups, its own
+    grants and its temporary grants. See rbac.user_within_authority."""
     target = session.get(User, user_id)
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    require_role_within_authority(session, actor, target.role)
+    require_user_within_authority(session, actor, target)
     return target
 
 

@@ -5,12 +5,13 @@ from sqlmodel import Session, select
 from app.alerts import drop_scoped_alerts
 from app.api.auth import get_current_active_user, require_super_admin
 from app.audit import record_audit_event
-from app.auth.models import Capability, GlobalCapability, RoleGrant, ScopeType, User
+from app.auth.models import Capability, GlobalCapability, ScopeType, User
 from app.auth.rbac import (
     concealed,
     customer_in_reach,
     delete_scope_grants,
     forbidden,
+    holds_on_customer_itself,
     org_reach,
     require_any_global_capability,
     require_global_capability,
@@ -59,18 +60,12 @@ def _get_customer_in_reach(session: Session, user: User, customer_id: int) -> Cu
 
 def _require_manage_customer(session: Session, user: User, customer: Customer) -> None:
     """Renaming or deleting a customer needs manage_source in a grant on the
-    customer itself: a grant on one of its folders or sources covers only
-    that part of it."""
+    customer itself, of any of the user's principals (role, group, own
+    grants, a temporary grant not expired): a grant on one of its folders or
+    sources covers only that part of it."""
     if user.role.is_super_admin:
         return
-    grant = session.exec(
-        select(RoleGrant).where(
-            RoleGrant.role_id == user.role_id,
-            RoleGrant.scope_type == ScopeType.customer,
-            RoleGrant.scope_id == customer.id,
-        )
-    ).first()
-    if grant is None or Capability.manage_source not in grant.capabilities:
+    if not holds_on_customer_itself(session, user, customer.id, Capability.manage_source):
         raise forbidden(
             MANAGE_CUSTOMER_REFUSED,
             reason=f"missing_capability:{Capability.manage_source}",
@@ -166,7 +161,7 @@ def delete_customer(
             detail="Customer still has sources or folders; remove them first",
         )
 
-    delete_scope_grants(session, ScopeType.customer, customer_id)
+    delete_scope_grants(session, ScopeType.customer, customer_id, actor_user_id=user.id)
     drop_scoped_alerts(session, customer_id=customer_id)
     session.delete(customer)
     record_audit_event(

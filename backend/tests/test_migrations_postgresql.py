@@ -13,6 +13,7 @@ import pytest
 from app import instance_lock
 from app.name_index_store import PG_TRGM_INDEX
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 BACKEND = Path(__file__).resolve().parents[1]
 VERSIONS = BACKEND / "migrations" / "versions"
@@ -235,11 +236,129 @@ def test_the_baseline_goes_down_and_up(tmp_path, request, engine):
     if engine == "postgresql":
         assert set(_schema(database)) == set()
     else:
-        assert set(_schema(database)) == tables
+        # SQLite keeps the baseline's schema; the revisions after it take
+        # away what they added.
+        _ok(_alembic(tmp_path / "baseline", None, "upgrade", BASELINE))
+        assert _schema(database) == _schema(_sqlite_url(tmp_path / "baseline"))
 
     _ok(_alembic(tmp_path, url, "upgrade", "head"))
     assert _version(database) == _head()
     assert set(_schema(database)) == tables
+
+
+ACCESS_TABLES = {
+    "user_group": None,
+    "user_group_member": ("uq_groupmember", ("group_id", "user_id")),
+    "group_grant": ("uq_groupgrant_scope", ("group_id", "scope_type", "scope_id")),
+    "user_grant": ("uq_usergrant_scope", ("user_id", "scope_type", "scope_id")),
+    "temporary_grant": None,
+}
+
+
+@pytest.mark.parametrize(
+    "engine", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres_only)]
+)
+def test_groups_user_grants_and_temporary_grants_tables(tmp_path, request, engine):
+    """Migration e8c4a2f71d36 (#246, #247): five tables, one grant per
+    principal and scope, ids never reused on SQLite, and a temporary grant
+    held by exactly one of a user and a group."""
+    url = _engine_url(engine, tmp_path, request)
+    database = url or _sqlite_url(tmp_path)
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    schema = _schema(database)
+    for table, unique in ACCESS_TABLES.items():
+        assert table in schema, table
+        if unique is not None:
+            assert unique in schema[table]["uniques"], table
+    assert ("ix_temporary_grant_expires_at", ("expires_at",), False) in schema["temporary_grant"][
+        "indexes"
+    ]
+    assert schema["temporary_grant"]["columns"]["expires_at"] is False
+    assert schema["temporary_grant"]["columns"]["reason"] is False
+
+    db = create_engine(database)
+    try:
+        with db.begin() as connection:
+            if engine == "sqlite":
+                for table in ACCESS_TABLES:
+                    sql = connection.execute(
+                        text("SELECT sql FROM sqlite_master WHERE name = :t"), {"t": table}
+                    ).scalar()
+                    assert "AUTOINCREMENT" in sql, table
+            connection.execute(
+                text(
+                    "INSERT INTO role (name, is_builtin, is_super_admin) "
+                    "VALUES ('r', false, false)"
+                )
+            )
+            role_id = connection.execute(text("SELECT id FROM role WHERE name = 'r'")).scalar()
+            connection.execute(
+                text(
+                    'INSERT INTO "user" (username, role_id, active, auth_provider, '
+                    "must_change_password, mfa_enabled) "
+                    "VALUES ('u', :r, true, 'local', false, false)"
+                ),
+                {"r": role_id},
+            )
+            user_id = connection.execute(text('SELECT id FROM "user"')).scalar()
+            connection.execute(
+                text(
+                    "INSERT INTO user_group (name, created_at) "
+                    "VALUES ('g', '2026-11-28 00:00:00')"
+                )
+            )
+            group_id = connection.execute(text("SELECT id FROM user_group")).scalar()
+        insert = text(
+            "INSERT INTO temporary_grant (user_id, group_id, scope_type, scope_id, "
+            "capabilities, expires_at, reason, created_at) VALUES (:u, :g, 'customer', 1, "
+            "'[\"view\"]', '2026-12-01 00:00:00', 'INC-1', '2026-11-28 00:00:00')"
+        )
+        for held_by in ({"u": None, "g": None}, {"u": user_id, "g": group_id}):
+            with pytest.raises(IntegrityError), db.begin() as connection:
+                connection.execute(insert, held_by)
+        for held_by in ({"u": user_id, "g": None}, {"u": None, "g": group_id}):
+            with db.begin() as connection:
+                connection.execute(insert, held_by)
+    finally:
+        db.dispose()
+
+
+@pytest.mark.parametrize(
+    "engine", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres_only)]
+)
+def test_an_interrupted_access_tables_upgrade_is_completed_by_the_next(tmp_path, request, engine):
+    """Migration e8c4a2f71d36 run again after an interruption (SQLite's DDL
+    isn't transactional): tables left without their indexes get them, and a
+    table not created yet is created, so the schema ends complete."""
+    url = _engine_url(engine, tmp_path, request)
+    database = url or _sqlite_url(tmp_path)
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    complete = _schema(database)
+    revision = _script().get_revision("e8c4a2f71d36")
+
+    db = create_engine(database)
+    try:
+        with db.begin() as connection:
+            connection.execute(text("DROP INDEX ix_user_group_name"))
+            connection.execute(text("DROP INDEX ix_temporary_grant_expires_at"))
+            connection.execute(text("DROP INDEX ix_user_group_member_user_id"))
+            connection.execute(text("DROP TABLE user_grant"))
+            connection.execute(
+                text("UPDATE alembic_version SET version_num = :v"),
+                {"v": revision.down_revision},
+            )
+    finally:
+        db.dispose()
+    interrupted = _schema(database)
+    assert "user_grant" not in interrupted
+    names = {index[0] for index in interrupted["user_group"]["indexes"]}
+    assert "ix_user_group_name" not in names
+
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    assert _version(database) == _head()
+    assert _schema(database) == complete
+    check = _ok(_alembic(tmp_path, url, "check"))
+    assert "No new upgrade operations detected" in check.stdout + check.stderr
 
 
 @pytest.mark.postgres_only

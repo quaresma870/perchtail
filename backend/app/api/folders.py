@@ -274,7 +274,7 @@ def delete_folder(
             detail="Folder still has sub-folders or sources; remove them first",
         )
 
-    delete_scope_grants(session, ScopeType.folder, folder_id)
+    delete_scope_grants(session, ScopeType.folder, folder_id, actor_user_id=user.id)
     drop_scoped_alerts(session, folder_id=folder_id)
     session.delete(folder)
     record_audit_event(

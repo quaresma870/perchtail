@@ -71,7 +71,7 @@ You can also create a folder from the source editor with **+ Create new folderâ€
 
 A source in a folder always belongs to that folder's customer, so it can't sit in a folder while escaping its customer's grants: saving a source whose folder belongs to another customer, or with no customer, is refused ("folder_id must belong to customer_id"). Upgrading to 0.7.0 gave the sources saved that way before the folder's customer ([Upgrading to 0.7.0](upgrade.md#upgrading-to-070)).
 
-Adding, renaming, moving and deleting folders needs **Create new sources** and the `manage_source` capability, see [Moving never widens access](#moving-never-widens-access). Deleting a folder or a customer also deletes the role grants and the alerts scoped to it.
+Adding, renaming, moving and deleting folders needs **Create new sources** and the `manage_source` capability, see [Moving never widens access](#moving-never-widens-access). Deleting a folder or a customer also deletes every grant scoped to it (role, group, user and temporary grants) and the alerts scoped to it; each temporary grant that was still active is recorded in the audit log as `access.revoked` with the reason `scope_deleted`.
 
 ## Sources
 
@@ -196,13 +196,15 @@ For each source, PerchTail uses the most specific grant the role has and ignores
 
 The most specific grant wins even when it gives less. For example, `view` and `download` on a customer with only `view` on one of its folders means no downloads anywhere in that folder.
 
+A user's role isn't the only place grants come from: they can also come from the user's groups, from grants of the user's own and from temporary grants (to the user or one of their groups) that haven't expired. Each of these is resolved the same way on its own, and the user holds everything any of them gives. A narrower grant only narrows what its own role, group or user gives: if the role gives only `view` on a folder but a group of the user gives `download` on the whole customer, the user can download in that folder. A temporary grant stops giving anything the moment it expires. Global capabilities come from the role alone.
+
 Super admins pass every check. The built-in application-log source is reachable only by super admins.
 
 ### Moving never widens access
 
 Moving a source or a folder needs `manage_source` on it and `manage_source` where it goes: the destination folder, or the customer for its top level.
 
-A move is also refused when it would give the person moving it more than they already have on the moved item. If the mover's role has no grant on the item itself, the item takes the grants of wherever it lands, so every capability the mover holds at the destination must also be held where the item is now. If the mover's role has a grant on the item itself, that grant keeps applying and the move is allowed.
+A move is also refused when it would give the person moving it more than they already have. What counts is the mover's effective access, the union of what their role, groups, own grants and temporary grants give: every capability they would hold on the moved item where it lands must already be held on it where it is now. A grant on the item itself keeps applying wherever it goes; the rest comes from wherever it lands. For a folder, the same is checked on every folder and source below it where any of the mover's grants is set, so a move can't widen access anywhere inside the folder either.
 
 Adding a source or a folder needs **Create new sources** and `manage_source` where it goes. Only a super admin can add a source with neither a customer nor a folder.
 
@@ -214,10 +216,10 @@ A delegated administrator is someone with **Manage users**, **Manage roles** or 
 
 - They can't change their own role, and can't edit or delete the role they hold.
 - They can only give a role a global capability they hold.
-- They can only add a grant whose capabilities they hold at that scope, and in any folder or source below it where their own grant gives less.
+- They can only add a grant whose capabilities they hold at that scope, and in any folder or source below it where their own effective access gives less. Their effective access here is what their role, groups and own grants give; their temporary grants never count.
 - They can't create or edit a super-admin role.
 - They can only assign a role, create a user with it, duplicate it or map an SSO group to it when the whole role is within their own access.
-- They can't reset the password of, deactivate or edit a user whose role reaches beyond their own access.
+- They can't reset the password of, deactivate or edit a user whose access reaches beyond their own: the user's role, groups, own grants and active temporary grants all count. Their own account is always within reach (changing their own role is refused on its own).
 - They can't reset the password of, deactivate or change the role of a user whose role has **Manage users** or **Manage roles**, even within their own access: only a super admin can. The refusal is recorded in the audit log as `access.denied` with the reason `peer_admin`.
 - They only see the roles within their own access: the others are left out of the roles list and the role pickers, and opening one, or its grants, answers as if the role didn't exist. In **Users**, a user holding such a role shows it by id and can't be changed.
 
