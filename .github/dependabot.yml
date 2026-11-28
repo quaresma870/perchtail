@@ -27,6 +27,23 @@ updates:
       - dependency-name: sqlmodel
         versions: [">=0.0.45"]
 
+  # The CI's own Python tools (.github/requirements/*.in -> *.txt with hashes)
+  - package-ecosystem: pip
+    directory: /.github/requirements
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      ci-tools:
+        update-types:
+          - minor
+          - patch
+    labels:
+      - dependencies
+      - ci
+
   # Frontend (frontend/package.json)
   - package-ecosystem: npm
     directory: /frontend

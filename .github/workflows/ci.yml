@@ -32,7 +32,7 @@ jobs:
           cache-dependency-path: backend/requirements-dev.txt
 
       - name: Install dependencies
-        run: pip install -r backend/requirements-dev.txt
+        run: pip install --require-hashes -r backend/requirements-dev.txt
 
       - name: Lint (ruff)
         run: ruff check backend
@@ -56,13 +56,13 @@ jobs:
 
       - name: Dependency vulnerability scan (pip-audit)
         run: |
-          pip install pip-audit
+          pip install --require-hashes -r .github/requirements/pip-audit.txt
           pip-audit -r backend/requirements.txt
           pip-audit -r backend/requirements-dev.txt
 
       - name: Static security analysis (Bandit)
         run: |
-          pip install bandit==1.9.4
+          pip install --require-hashes -r .github/requirements/bandit.txt
           bandit -q -r backend/app
 
   # The backend suite again on PostgreSQL (#306): TEST_DATABASE_URL points the
@@ -98,7 +98,7 @@ jobs:
           cache-dependency-path: backend/requirements-dev.txt
 
       - name: Install dependencies
-        run: pip install -r backend/requirements-dev.txt
+        run: pip install --require-hashes -r backend/requirements-dev.txt
 
       - name: Test on PostgreSQL
         run: pytest -v
@@ -154,7 +154,7 @@ jobs:
           cache-dependency-path: backend/requirements-dev.txt
 
       - name: Install backend dependencies
-        run: pip install -r backend/requirements-dev.txt
+        run: pip install --require-hashes -r backend/requirements-dev.txt
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -639,7 +639,7 @@ jobs:
           python-version: "3.12"
       - name: Audit the workflows (zizmor)
         run: |
-          pip install zizmor==1.32.0
+          pip install --require-hashes -r .github/requirements/zizmor.txt
           zizmor --offline --min-severity low .github/workflows/
       - name: Test the CI scripts
         run: python3 -m unittest discover -s .github/scripts/tests -v
