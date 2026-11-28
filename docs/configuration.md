@@ -294,6 +294,14 @@ Local accounts of super admins and of roles with any global capability must alwa
 
 A super admin also has **End every other session**, which signs out every account, on every device, except their own session (audited as `session.revoke`, `reason` `admin_all`).
 
+#### Temporary access
+
+This setting isn't shown on the page yet.
+
+| Key | On screen | Default | Accepted values | Effect |
+|---|---|---|---|---|
+| `temporary_access_max_hours` | — | `168` | 1 to 2160 hours | The longest temporary access an administrator may give ([admin-guide.md](admin-guide.md#temporary-access)): its end can be at most this many hours ahead. Lowering it doesn't shorten temporary access already given. Whoever manages system settings can change it. |
+
 While **Require MFA for local accounts** is off, the system settings pages show "Two-factor authentication isn't required of every local account." at the top.
 
 #### Password recovery card

@@ -84,6 +84,8 @@ class SystemSettingsPublic(BaseModel):
     # unused session lasts (0 = no limit).
     password_context_words: list[str]
     session_idle_minutes: int
+    # The longest temporary access an admin may give, in hours (#247).
+    temporary_access_max_hours: int
     # Why it can't be turned on or doesn't work now (email not set up and
     # on, PUBLIC_BASE_URL not https), or null when it can.
     password_reset_unavailable: str | None
@@ -113,6 +115,10 @@ OPEN_FROM_END_MB_MAX = 100_000
 # SESSION_IDLE_MIN_MINUTES to SESSION_IDLE_MAX_MINUTES.
 SESSION_IDLE_MIN_MINUTES = 5
 SESSION_IDLE_MAX_MINUTES = 720
+
+# The longest temporary access an admin may give, in hours (#247).
+TEMPORARY_ACCESS_MIN_HOURS = 1
+TEMPORARY_ACCESS_MAX_HOURS = 2160
 
 
 # The shortest audit retention allowed, in days; 0 (keep forever) is also
@@ -195,6 +201,10 @@ class SystemSettingsUpdate(BaseModel):
     password_context_words: list[str] | None = Field(default=None, max_length=200)
     # 0 = no limit; otherwise at least 5 minutes (checked in the endpoint).
     session_idle_minutes: int | None = Field(default=None, ge=0, le=SESSION_IDLE_MAX_MINUTES)
+    # 1 hour to 90 days; temporary access already given keeps its expiry.
+    temporary_access_max_hours: int | None = Field(
+        default=None, ge=TEMPORARY_ACCESS_MIN_HOURS, le=TEMPORARY_ACCESS_MAX_HOURS
+    )
 
 
 _PASSWORD_INTS = (
@@ -231,6 +241,7 @@ def _read_all(session: Session) -> SystemSettingsPublic:
         password_reset_unavailable=password_reset.unavailable_reason(session),
         password_context_words=system_settings.get_list(session, "password_context_words"),
         session_idle_minutes=system_settings.get_int(session, "session_idle_minutes"),
+        temporary_access_max_hours=system_settings.get_int(session, "temporary_access_max_hours"),
         **{key: system_settings.get_int(session, key) for key in _PASSWORD_INTS},
         **{key: system_settings.get_int(session, key) for key in _CONCURRENCY_INTS},
     )

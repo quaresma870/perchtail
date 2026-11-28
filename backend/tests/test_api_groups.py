@@ -604,14 +604,14 @@ def test_a_concurrent_add_of_the_same_member_succeeds_once(session, real_app, or
     target = _user(session)
     session.add(UserGroupMember(group_id=group.id, user_id=target.id))
     session.commit()
-    real = groups_api._is_member
+    real = groups_api.is_member
     calls = []
 
     def missed_once(*args, **kwargs):
         calls.append(1)
         return False if len(calls) == 1 else real(*args, **kwargs)
 
-    monkeypatch.setattr(groups_api, "_is_member", missed_once)
+    monkeypatch.setattr(groups_api, "is_member", missed_once)
     assert client.put(f"/groups/{group.id}/members/{target.id}").status_code == 204
     assert _entries(session, "group_member.add") == []
 

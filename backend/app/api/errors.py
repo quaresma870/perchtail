@@ -68,6 +68,7 @@ _PATH_TARGETS = (
     ("grant_id", "role_grant"),
     ("group_grant_id", "group_grant"),
     ("user_grant_id", "user_grant"),
+    ("temporary_grant_id", "temporary_grant"),
     ("mapping_id", "sso_group_mapping"),
     ("provider_id", "sso_provider"),
     ("alert_id", "alert"),

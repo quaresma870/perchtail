@@ -15,6 +15,7 @@
 | `name_index_sweep` | every minute; lists the sources that are due |
 | `source_checks` | every minute; checks the sources that are due |
 | `agent_upgrades` | every minute; ends timed-out upgrades and runs automatic ones inside the window |
+| `temporary_access_expiry` | every minute; deletes the temporary grants that have ended, each audited as `access.expired` |
 | `backup` | every 5 minutes; backs up once the interval in Settings → Backups and updates has gone by (24 hours on a new install; 0 turns it off) |
 | `wal_checkpoint` | every hour |
 | `database_lock_check` | every minute, on PostgreSQL only; checks the one-instance lock in the database and takes it again if its connection was lost |

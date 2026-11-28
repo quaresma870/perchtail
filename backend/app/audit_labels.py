@@ -130,6 +130,12 @@ def _scope_name(session: Session, scope_type, scope_id) -> str | None:
     return row.name if row else None
 
 
+def scope_name(session: Session, scope_type, scope_id) -> str | None:
+    """The current name of a grant's customer, folder or source; None when it
+    is gone."""
+    return _scope_name(session, scope_type, scope_id)
+
+
 def _describe(session: Session, target_type: str, target_id) -> tuple[str | None, str | None]:
     """(name, context) of one target; (None, None) when it can't be found."""
     if target_type == "source":

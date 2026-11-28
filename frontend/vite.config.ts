@@ -33,6 +33,7 @@ const apiPrefixes = [
   '/sso',
   '/system',
   '/system-settings',
+  '/temporary-access',
   '/users',
 ]
 
