@@ -33,6 +33,7 @@ from app.api.errors import install as install_error_handlers
 from app.api.errors import path_outside_base as _path_outside_base
 from app.api.files import router as files_router
 from app.api.folders import router as folders_router
+from app.api.groups import router as groups_router
 from app.api.monitoring import metrics_router
 from app.api.monitoring import router as monitoring_router
 from app.api.redaction_rules import global_router as redaction_rules_global_router
@@ -541,6 +542,7 @@ app.include_router(folders_router)
 app.include_router(sources_router)
 app.include_router(rules_router)
 app.include_router(roles_router)
+app.include_router(groups_router)
 app.include_router(users_router)
 app.include_router(sso_router)
 app.include_router(agent_ws_router)

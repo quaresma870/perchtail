@@ -66,6 +66,8 @@ _PATH_TARGETS = (
     ("rule_id", "rule"),
     ("pattern_id", "severity_pattern"),
     ("grant_id", "role_grant"),
+    ("group_grant_id", "group_grant"),
+    ("user_grant_id", "user_grant"),
     ("mapping_id", "sso_group_mapping"),
     ("provider_id", "sso_provider"),
     ("alert_id", "alert"),
@@ -74,6 +76,7 @@ _PATH_TARGETS = (
     ("customer_id", "customer"),
     ("role_id", "role"),
     ("user_id", "user"),
+    ("group_id", "group"),
 )
 
 

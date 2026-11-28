@@ -19,6 +19,7 @@ const apiPrefixes = [
   '/customers',
   '/files',
   '/folders',
+  '/groups',
   '/healthz',
   '/metrics',
   '/monitoring',
