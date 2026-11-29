@@ -1,32 +1,44 @@
 # Hardening guide
 
-A checklist for running PerchTail in production. Each item says what to do and why; the reasons behind the design are in [security-model.md](security-model.md), and every setting is in [configuration.md](configuration.md). The defaults are already the safer choice where one exists; this guide covers what only the operator can do.
+A checklist for running PerchTail in production. The defaults are already the safer choice where one exists; this guide covers what only the operator can do. Every setting is in [configuration.md](configuration.md), the security design in [security-model.md](security-model.md).
+
+<!-- private -->
+Each item says what to do and why; the reasons behind the design are in security-model.md.
+<!-- /private -->
 
 ## Before the first start
 
-- [ ] **Generate `CREDENTIAL_ENCRYPTION_KEY` at random**, for example `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`. It encrypts every stored credential and keys the audit chain. PerchTail refuses to start with the shipped `changeme` or with a weak key; leave `CREDENTIAL_KEY_REFUSE_WEAK` at its default `true`.
-- [ ] **Keep the key outside the host**, in your organisation's secret store, where you can reach it if the host is lost. The database, the salt in `DATA_DIR` and the key are useless without each other.
-- [ ] **Set `BACKUP_ENCRYPTION_KEY`** to a second random key, kept apart from the first, so a stolen backup and a leaked `CREDENTIAL_ENCRYPTION_KEY` aren't enough together ([backup-and-restore.md](backup-and-restore.md#the-key)).
-- [ ] **Set `PUBLIC_BASE_URL`** to the `https://` address users will use. The SSO redirect address and password-reset links are built from it, and password recovery by email can only be turned on while it is `https://`. Push agents don't use it: each has its own `PERCHTAIL_SERVER_URL`.
-- [ ] **Leave `SESSION_COOKIE_SECURE` at `true`.** Set it to `false` only for a local test over plain HTTP.
-- [ ] **Change `INITIAL_ADMIN_USERNAME`** if you don't want the emergency account to be called `admin`. It is used only on the first start.
+- [ ] **Generate `CREDENTIAL_ENCRYPTION_KEY` at random**, for example `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`. It encrypts every stored credential and keys the audit chain. PerchTail refuses to start with the shipped `changeme` or a weak key; leave `CREDENTIAL_KEY_REFUSE_WEAK` at `true`.
+- [ ] **Keep the key outside the host**, in your secret store. The database, the salt in `DATA_DIR` and the key are useless without each other.
+- [ ] **Set `BACKUP_ENCRYPTION_KEY`** to a second random key, kept apart from the first ([backup-and-restore.md](backup-and-restore.md#the-key)).
+- [ ] **Set `PUBLIC_BASE_URL`** to the `https://` address users will use. SSO redirects and password-reset links are built from it; password recovery by email needs it to be `https://`.
+- [ ] **Leave `SESSION_COOKIE_SECURE` at `true`** (`false` only for a local test over plain HTTP).
+- [ ] **Change `INITIAL_ADMIN_USERNAME`** if the emergency account shouldn't be called `admin` (used on the first start only).
+
+<!-- private -->
+Why the key is kept outside the host: so you can reach it if the host is lost. Why a separate backup key: so a stolen backup and a leaked `CREDENTIAL_ENCRYPTION_KEY` aren't enough together. Push agents don't use `PUBLIC_BASE_URL`: each has its own `PERCHTAIL_SERVER_URL`.
+<!-- /private -->
 
 ## Network
 
-- [ ] **Put a reverse proxy in front that terminates TLS** (TLS 1.2 or later), and send HTTP to HTTPS. The README has an nginx example ([Deployment: reverse proxy + TLS](../README.md#deployment-reverse-proxy-nginx--tls)). Use the protocols and cipher suites of Mozilla's "intermediate" profile ([TLS settings](#tls-settings)).
-- [ ] **Set HSTS on the proxy**, with `includeSubDomains`: `Strict-Transport-Security: max-age=31536000; includeSubDomains`. PerchTail doesn't set it because it doesn't terminate TLS. `includeSubDomains` makes browsers that visited PerchTail use HTTPS for every subdomain of its host name as well (for `perchtail.example.com`, also `a.perchtail.example.com`), for a year: leave it out only if such a subdomain must still be reached over plain HTTP.
-- [ ] **Limit request rates at the proxy.** PerchTail limits sign-ins, SSO sign-in starts, password-recovery requests and webhook tests itself, holds each account to 100 alerts, and bounds connector work in all, per source and per user, but it doesn't limit how many requests a signed-in user sends. A limit per client address at the proxy bounds that ([Rate limiting](#rate-limiting)).
-- [ ] **Give downloads and folder ZIPs a long read timeout at the proxy** (600 seconds suggested), so a folder ZIP isn't cut short while it copies a large file from the source ([Timeouts for downloads](#timeouts-for-downloads)).
-- [ ] **Keep PerchTail itself unreachable except through the proxy.** `docker-compose.yml` publishes it on `127.0.0.1` only; with the proxy in another container, publish no port at all and share a Docker network. A source install listens where its `ExecStart` line says ([install-from-source.md](install-from-source.md)). On Kubernetes, the chart's Service is `ClusterIP`: reach it through the ingress, and turn on its NetworkPolicy so only the ingress controller's namespace can ([kubernetes.md](kubernetes.md#ingress-tls-and-the-clients-address)).
-- [ ] **Set `TRUSTED_PROXIES`** to the proxy's address when it isn't on the same host. Otherwise every audit entry and every failed sign-in carries the proxy's address, and failed sign-ins from everyone count against one address. Never set it to a range that holds clients ([audit-events.md](audit-events.md#client-address)). On Kubernetes, that is the network the ingress controller's pods get their addresses from. When a request carries `X-Forwarded-For` or `Forwarded` from an address outside it, the log has `client_address.untrusted_forwarded_header` once and `/monitoring/health` reports `trusted_proxies_suspect: true` until the next restart.
-- [ ] **Allow only the outbound connections you use** from the PerchTail host: the sources (SSH 22, SMB 445, WinRM 5986), the identity provider and the SMTP server over HTTPS and SMTP, the webhook receivers of your alerts, and `api.github.com` for the release check. Inbound, only the proxy needs to reach PerchTail, and push agents need to reach the proxy. The list of everything PerchTail connects to is in [data-and-retention.md](data-and-retention.md#what-leaves-the-installation).
-- [ ] **Turn the release check off on networks without internet access**: `UPDATE_CHECK=false` makes sure the request is never made.
-- [ ] **Limit who can call the monitoring endpoints**: keep the monitoring token in your monitoring system only, and set `MONITORING_ALLOWED_NETWORKS` (and `PROBE_ALLOWED_NETWORKS` only for a load balancer or orchestrator that can't send the token) to its addresses ([monitoring.md](monitoring.md)).
+- [ ] **Terminate TLS (1.2 or later) at a reverse proxy** and redirect HTTP to HTTPS, with Mozilla's "intermediate" profile ([TLS settings](#tls-settings)). The README has an nginx example ([Deployment: reverse proxy + TLS](../README.md#deployment-reverse-proxy-nginx--tls)).
+- [ ] **Set HSTS on the proxy**: `Strict-Transport-Security: max-age=31536000; includeSubDomains`. PerchTail doesn't set it, as it doesn't terminate TLS. Leave out `includeSubDomains` only if a subdomain of PerchTail's host name must still be reached over plain HTTP.
+- [ ] **Limit request rates per client address at the proxy** ([Rate limiting](#rate-limiting)). PerchTail limits sign-ins, SSO sign-in starts, password-recovery requests, webhook tests, alerts (100 per account) and connector work, but not how many requests a signed-in user sends.
+- [ ] **Give downloads and folder ZIPs a read timeout of at least 600 seconds at the proxy** ([Timeouts for downloads](#timeouts-for-downloads)).
+- [ ] **Make PerchTail reachable only through the proxy.** `docker-compose.yml` publishes it on `127.0.0.1` only; with the proxy in another container, publish no port and share a Docker network. A source install listens where its `ExecStart` line says ([install-from-source.md](install-from-source.md)). On Kubernetes, reach the `ClusterIP` Service through the ingress and turn on the chart's NetworkPolicy ([kubernetes.md](kubernetes.md#ingress-tls-and-the-clients-address)).
+- [ ] **Set `TRUSTED_PROXIES`** to the proxy's address when it isn't on the same host (on Kubernetes, the ingress controller pods' network). Otherwise every audit entry carries the proxy's address, and everyone's failed sign-ins count against that one address. Never set it to a range that holds clients ([audit-events.md](audit-events.md#client-address)). An `X-Forwarded-For` or `Forwarded` header from an untrusted address logs `client_address.untrusted_forwarded_header` once and sets `trusted_proxies_suspect: true` in `/monitoring/health` until the next restart.
+- [ ] **Allow only the outbound connections you use** from the PerchTail host: the sources (SSH 22, SMB 445, WinRM 5986), the identity provider, the SMTP server, your alert webhooks and `api.github.com` for the release check. Inbound, only the proxy reaches PerchTail, and push agents reach the proxy. Full list: [data-and-retention.md](data-and-retention.md#what-leaves-the-installation).
+- [ ] **Set `UPDATE_CHECK=false` on networks without internet access**, so the release check is never made.
+- [ ] **Limit who can call the monitoring endpoints**: keep the monitoring token in your monitoring system only and set `MONITORING_ALLOWED_NETWORKS` to its addresses (and `PROBE_ALLOWED_NETWORKS`, only for a load balancer or orchestrator that can't send the token) ([monitoring.md](monitoring.md)).
 - [ ] **Leave `API_DOCS` off.** The API is internal to the web interface.
+
+<!-- private -->
+HSTS detail: `includeSubDomains` makes browsers that visited PerchTail use HTTPS for every subdomain of its host name as well (for `perchtail.example.com`, also `a.perchtail.example.com`), for a year. Rate limits: connector work is bounded in all, per source and per user. Download timeout: so a folder ZIP isn't cut short while it copies a large file from the source. Outbound connections to the identity provider and the SMTP server go over HTTPS and SMTP. The NetworkPolicy lets only the ingress controller's namespace reach the Service.
+<!-- /private -->
 
 ### TLS settings
 
-Use Mozilla's "intermediate" profile: TLS 1.2 and 1.3 only, with forward-secret AEAD cipher suites. It serves every browser of the last several years. [Mozilla's SSL Configuration Generator](https://ssl-config.mozilla.org/) writes it for your proxy and its version. For the nginx example in the README, these lines go in the `server` block that listens on 443, with HSTS:
+Use Mozilla's "intermediate" profile: TLS 1.2 and 1.3 only, with forward-secret AEAD cipher suites. [Mozilla's SSL Configuration Generator](https://ssl-config.mozilla.org/) writes it for your proxy and its version. For the README's nginx example, in the `server` block on 443:
 
 ```nginx
 ssl_protocols TLSv1.2 TLSv1.3;
@@ -39,7 +51,7 @@ ssl_session_tickets off;
 add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 ```
 
-Caddy's defaults already match the profile; add HSTS with `header Strict-Transport-Security "max-age=31536000; includeSubDomains"`. In Traefik, set it as the default TLS option and add HSTS with a `headers` middleware:
+Caddy's defaults already match; add `header Strict-Transport-Security "max-age=31536000; includeSubDomains"`. In Traefik, set the default TLS option and a `headers` middleware:
 
 ```yaml
 # Traefik dynamic configuration
@@ -62,11 +74,19 @@ http:
         stsIncludeSubdomains: true
 ```
 
-PerchTail's own outgoing connections (the identity provider, webhooks, the SMTP server, WinRM over HTTPS, PostgreSQL, the release check) use TLS 1.2 or later with the server's certificate checked, without any setting.
+PerchTail's outgoing connections (identity provider, webhooks, SMTP, WinRM over HTTPS, PostgreSQL, release check) always use TLS 1.2 or later with the certificate checked.
+
+<!-- private -->
+The intermediate profile serves every browser of the last several years. The outgoing TLS needs no setting.
+<!-- /private -->
 
 ### Rate limiting
 
-A limit per client address at the proxy bounds how many requests anyone, signed in or not, can send. The web interface sends a burst of requests when a page opens, and each open Tail polls on its own, so allow a generous burst; users behind one NAT or office proxy share an address. Each push agent holds one long-lived request (`/agent/connect`), which a request rate doesn't affect. A request over the limit gets 429 from the proxy.
+Allow a generous burst: the web interface sends a burst of requests when a page opens, each open Tail polls on its own, and users behind one NAT or office proxy share an address. A push agent's `/agent/connect` is one long-lived request, unaffected. Requests over the limit get 429 from the proxy.
+
+<!-- private -->
+A limit per client address at the proxy bounds how many requests anyone, signed in or not, can send.
+<!-- /private -->
 
 nginx, with a stricter limit on the sign-in form on top of PerchTail's own lockout:
 
@@ -89,9 +109,9 @@ location = /auth/login {
 }
 ```
 
-On Kubernetes with ingress-nginx, the Ingress annotations `nginx.ingress.kubernetes.io/limit-rps` and `nginx.ingress.kubernetes.io/limit-burst-multiplier` do the same ([kubernetes.md](kubernetes.md)).
+ingress-nginx: the annotations `nginx.ingress.kubernetes.io/limit-rps` and `nginx.ingress.kubernetes.io/limit-burst-multiplier` ([kubernetes.md](kubernetes.md)).
 
-Caddy, with the `caddy-ratelimit` module (Caddy built with it, for example with `xcaddy build --with github.com/mholt/caddy-ratelimit`):
+Caddy, built with the `caddy-ratelimit` module (`xcaddy build --with github.com/mholt/caddy-ratelimit`):
 
 ```caddy
 {
@@ -110,7 +130,7 @@ perchtail.example.com {
 }
 ```
 
-Traefik, with its `rateLimit` middleware, which counts per client address by default:
+Traefik's `rateLimit` middleware (per client address by default):
 
 ```yaml
 # Traefik dynamic configuration
@@ -122,13 +142,17 @@ http:
         burst: 100
 ```
 
-Attach it, and the `perchtail-hsts` middleware above, to PerchTail's router.
+Attach it, and `perchtail-hsts`, to PerchTail's router.
 
 ### Timeouts for downloads
 
-A folder ZIP is streamed one file at a time, and each file is first copied whole from the source into scratch: while it copies a large file, the ZIP sends no bytes to the browser. A download of a single remote file is copied into scratch before its first byte, too. A proxy that closes a response quiet for longer than its read timeout cuts the ZIP short: the browser gets a ZIP without its central directory, which won't open, and the proxy's error log has the timeout ([troubleshooting.md](troubleshooting.md#a-large-zip-is-cut-short-behind-the-proxy)). Give the download paths, `/sources/<id>/download` and `/sources/<id>/download-zip`, a timeout of 600 seconds, or more when large files come from slow sources.
+A download copies each remote file whole into scratch before sending it, so a folder ZIP sends nothing while it copies a large file. A proxy whose read timeout passes meanwhile cuts the ZIP short: it won't open, and the proxy's error log shows the timeout ([troubleshooting.md](troubleshooting.md#a-large-zip-is-cut-short-behind-the-proxy)). Give `/sources/<id>/download` and `/sources/<id>/download-zip` 600 seconds, or more for large files on slow sources.
 
-nginx (its default is 60 seconds; the README's example already sets `proxy_read_timeout 3600s` for every path, which covers this):
+<!-- private -->
+Detail: a folder ZIP is streamed one file at a time, and each file is first copied whole from the source into scratch; a single remote file is also copied into scratch before its first byte. A ZIP cut short has no central directory.
+<!-- /private -->
+
+nginx (default 60 seconds; the README's example already sets `proxy_read_timeout 3600s` for every path, which covers this):
 
 ```nginx
 # In the server block that listens on 443:
@@ -139,61 +163,77 @@ location ~ ^/sources/[0-9]+/download(-zip)?$ {
 }
 ```
 
-On Kubernetes with ingress-nginx, the `nginx.ingress.kubernetes.io/proxy-read-timeout` and `nginx.ingress.kubernetes.io/proxy-send-timeout` annotations ([kubernetes.md](kubernetes.md)) set them for the whole Ingress; the values given there for push agents (3600) cover downloads as well.
+ingress-nginx: the `nginx.ingress.kubernetes.io/proxy-read-timeout` and `nginx.ingress.kubernetes.io/proxy-send-timeout` annotations, for the whole Ingress; the 3600 given for push agents in [kubernetes.md](kubernetes.md) covers downloads.
 
-Apache (`mod_proxy`, whose timeout defaults to the server's `Timeout`, 60 seconds), in PerchTail's virtual host:
+Apache (`mod_proxy` defaults to the server's `Timeout`, 60 seconds), in PerchTail's virtual host:
 
 ```apache
 ProxyTimeout 600
 ```
 
-Caddy's `reverse_proxy` and Traefik set no limit on how long a response may stay quiet by default. If you have set one (Caddy's `transport http { read_timeout }`, Traefik's `respondingTimeouts.writeTimeout` on the entry point, which bounds the whole response), raise it to at least 600 seconds, or leave Traefik's at 0 (no limit), for the download paths.
+Caddy's `reverse_proxy` and Traefik set no such limit by default. If you set one (Caddy's `transport http { read_timeout }`, Traefik's entry-point `respondingTimeouts.writeTimeout`), raise it to at least 600 seconds for the download paths, or leave Traefik's at 0 (no limit): Traefik's `writeTimeout` bounds the whole response, not only quiet time.
 
 ## The host and its files
 
-- [ ] **Run the container as shipped**: read-only root filesystem, `no-new-privileges`, every capability dropped except the few the entrypoint's root step needs to hand `/data` to PerchTail's user before it drops them all. Better, run it as PerchTail's user from the start (`user: "10001:10001"` in `docker-compose.yml`, without `cap_add`), as the README's Quick start describes.
-- [ ] **Never run PerchTail as root** on a source install. It runs as its own user, and `python -m app.backup`, `python -m app.rotate_credential_key` and `python -m app.migrate_database` refuse to run as root.
-- [ ] **Keep `DATA_DIR`, `LOG_DIR`, `SCRATCH_DIR` and `BACKUP_DIR` readable by PerchTail's user only.** PerchTail sets them to mode 0700, and the database, the salt and `ssh_known_hosts` to 0600, at every start; don't loosen them.
-- [ ] **Put each on its own volume**, so a burst of downloads or logging can't fill the database's disk, and keep `DATA_DIR` on a local disk (SQLite in WAL mode needs one). Scratch holds the content of open files while they are open: put it on a disk only the host can read, encrypted or in memory.
-- [ ] **Encrypt the disks** that hold `DATA_DIR`, `BACKUP_DIR` and `SCRATCH_DIR`, if the host's platform allows it.
-- [ ] **Keep the host's clock right with NTP.** Sessions, lockouts, password-reset links, TOTP codes, the audit log's timestamps and the scheduled jobs all depend on it. A clock more than about 30 seconds off makes TOTP codes fail.
-- [ ] **Keep local sources off** unless you need them: `LOCAL_SOURCE_ROOTS` is empty by default, which disables them. When you set it, list only folders mounted read-only, never `DATA_DIR` or anything holding secrets.
-- [ ] **Keep only one PerchTail per `DATA_DIR`.** PerchTail enforces it with a lock file; don't work around it.
+- [ ] **Run the container as shipped**: read-only root filesystem, `no-new-privileges`, capabilities dropped. Better, run it as PerchTail's user from the start (`user: "10001:10001"` in `docker-compose.yml`, without `cap_add`), as the README's Quick start describes.
+- [ ] **Never run PerchTail as root** on a source install. `python -m app.backup`, `python -m app.rotate_credential_key` and `python -m app.migrate_database` refuse to run as root.
+- [ ] **Keep `DATA_DIR`, `LOG_DIR`, `SCRATCH_DIR` and `BACKUP_DIR` readable by PerchTail's user only.** PerchTail sets them to 0700, and the database, the salt and `ssh_known_hosts` to 0600, at every start; don't loosen them.
+- [ ] **Put each on its own volume**, and `DATA_DIR` on a local disk (SQLite in WAL mode needs one). Scratch holds the content of open files: put it on a disk only the host can read, encrypted or in memory.
+- [ ] **Encrypt the disks** of `DATA_DIR`, `BACKUP_DIR` and `SCRATCH_DIR` where the platform allows it.
+- [ ] **Keep the clock right with NTP.** Sessions, lockouts, reset links, TOTP, audit timestamps and scheduled jobs depend on it; more than about 30 seconds off makes TOTP codes fail.
+- [ ] **Keep local sources off** unless needed (`LOCAL_SOURCE_ROOTS` is empty by default). When set, list only folders mounted read-only, never `DATA_DIR` or anything holding secrets.
+- [ ] **Run one PerchTail per `DATA_DIR`.** A lock file enforces it; don't work around it.
+
+<!-- private -->
+The capabilities kept in the shipped container are the few the entrypoint's root step needs to hand `/data` to PerchTail's user before it drops them all. On a source install PerchTail runs as its own user. Own volumes: so a burst of downloads or logging can't fill the database's disk.
+<!-- /private -->
 
 ## Sources
 
-- [ ] **Use read-only service accounts on the sources**, with access to the log folders only ([source-setup.md](source-setup.md)).
-- [ ] **SSH: use `SSH_HOST_KEY_POLICY=strict`** once the sources' host keys are known, and add new hosts' keys to `DATA_DIR/ssh_known_hosts` by hand. The default, `tofu`, pins a key on first connection and refuses a changed one afterwards.
-- [ ] **SMB: leave Require signing on**, and turn **Encrypt** on where the servers support SMB 3.
-- [ ] **WinRM: use HTTPS** (the default, port 5986) with the server's certificate checked, and a **JEA endpoint** with the read-only role in [examples/jea](examples/jea/README.md), so the account needs no remote shell or administrator rights.
-- [ ] **Push agents: keep `wss://`** (never `PERCHTAIL_ALLOW_INSECURE=true` outside a test), set each agent's base path to the log folders only, and set `PERCHTAIL_REMOTE_UPGRADE=false` on hosts that must only be upgraded by hand ([agent/README.md](../agent/README.md)). Run agents of 0.7.0 or later: the server reads no file from an older one, and from 0.7.0 an agent redacts on its own host. Give each agent its own source and token, and regenerate a source's token when its page warns that two agents may be sharing it ([agent-service.md](agent-service.md)).
-- [ ] **Rotate source credentials** regularly: Settings → Sources flags credentials older than the age set in Settings → Source defaults (90 days by default), and **Update credentials** changes them on many sources at once.
+- [ ] **Use read-only service accounts** with access to the log folders only ([source-setup.md](source-setup.md)).
+- [ ] **SSH: use `SSH_HOST_KEY_POLICY=strict`** once hosts are known, adding new keys to `DATA_DIR/ssh_known_hosts` by hand. The default `tofu` pins a key on first connection and refuses a changed one.
+- [ ] **SMB: leave Require signing on**, and turn **Encrypt** on where servers support SMB 3.
+- [ ] **WinRM: use HTTPS** (default, port 5986) with the certificate checked, and a **JEA endpoint** with the read-only role in [examples/jea](examples/jea/README.md).
+- [ ] **Push agents: keep `wss://`** (never `PERCHTAIL_ALLOW_INSECURE=true` outside a test), limit the base path to the log folders, and set `PERCHTAIL_REMOTE_UPGRADE=false` where upgrades must be manual ([agent/README.md](../agent/README.md)). Run agents of 0.7.0 or later: the server reads no file from an older one. Give each agent its own source and token, and regenerate a token when its page warns it may be shared ([agent-service.md](agent-service.md)).
+- [ ] **Rotate source credentials** regularly: Settings → Sources flags those older than the age in Settings → Source defaults (90 days by default), and **Update credentials** changes many at once.
+
+<!-- private -->
+With the JEA endpoint the account needs no remote shell or administrator rights. From 0.7.0 an agent redacts on its own host.
+<!-- /private -->
 
 ## Accounts and access
 
-- [ ] **Keep two local super admins as emergency accounts**, each with MFA, their passwords and backup codes stored where your organisation keeps emergency credentials. Use them only when SSO or the other administrators are unavailable, and review their sign-ins (`user.login`) in the audit log.
-- [ ] **Use SSO for everyone else**, with MFA required by the identity provider, and map identity-provider groups to roles (Settings → Single sign-on). An SSO user whose groups match no mapping gets "No Access". The provider's issuer must be `https://` and on a public address; leave `SSO_ALLOW_HTTP_LOCALHOST` off outside local development.
-- [ ] **Turn on Require MFA for local accounts** (Settings → Sign-in security → Two-factor authentication) if you keep local accounts other than the emergency ones. Administrators must use MFA whatever this setting says.
-- [ ] **Give the least access that does the job**: grants on the customers, folders or sources a role needs, `download` only where downloads are needed, `manage_alerts` only to those who should send log lines to a webhook, and global capabilities to as few roles as possible. Separate who reads the audit log (`view_audit_log`) and who reviews access (`view_access_report`) from who administers.
-- [ ] **Review access periodically** with Settings → Access review: who holds what, accounts without MFA, and accounts that haven't signed in for a while. Deactivate accounts that are no longer needed: that ends their sessions at once.
-- [ ] **Tighten the password policy** (Settings → Sign-in security) if your organisation asks for more than the defaults (12 characters, simple and personal passwords refused).
-- [ ] **Leave password recovery by email off** unless users need it; when on, it never serves administrators or SSO accounts.
-- [ ] **Give every alert an `https://` webhook URL.** New and edited alerts must use one; an alert saved with `http://` before keeps sending the matching lines unencrypted, with a warning in the alerts list and `alert.webhook_insecure` in the log.
-- [ ] **Turn redaction on** (Settings → Redaction) when logs hold secrets or personal data that not everyone who reads them should see, with the rules that fit them, and check it on real files: it is best effort ([redaction.md](redaction.md)).
+- [ ] **Keep two local super admins as emergency accounts**, each with MFA, their passwords and backup codes with your emergency credentials. Use them only when SSO or the other admins are unavailable, and review their `user.login` entries in the audit log.
+- [ ] **Use SSO for everyone else**, with MFA at the identity provider and groups mapped to roles (Settings → Single sign-on). Unmapped users get "No Access". The issuer must be `https://` on a public address; leave `SSO_ALLOW_HTTP_LOCALHOST` off outside local development.
+- [ ] **Turn on Require MFA for local accounts** (Settings → Sign-in security → Two-factor authentication) if you keep other local accounts. Administrators need MFA regardless.
+- [ ] **Grant the least access**: grants only on what a role needs, `download` and `manage_alerts` only where needed, global capabilities to few roles. Separate `view_audit_log` and `view_access_report` from administration.
+- [ ] **Review access periodically** in Settings → Access review (holdings, accounts without MFA, accounts that haven't signed in for a while). Deactivate accounts no longer needed; deactivating ends their sessions at once.
+- [ ] **Tighten the password policy** (Settings → Sign-in security) if needed; the defaults are 12 characters with simple and personal passwords refused.
+- [ ] **Leave password recovery by email off** unless needed; it never serves administrators or SSO accounts.
+- [ ] **Use `https://` webhook URLs.** New and edited alerts require it; one saved with `http://` earlier keeps sending unencrypted, flagged in the alerts list and logged as `alert.webhook_insecure`.
+- [ ] **Turn redaction on** (Settings → Redaction) when logs hold secrets or personal data, and check it on real files: it is best effort ([redaction.md](redaction.md)).
+
+<!-- private -->
+`manage_alerts` lets a user send log lines to a webhook. Redaction is for data that not everyone who reads the logs should see, with the rules that fit them.
+<!-- /private -->
 
 ## Logging and monitoring
 
-- [ ] **Keep the audit retention** at least as long as your organisation requires (365 days by default, at least 90). Only a super admin can shorten it.
-- [ ] **Leave Audit folder listings on** (the default) so the audit log shows every folder browsed.
-- [ ] **Watch the audit chain's integrity**: it is checked every day (`AUDIT_INTEGRITY_CHECK_INTERVAL_DAYS`), and a failure shows in `/monitoring/health` and `/metrics` and is logged at `ERROR`. Alert on it and on the other events in [monitoring.md](monitoring.md#log-events-worth-alerting-on).
-- [ ] **Send the application logs to a separate system** (a syslog server, a SIEM or your log collector), so a copy of every audit line is kept where someone who controls the PerchTail host can't change it ([Sending logs off the host](#sending-logs-off-the-host)).
+- [ ] **Keep audit retention** as long as required (365 days by default, at least 90). Only a super admin can shorten it.
+- [ ] **Leave Audit folder listings on** (default), so every folder browsed is audited.
+- [ ] **Watch the audit chain's integrity**: checked daily (`AUDIT_INTEGRITY_CHECK_INTERVAL_DAYS`); a failure shows in `/monitoring/health` and `/metrics` and is logged at `ERROR`. Alert on it and on the events in [monitoring.md](monitoring.md#log-events-worth-alerting-on).
+- [ ] **Send the application logs to a separate system** (syslog, SIEM, log collector), so a copy of every audit line is out of reach of whoever controls the host ([Sending logs off the host](#sending-logs-off-the-host)).
 - [ ] **Leave `LOG_LEVEL` at `INFO`.** `DEBUG` is for troubleshooting only.
 
 ### Sending logs off the host
 
-PerchTail writes the same JSON lines to standard output and to `LOG_DIR/perchtail.log`; send one of the two, not both. Every audit entry is also one of those lines, named after its action (`user.login`, `file.open` and so on) with the user, the target, the client address and the session, so the copy off the host records every audited action as it happened (the details of each entry stay in the audit log). What each log holds, and who can read it, is in [data-and-retention.md](data-and-retention.md#logs).
+PerchTail writes the same JSON lines to standard output and to `LOG_DIR/perchtail.log`; ship one, not both. Every audit entry is also a line, named after its action (`user.login`, `file.open`…) with the user, target, client address and session; the full details stay in the audit log. What each log holds: [data-and-retention.md](data-and-retention.md#logs).
 
-- **Docker**: give the service a log driver that forwards standard output, for example syslog over TLS. Docker keeps a local copy as well, so `docker compose logs` still works.
+<!-- private -->
+So the copy off the host records every audited action as it happened, where someone who controls the PerchTail host can't change it. data-and-retention.md also says who can read each log.
+<!-- /private -->
+
+- **Docker**: use a log driver that forwards standard output, for example syslog over TLS (Docker keeps a local copy, so `docker compose logs` still works).
 
   ```yaml
   services:
@@ -208,17 +248,17 @@ PerchTail writes the same JSON lines to standard output and to `LOG_DIR/perchtai
 
   The `journald`, `gelf` and `fluentd` drivers work the same way, towards journald, Graylog or Fluentd.
 - **Kubernetes**: the cluster's log collector (Fluent Bit, Vector or the platform's own) reads the pod's standard output; nothing to set in PerchTail.
-- **Install from source**: systemd's journal keeps standard output; forward it with rsyslog or `systemd-journal-upload`, or have a collector read `LOG_DIR/perchtail.log` and its rotated `.gz` files.
-- **SIEM**: each line is a JSON object with `timestamp` (ISO 8601, UTC), `level` and `event`, plus `request_id` on the lines of an HTTP request; audit lines add `user_id`, `target_type`, `target_id`, `client_ip` and `session_id`. A SIEM parses them as JSON, with no custom format.
+- **Install from source**: forward the systemd journal with rsyslog or `systemd-journal-upload`, or have a collector read `LOG_DIR/perchtail.log` and its rotated `.gz` files.
+- **SIEM**: each line is a JSON object with `timestamp` (ISO 8601, UTC), `level`, `event`, and `request_id` on HTTP requests; audit lines add `user_id`, `target_type`, `target_id`, `client_ip` and `session_id`. No custom parser needed.
 
-Push agents log to standard error on their own hosts ([agent-service.md](agent-service.md)): forward those with the host's own tooling.
+Push agents log to standard error on their hosts ([agent-service.md](agent-service.md)): forward those with the host's tooling.
 
 ## Backups and upgrades
 
 - [ ] **Keep the scheduled backup on** (every 24 hours on a new install; Settings → Backups and updates → Backups) and **copy backups off the host** ([backup-and-restore.md](backup-and-restore.md)).
 - [ ] **Test a restore** now and then on another host.
-- [ ] **Back up before every upgrade** (`python -m app.backup create --reason pre-upgrade`), and apply security releases promptly: [SECURITY.md](../SECURITY.md) says which releases get fixes and how fast.
-- [ ] **Verify a release before running it**: the image's signature and provenance, and the agent binaries' signed checksums ([verifying-releases.md](verifying-releases.md)).
+- [ ] **Back up before every upgrade** (`python -m app.backup create --reason pre-upgrade`) and apply security releases promptly ([SECURITY.md](../SECURITY.md) says which releases get fixes and how fast).
+- [ ] **Verify a release before running it**: the image's signature and provenance, and the agents' signed checksums ([verifying-releases.md](verifying-releases.md)).
 - [ ] **Rotate `CREDENTIAL_ENCRYPTION_KEY`** if it may have been exposed, with `python -m app.rotate_credential_key` ([credential-key-rotation.md](credential-key-rotation.md)).
 
 ## Security-related settings
