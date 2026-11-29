@@ -1,28 +1,39 @@
 # Rotating CREDENTIAL_ENCRYPTION_KEY
 
-`CREDENTIAL_ENCRYPTION_KEY` (see [`.env.example`](../.env.example)) is the root secret for everything PerchTail protects at rest. The rotation covers all of it in one transaction:
+`CREDENTIAL_ENCRYPTION_KEY` (see [`.env.example`](../.env.example)) protects everything PerchTail encrypts at rest. Rotate it after a suspected exposure, when it is reported weak (`startup.weak_credential_encryption_key`), or as routine. One transaction re-encrypts source credentials, SSO provider settings (client secrets included), users' MFA secrets, the SMTP password and alert webhook URLs, and re-signs every audit log row under the new key.
 
-- source SSH/SMB/WinRM credentials (`Source.credential_ref`);
-- SSO provider settings, including client secrets (`SSOProviderConfig.config`);
-- users' MFA secrets (`User.mfa_secret_encrypted`), so MFA keeps working after the rotation;
-- the SMTP server's password (`SmtpSettings.password_encrypted`, **Settings → Email**);
-- alert webhook URLs (`Alert.webhook_url_encrypted`), so alerts keep reaching their receivers;
-- the audit log's hash chain, whose HMAC key is derived from the same secret: every row is re-signed under the new key.
+<!-- private -->
+Weak key: PerchTail refuses to start; with `CREDENTIAL_KEY_REFUSE_WEAK=false` it starts and warns at the top of the system settings pages, for example **Settings → Explorer and limits**. Rotation keeps access to what is already encrypted under the old key. Columns: `Source.credential_ref` (SSH/SMB/WinRM), `SSOProviderConfig.config`, `User.mfa_secret_encrypted` (so MFA keeps working), `SmtpSettings.password_encrypted` (**Settings → Email**), `Alert.webhook_url_encrypted` (so alerts keep reaching their receivers); the audit chain's HMAC key is derived from the same secret.
+<!-- /private -->
 
-The audit chain is verified under the old key first. If it doesn't verify (a row was changed or removed), the rotation stops and nothing is written, because re-signing a broken chain would vouch for whatever broke it: check the audit log's integrity banner and resolve that first. After a successful rotation the audit log has a `credential_key.rotate` entry with the counts.
+The audit chain is verified under the old key first; if it doesn't verify, nothing is written: resolve the audit log's integrity banner first. Success adds a `credential_key.rotate` audit entry with the counts.
 
-This guide covers changing that key — after a suspected exposure, when PerchTail refuses to start because it is weak (`startup.weak_credential_encryption_key` in the log; with `CREDENTIAL_KEY_REFUSE_WEAK=false` it starts and warns at the top of the system settings pages, for example **Settings → Explorer and limits**), as routine hygiene, or whenever you have a reason to — without losing access to what's already encrypted under the old one.
+<!-- private -->
+"Doesn't verify": a row was changed or removed. Re-signing a broken chain would vouch for whatever broke it.
+<!-- /private -->
 
-Simply changing the value in `.env` and restarting does **not** work: every already-encrypted row still needs the *old* key to decrypt, and the app now only derives the *new* one (`app/crypto.py`). You have to re-encrypt everything first.
+Changing the value in `.env` and restarting does **not** work: encrypted rows still need the *old* key.
+
+<!-- private -->
+The app only derives the *new* key (`app/crypto.py`); everything has to be re-encrypted first.
+<!-- /private -->
 
 ## Before you start
 
 - **Make a backup** while PerchTail still runs, and `verify` it ([backup-and-restore.md](backup-and-restore.md)): `docker compose exec -u perchtail perchtail python -m app.backup create`.
-- **Stop PerchTail.** A running PerchTail keeps the key it started with, so anything it encrypts during the rotation would end up under the old key after the rotation has moved past it. The rotation command takes the same lock on `DATA_DIR` as PerchTail, and refuses to run while PerchTail runs on that `DATA_DIR`.
+- **Stop PerchTail.** The rotation refuses to run while PerchTail runs on the same `DATA_DIR`.
+
+<!-- private -->
+A running PerchTail keeps the key it started with, so anything it encrypted during the rotation would end up under the old key after the rotation moved past it. The command takes the same lock on `DATA_DIR` as PerchTail.
+<!-- /private -->
 
 ## Running it
 
-Run the command as PerchTail's own user, with the same environment as PerchTail; it refuses to run as root. `CREDENTIAL_ENCRYPTION_KEY` must still be the *current* value: that's what everything is decrypted with. The new key comes from `NEW_CREDENTIAL_ENCRYPTION_KEY`, or, when that isn't set, from a prompt (it's never accepted as a command-line option, which would land in shell history and `ps` output).
+Run it as PerchTail's user (root is refused), with PerchTail's environment and the *current* `CREDENTIAL_ENCRYPTION_KEY`. The new key comes from `NEW_CREDENTIAL_ENCRYPTION_KEY` or a prompt, never a command-line option.
+
+<!-- private -->
+Why not an option: it would land in shell history and `ps` output. The current key is what everything is decrypted with.
+<!-- /private -->
 
 Docker, in the folder with `docker-compose.yml`:
 
@@ -39,7 +50,9 @@ docker compose run --rm --no-deps -u perchtail --entrypoint python perchtail \
   -m app.rotate_credential_key
 ```
 
+<!-- private -->
 `--entrypoint python` keeps the container from starting PerchTail itself; `docker compose run` reads the same `.env`.
+<!-- /private -->
 
 Install from source ([install-from-source.md](install-from-source.md)):
 
@@ -51,19 +64,35 @@ sudo systemd-run --pty --wait --uid=perchtail --gid=perchtail \
 # then the same command without --dry-run; both prompt for the new key
 ```
 
-Every row is decrypted under the old key and re-encrypted under the new one inside a single transaction — if any row fails to decrypt (wrong old key, or the rotation already ran), nothing is written and the script exits with an error explaining which row failed.
+If a row fails to decrypt (wrong old key, or already rotated), nothing is written and the error names the row.
+
+<!-- private -->
+Every row is decrypted under the old key and re-encrypted under the new one inside that single transaction.
+<!-- /private -->
 
 ## After it succeeds
 
-Set `CREDENTIAL_ENCRYPTION_KEY` to the new value (in `.env`, or in `/etc/perchtail/perchtail.env` for an install from source) and start PerchTail again. The database now only decrypts correctly under the new key — the old one no longer works, by design.
+Set `CREDENTIAL_ENCRYPTION_KEY` to the new value (`.env`, or `/etc/perchtail/perchtail.env` from source) and start PerchTail. The old key no longer works.
 
-**Alerts read their files again from the top.** Alerts recognise the start of each file they watch by a keyed hash whose key is also derived from `CREDENTIAL_ENCRYPTION_KEY`, and the rotation doesn't carry those hashes over. At their first pass after the restart, every watched file looks rewritten, so it is read again from its beginning, and lines that matched before the rotation can be sent to the webhooks again.
+<!-- private -->
+By design: the database now only decrypts correctly under the new key.
+<!-- /private -->
 
-**Backups made before the rotation still need the old key.** The credentials inside them are encrypted under it, and, unless `BACKUP_ENCRYPTION_KEY` is set, so are the backup files themselves. Keep the old key, labelled with the date it was retired, for as long as you keep those backups, and make a new backup right away so the latest one uses the new key. See [backup-and-restore.md](backup-and-restore.md#the-key).
+**Alerts read their files again from the top**, so lines that matched before can be sent to the webhooks again.
+
+<!-- private -->
+Alerts recognise the start of each watched file by a keyed hash whose key is also derived from `CREDENTIAL_ENCRYPTION_KEY`; the rotation doesn't carry those hashes over, so at their first pass after the restart every watched file looks rewritten and is read from its beginning.
+<!-- /private -->
+
+**Older backups still need the old key** (and their files are encrypted with it unless `BACKUP_ENCRYPTION_KEY` is set): keep it, dated, as long as those backups, and make a new backup now ([backup-and-restore.md](backup-and-restore.md#the-key)).
+
+<!-- private -->
+The credentials inside backups made before the rotation are encrypted under the old key. Label the kept key with the date it was retired; the new backup makes the latest one use the new key.
+<!-- /private -->
 
 ## Generating a new key
 
-Same as the initial setup in the README's Quick start:
+As in the README's Quick start:
 
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"
