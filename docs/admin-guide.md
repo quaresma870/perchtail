@@ -40,7 +40,8 @@ Related guides:
 | Sources | **Folders**, **Agents** | roles with **Create new sources** |
 | Sources | **Source defaults** | roles with **Manage system settings (feature toggles)** |
 | Access | **Users** | roles with **Manage users** |
-| Access | **Roles** | roles with **Manage roles** |
+| Access | **Roles**, **Groups** | roles with **Manage roles** |
+| Access | **Temporary access** | roles with **Manage users** |
 | Access | **Single sign-on** | roles with **Manage SSO settings** |
 | Access | **Sign-in security** | roles with **Manage system settings (feature toggles)** |
 | Content | **Redaction** | super admins |
@@ -160,8 +161,8 @@ A role with no grants can't see any source.
 | On screen | Key | What it allows |
 |---|---|---|
 | **Create new sources** | `create_source` | Shows **Settings → Folders** and **Settings → Agents**. Together with `manage_source` where it applies: add, edit, move and delete sources, add, rename, move and delete folders, rename and delete customers, change credentials in bulk, regenerate agent tokens, use **Browse…** with a saved credential, and upgrade push agents. Lists only the customers and folders the role's grants reach. |
-| **Manage users** | `manage_users` | **Settings → Users**: create users, change their role, name and email, reset passwords, deactivate and reactivate. Also who is in each group and each user's own grants (see [Groups and a user's own grants](#groups-and-a-users-own-grants)), and reading the groups within their own access. |
-| **Manage roles** | `manage_roles` | **Settings → Roles**: create, edit, duplicate and delete roles and their grants. Also groups and their grants. Short of super admin, only the roles and groups within your own access are listed (see [Delegated administrators](#delegated-administrators)). |
+| **Manage users** | `manage_users` | **Settings → Users**: create users, change their role, name and email, reset passwords, deactivate and reactivate. Also who is in each group and each user's own grants (see [Groups and a user's own grants](#groups-and-a-users-own-grants)), reading the groups within their own access, and temporary access (**Settings → Temporary access**, see [Temporary access](#temporary-access)). |
+| **Manage roles** | `manage_roles` | **Settings → Roles**: create, edit, duplicate and delete roles and their grants. Also groups and their grants (**Settings → Groups**). Short of super admin, only the roles and groups within your own access are listed (see [Delegated administrators](#delegated-administrators)). |
 | **Manage SSO settings** | `manage_sso` | **Settings → Single sign-on**: the OIDC provider and the group-to-role mappings. With **Manage roles**, also which identity provider group fills a group (see [Groups filled by the identity provider](#groups-filled-by-the-identity-provider)). |
 | **Manage system settings (feature toggles)** | `manage_system_settings` | **Settings → Source defaults**, **Sign-in security**, **Severity indicators**, **Explorer and limits**, **Alerts**, **Backups and updates**, **Monitoring** (the monitoring token) and the settings on **Audit log**, and the system-wide agent upgrade policy and window. |
 | **View audit log** | `view_audit_log` | **Settings → Audit log**, including **Verify now**. |
@@ -250,12 +251,20 @@ Besides their one role, a user can be in any number of **groups** and can have *
 - A user's own grants are managed with **Manage users**, like their role.
 - Each change is recorded in the audit log (`group.*`, `group_grant.*`, `group_member.*`, `user_grant.*`, see [audit-events.md](audit-events.md)).
 
+**Settings → Groups** lists the groups with their identity provider group, description, number of members and number of grants, and offers **Edit**, **Duplicate** and **Delete** (after asking). **+ New group**, or **Edit**, opens the group in a popup over the list, as for roles:
+
+- **Name**, **Description (optional)** and, for whoever also has **Manage SSO settings**, **Identity provider group (optional)** (left empty, the group is filled by hand only), saved with **Save**. A new group moves on to its own popup, to add its members and grants. Closing with unsaved changes asks first.
+- **Members** lists each member with how they were added, **By hand** or **By SSO**. With **Manage users**, **Add member** adds an active user, found by typing part of their username or display name in **User to add** (the matches are listed by username, the first 50 at most; arrow keys and Enter, or a click, pick one), and **Remove** takes out a member added by hand; a member added by SSO has no **Remove**, and the popup says why. Once the group has no identity provider group (saved), **Remove members added by SSO** removes them all at once, after asking.
+- **Access grants** is the same editor as a role's: each grant added or removed is saved at once. The built-in application-log source isn't offered.
+
+A user's groups and own grants are also on the user, under **Access** in **Settings → Users** (see [Users](#users)).
+
 ### Temporary access
 
 An administrator with **Manage users** can give a user or a group access to a customer, folder or source for a limited time, for an incident or a ticket, without changing any role or group.
 
-- It is off on every install: a super admin turns it on first, with the `temporary_access_enabled` setting of **Settings → Sign-in security** (not shown on the page yet), see [configuration.md](configuration.md#temporary-access). While it is off, giving temporary access is refused (`access.denied`, reason `temporary_access_disabled`); the list of active temporary access and **Revoke** keep working.
-- Turning it off, the super admin picks which active temporary access to revoke at once: all of it, some or none. Each one revoked is recorded as `access.revoked` with the reason `feature_disabled`; the others keep giving access until they end and can still be revoked.
+- It is off on every install: a super admin turns it on first, with **Allow temporary access** on **Settings → Sign-in security** (`temporary_access_enabled`), see [configuration.md](configuration.md#temporary-access). While it is off, giving temporary access is refused (`access.denied`, reason `temporary_access_disabled`); the list of active temporary access and **Revoke** keep working.
+- Turning it off, the super admin picks which active temporary access to revoke at once: all of it, some or none, in the **Turn off temporary access** popup, where each one has a box, ticked by default, with **Select all** and **Select none**. Each one revoked is recorded as `access.revoked` with the reason `feature_disabled`; the others keep giving access until they end and can still be revoked.
 - Temporary access names one user or one group, a customer, folder or source, at least one capability, the date and time it ends and a **reason** (1 to 500 characters, required). It only adds to what the user or the group's members hold, and gives everything below its scope, like any grant; several can be given on the same scope.
 - The end must be in the future and no further than the longest temporary access allowed, `temporary_access_max_hours` (168 hours, 7 days, by default; 1 to 2160 hours), see [configuration.md](configuration.md#settings--sign-in-security). Lowering it doesn't shorten temporary access already given.
 - It can't be given to a deactivated user. A group with no members can be given it; whoever joins the group before it ends holds it too.
@@ -268,6 +277,8 @@ An administrator with **Manage users** can give a user or a group access to a cu
 - Deleting the customer, folder or source, or the group, ends the temporary access on it.
 - Every step is recorded in the audit log: `access.temporary_granted`, `access.revoked` and `access.expired`, each with the reason it was given (see [audit-events.md](audit-events.md)).
 
+**Settings → Temporary access** lists the active temporary access within your purview, soonest to end first: whom it was given to, the customer, folder or source, the capabilities, when it ends, the reason and who gave it, with **Revoke** (after asking). Times are shown in your browser's time zone. **+ Grant temporary access** opens a popup to pick a user or a group (typing part of the username, display name or group name, as for a group's members), the scope, the capabilities, when it ends (**Ends (your time zone)**, sent to the server in UTC) and the **Reason**. While temporary access is turned off, the page says so and where it is turned on, and doesn't offer **+ Grant temporary access**; the list and **Revoke** stay. The same popup, for one user, is under **Access** in **Settings → Users**. Each user sees their own temporary access, and their groups, in **My profile**.
+
 ## Users
 
 **Settings → Users** lists every account with its role, status, sign-in type (**Local** or **SSO**) and last login. Filter by text, **Role**, **Status** and **Sign-in**, and click a column header to sort.
@@ -275,6 +286,7 @@ An administrator with **Manage users** can give a user or a group access to a cu
 - **+ New user** creates a local account with a **Username**, optional **Display name** and **Email**, a **Temporary password** that follows the password policy, and a **Role**. The user must choose a new password at their first sign-in, and the list shows **must change password** until they do.
 - **Edit**, or a click on the username, changes the display name and email of a local account, the role, and **Active**. An SSO account's name and email come from the identity provider and can't be edited here. The username can't be changed.
 - The **Role** list in each row changes the role at once.
+- **Access** opens the user's access in a popup: their **Role**; their **Groups**, with **Add to group** (typing part of the group's name) and **Remove** (a membership added by SSO can't be removed by hand); their **Own grants**, with the same editor as a role's; their **Temporary access**, given to them or to one of their groups, with **Revoke** and, while temporary access is on, **+ Grant temporary access**; and **Why can this user see…?**, which takes one of the sources you reach and, with **Explain**, shows each capability the user holds there and what gives it (see [Why can this user see a source?](#why-can-this-user-see-a-source)). Each change is saved at once and checked against your own access as described in [Delegated administrators](#delegated-administrators). On your own account it only shows: short of a super admin, nobody changes their own groups, grants or temporary access. For a user beyond your own access, the popup shows only the server's refusal.
 - **Reset password** (local accounts only) creates a random temporary password, shows it once, signs the user out everywhere and makes them choose a new one at their next sign-in. The server refuses it for SSO accounts, which sign in only through the identity provider.
 - **End sessions** signs the user out on every device, after asking; they sign in again. Only a super admin can do it to an account whose role manages users or roles. It is audited as `session.revoke` (`reason`: `admin`).
 - **Deactivate** ends all of the user's sessions at once and stops them signing in. Their audit history is kept, and their alerts stop. **Reactivate** restores the account; the old sessions don't come back.
@@ -367,7 +379,7 @@ PerchTail can also answer, for one user and one source, the capabilities the use
 - about a source the caller holds at least one capability on (any source for a super admin, the built-in application-log source included);
 - about a user the caller may see: with **Manage users**, one within their own access, as on the Users page; with **View access report**, an active user holding something on that source, as in the report.
 
-Anything else answers `404` as a user or source that doesn't exist, recorded as `access.denied` with the reason `source_out_of_reach` or `user_beyond_authority`. The source is checked before the user, so a source outside the caller's reach answers the same whether the user exists or not. Each answer is recorded in the audit log as `access_report.explain`, naming the user and the source, never what it said. The page that shows it comes in a later release.
+Anything else answers `404` as a user or source that doesn't exist, recorded as `access.denied` with the reason `source_out_of_reach` or `user_beyond_authority`. The source is checked before the user, so a source outside the caller's reach answers the same whether the user exists or not. Each answer is recorded in the audit log as `access_report.explain`, naming the user and the source, never what it said. It is shown under **Access** on a user in **Settings → Users**, which needs **Manage users**.
 
 ## Single sign-on
 

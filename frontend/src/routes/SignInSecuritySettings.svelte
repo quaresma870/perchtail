@@ -1,8 +1,11 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { currentUser, refreshCurrentUser } from '../lib/auth'
+  import { CAPABILITY_LABELS, SCOPE_TYPE_LABELS } from '../lib/capabilities'
   import { confirmAction } from '../lib/confirm'
+  import Modal from '../lib/components/Modal.svelte'
   import SystemSettingsPage from '../lib/components/SystemSettingsPage.svelte'
+  import { formatUtc } from '../lib/grants'
   import {
     SAVE_FAILED,
     failureText,
@@ -11,7 +14,7 @@
     saveSystemSettings,
     type PolicyFields,
   } from '../lib/system-settings-page'
-  import type { SystemSettings } from '../lib/types'
+  import type { SystemSettings, TemporaryAccess } from '../lib/types'
 
   let saving = false
   let error = ''
@@ -49,7 +52,91 @@
   let wordsInput = ''
   let wordsError = ''
 
+  // Temporary access (#247): whether it can be given, a super admin's call
+  // both ways, and the longest an admin may give (1 to 2160 hours). Turning
+  // it off with temporary access running asks which of it to revoke at once.
+  let temporaryEnabled = false
+  let maxHoursSaved = 168
+  let maxHoursInput = '168'
+  let temporaryError = ''
+  let running: TemporaryAccess[] = []
+  let revokeIds = new Set<number>()
+  let disabling = false
+  $: temporaryLocked = !$currentUser?.is_super_admin
+
+  function applyTemporary(settings: SystemSettings) {
+    temporaryEnabled = settings.temporary_access_enabled
+    maxHoursSaved = settings.temporary_access_max_hours
+    maxHoursInput = String(settings.temporary_access_max_hours)
+  }
+
+  async function patchTemporary(patch: Partial<SystemSettings> & { revoke_temporary_grant_ids?: number[] }) {
+    saving = true
+    temporaryError = ''
+    try {
+      applyTemporary(await saveSystemSettings(patch as Partial<SystemSettings>))
+      return true
+    } catch (err) {
+      temporaryError = failureText(err, 'Failed to update temporary access')
+      return false
+    } finally {
+      saving = false
+    }
+  }
+
+  async function toggleTemporary(event: Event) {
+    const input = event.currentTarget as HTMLInputElement
+    if (!temporaryEnabled) {
+      if (!(await patchTemporary({ temporary_access_enabled: true }))) input.checked = temporaryEnabled
+      return
+    }
+    // Turning it off: the temporary access running, to pick what to revoke.
+    input.checked = true
+    temporaryError = ''
+    try {
+      running = await api.get<TemporaryAccess[]>('/temporary-access')
+    } catch (err) {
+      temporaryError = failureText(err, 'Failed to read the temporary access running')
+      return
+    }
+    if (running.length === 0) {
+      await patchTemporary({ temporary_access_enabled: false })
+      return
+    }
+    revokeIds = new Set(running.map((grant) => grant.id))
+    disabling = true
+  }
+
+  function toggleRevoke(id: number) {
+    const next = new Set(revokeIds)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    revokeIds = next
+  }
+
+  async function confirmDisable() {
+    const ids = running.filter((grant) => revokeIds.has(grant.id)).map((grant) => grant.id)
+    if (await patchTemporary({ temporary_access_enabled: false, revoke_temporary_grant_ids: ids })) {
+      disabling = false
+    }
+  }
+
+  function saveMaxHours() {
+    const parsed = Number(maxHoursInput)
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 2160) {
+      temporaryError = 'Enter a whole number of hours from 1 to 2160.'
+      return
+    }
+    patchTemporary({ temporary_access_max_hours: parsed })
+  }
+
+  const holderText = (grant: TemporaryAccess) =>
+    grant.group_id !== null
+      ? `Group ${grant.holder_name ?? `#${grant.group_id}`}`
+      : (grant.holder_name ?? `User #${grant.user_id}`)
+
   function apply(settings: SystemSettings) {
+    applyTemporary(settings)
     idleSaved = settings.session_idle_minutes
     idleInput = String(settings.session_idle_minutes)
     wordsSaved = settings.password_context_words.join('\n')
@@ -435,7 +522,121 @@
       </button>
     </div>
   </section>
+
+  <section class="card">
+    <h2 class="section-title">Temporary access</h2>
+    <div class="setting-row">
+      <div>
+        <div class="setting-name">Allow temporary access</div>
+        <p class="hint">
+          Lets administrators with Manage users give a user or a group access to a customer, folder
+          or source until a set time, with a reason (Settings → Temporary access). Turning it off,
+          you pick which of the temporary access still running to revoke at once; the rest runs to
+          its end. Only a super admin can change it.
+        </p>
+      </div>
+      <label class="switch" title={temporaryLocked ? REQUIRE_MFA_LOCKED_HINT : undefined}>
+        <input
+          type="checkbox"
+          aria-label="Allow temporary access"
+          checked={temporaryEnabled}
+          disabled={saving || temporaryLocked}
+          on:change={toggleTemporary}
+        />
+        <span class="switch-track"></span>
+      </label>
+    </div>
+    <div class="setting-row column">
+      <div>
+        <div class="setting-name">Longest temporary access</div>
+        <p class="hint">
+          How far ahead the end of temporary access can be, from 1 to 2160 hours (90 days). Lowering
+          it doesn't shorten temporary access already given.
+        </p>
+      </div>
+      {#if temporaryError}
+        <p class="error">{temporaryError}</p>
+      {/if}
+      <div class="interval-row">
+        <input
+          class="input interval-input"
+          type="number"
+          min="1"
+          max="2160"
+          step="1"
+          aria-label="Longest temporary access, in hours"
+          bind:value={maxHoursInput}
+        />
+        <span class="hint">hours</span>
+        <button
+          type="button"
+          class="btn btn-ghost"
+          on:click={saveMaxHours}
+          disabled={saving || Number(maxHoursInput) === maxHoursSaved}
+        >
+          Save
+        </button>
+      </div>
+    </div>
+  </section>
 </SystemSettingsPage>
+
+{#if disabling}
+  <Modal title="Turn off temporary access" wide on:close={() => (disabling = false)}>
+    <p class="hint">
+      Temporary access is still running. The ones ticked are revoked now; the others keep giving
+      access until they end, and can still be revoked from Settings → Temporary access.
+    </p>
+    <div class="select-row">
+      <button class="btn btn-ghost btn-sm" type="button" on:click={() => (revokeIds = new Set(running.map((g) => g.id)))}
+        >Select all</button
+      >
+      <button class="btn btn-ghost btn-sm" type="button" on:click={() => (revokeIds = new Set())}>Select none</button>
+      <span class="hint">{revokeIds.size} of {running.length} to revoke</span>
+    </div>
+    <table class="running">
+      <thead>
+        <tr>
+          <th><span class="visually-hidden">Revoke</span></th>
+          <th>Given to</th>
+          <th>Scope</th>
+          <th>Capabilities</th>
+          <th>Ends</th>
+          <th>Reason</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each running as grant (grant.id)}
+          <tr>
+            <td>
+              <input
+                type="checkbox"
+                aria-label="Revoke the temporary access of {holderText(grant)} to {grant.scope_name ??
+                  `#${grant.scope_id}`}"
+                checked={revokeIds.has(grant.id)}
+                on:change={() => toggleRevoke(grant.id)}
+              />
+            </td>
+            <td>{holderText(grant)}</td>
+            <td>{SCOPE_TYPE_LABELS[grant.scope_type]} {grant.scope_name ?? `#${grant.scope_id}`}</td>
+            <td>{grant.capabilities.map((cap) => CAPABILITY_LABELS[cap]).join(', ')}</td>
+            <td class="nowrap">{formatUtc(grant.expires_at)}</td>
+            <td class="reason">{grant.reason}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+    {#if temporaryError}
+      <p class="error" role="alert">{temporaryError}</p>
+    {/if}
+    <svelte:fragment slot="footer">
+      <button class="btn btn-ghost" type="button" on:click={() => (disabling = false)}>Cancel</button>
+      <button class="btn btn-danger" type="button" disabled={saving} on:click={confirmDisable}>
+        Turn off{revokeIds.size > 0 ? ` and revoke ${revokeIds.size}` : ''}
+      </button>
+    </svelte:fragment>
+  </Modal>
+{/if}
 
 <style>
   .policy-grid {
@@ -454,6 +655,56 @@
     width: 100%;
     max-width: 28rem;
     font-family: inherit;
+  }
+  /* As on the page (app.css, .settings-blocks), for the popup outside it. */
+  .hint {
+    font-size: 0.85rem;
+    color: var(--text-faint);
+    margin: 0;
+    line-height: 1.5;
+  }
+  .error {
+    color: var(--danger);
+    margin: 0;
+  }
+  .select-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .running {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .running th,
+  .running td {
+    text-align: left;
+    padding: 0.4rem 0.5rem;
+    font-size: 0.82rem;
+    border-bottom: 1px solid var(--border-soft);
+    vertical-align: top;
+  }
+  .running th {
+    color: var(--text-faint);
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+  }
+  .nowrap {
+    white-space: nowrap;
+  }
+  .reason {
+    overflow-wrap: anywhere;
+  }
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
   .check {
     display: flex;

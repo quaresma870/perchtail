@@ -1,13 +1,13 @@
 # User guide
 
-This guide is for everyone who uses PerchTail to browse, read and download log files: it covers signing in, the explorer, the viewer, Tail, downloads, archives, searching for files and My profile.
+This guide is for everyone who uses PerchTail to browse, read and download log files: it covers signing in, the explorer, the viewer, Tail, downloads, archives, searching for files and My profile, with your groups and temporary access.
 
 Related guides:
 
 - [Administrator guide](admin-guide.md): sources, rules, roles, users, alerts and the audit log.
 - [Configuration](configuration.md), [Upgrading](upgrade.md), [Push agent as a service](agent-service.md) and [Troubleshooting](troubleshooting.md), for whoever runs PerchTail.
 
-What you can see and do depends on your role. If a source, a button or a page described here is missing, ask an administrator.
+What you can see and do depends on your role, on the groups you are in and on any access given to you alone or for a limited time; **My profile** lists your groups and temporary access. If a source, a button or a page described here is missing, ask an administrator.
 
 If your role has **View access report**, for access reviews, **Settings** shows the **Access review** page: who holds what access, and where. It is described in [Access review](admin-guide.md#access-review) in the administrator guide.
 
@@ -351,6 +351,14 @@ To turn it on:
 While it's on, **Regenerate backup codes** replaces your backup codes with 10 new ones, and **Disable MFA** turns it off. Both ask for your current password, and **Disable MFA** also asks for an **Authentication code**: a code from your authenticator app or one of your backup codes. Turning two-factor authentication on or off signs you out everywhere else.
 
 If you lose your authenticator app and your backup codes, you can't sign in with that account. An administrator can't turn your two-factor authentication off from the Settings pages.
+
+### Groups
+
+**Groups** lists the groups an administrator or your identity provider put you in. You hold everything your role and each of these groups give. You can't change them here.
+
+### Temporary access
+
+**Temporary access** lists the access you hold for a limited time, given to you or to a group you are in: the customer, folder or source, what it lets you do, when it ends (in your browser's time zone), the group it came through, if any, and the reason it was given. When it ends, you lose what it gave on your next action, without signing out; an administrator can also revoke it earlier.
 
 ### Sessions
 

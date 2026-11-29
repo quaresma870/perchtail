@@ -207,6 +207,128 @@ test('accessibility: role editor', async ({ page }) => {
   await expect(page.getByRole('row', { name: new RegExp(roleName) })).toHaveCount(0)
 })
 
+test('accessibility: Settings -> Groups', async ({ page }) => {
+  await page.goto('/#/settings/groups')
+  await settled(page, 'Groups')
+  await expectNoSeriousViolations(page)
+})
+
+test('accessibility: group editor', async ({ page }) => {
+  // A group of its own, so the members, Add member and Add grant forms are
+  // on the page too.
+  const group: { id: number; name: string } = await (
+    await page.request.post('/groups', { data: { name: `E2E A11y Group ${Date.now()}` } })
+  ).json()
+  try {
+    await page.goto(`/#/settings/groups/${group.id}`)
+    const editor = page.getByRole('dialog', { name: 'Edit group' })
+    await expect(editor).toBeVisible()
+    await expect(editor.getByText('Loading…', { exact: true })).toHaveCount(0)
+    await expect(editor.getByRole('button', { name: 'Add member' })).toBeVisible()
+    await expect(editor.getByRole('button', { name: 'Add grant' })).toBeVisible()
+    await expectNoSeriousViolations(page)
+    // With the member search's results open and one highlighted.
+    const picker = editor.getByRole('combobox', { name: 'User to add' })
+    await picker.focus()
+    await picker.press('ArrowDown')
+    await expect(editor.getByRole('listbox', { name: 'User to add: results' })).toBeVisible()
+    await expectNoSeriousViolations(page)
+  } finally {
+    await page.request.delete(`/groups/${group.id}`)
+  }
+})
+
+test('accessibility: Settings -> Temporary access, turned off', async ({ page }) => {
+  await page.request.patch('/system-settings', { data: { temporary_access_enabled: false } })
+  await page.goto('/#/settings/temporary-access')
+  await settled(page, 'Temporary access')
+  await expect(page.getByText('Giving temporary access is turned off.')).toBeVisible()
+  await expectNoSeriousViolations(page)
+})
+
+test('accessibility: Grant temporary access popup', async ({ page }) => {
+  await page.request.patch('/system-settings', { data: { temporary_access_enabled: true } })
+  try {
+    await page.goto('/#/settings/temporary-access')
+    await settled(page, 'Temporary access')
+    await page.getByRole('button', { name: '+ Grant temporary access' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Grant temporary access' })
+    await expect(dialog.getByLabel('Reason')).toBeVisible()
+    await expectNoSeriousViolations(page)
+    // With the user search's results open.
+    await dialog.getByRole('combobox', { name: 'User', exact: true }).focus()
+    await expect(dialog.getByRole('listbox', { name: 'User: results' })).toBeVisible()
+    await expectNoSeriousViolations(page)
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+  } finally {
+    await page.request.patch('/system-settings', { data: { temporary_access_enabled: false } })
+  }
+})
+
+// Turning temporary access off while some runs: the popup that picks which
+// of it to revoke. Cancelled, so nothing changes; then cleaned up.
+test('accessibility: Turn off temporary access popup', async ({ page }) => {
+  const stamp = Date.now()
+  const customer: { id: number } = await (
+    await page.request.post('/customers', { data: { name: `E2E A11y Temporary ${stamp}` } })
+  ).json()
+  const roles: { id: number; name: string }[] = await (await page.request.get('/roles')).json()
+  const user: { id: number } = await (
+    await page.request.post('/users', {
+      data: {
+        username: `e2e-a11y-temporary-${stamp}`,
+        password: 'Lantern-Orbit-temp-58!',
+        role_id: roles.find((role) => role.name === 'No Access')?.id,
+      },
+    })
+  ).json()
+  await page.request.patch('/system-settings', { data: { temporary_access_enabled: true } })
+  const grant = await page.request.post('/temporary-access', {
+    data: {
+      user_id: user.id,
+      scope_type: 'customer',
+      scope_id: customer.id,
+      capabilities: ['view'],
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      reason: 'accessibility check',
+    },
+  })
+  expect(grant.ok(), await grant.text()).toBeTruthy()
+  const grantId = ((await grant.json()) as { id: number }).id
+  try {
+    await page.goto('/#/settings/sign-in-security')
+    await settled(page, 'Sign-in security')
+    const toggle = page.getByLabel('Allow temporary access', { exact: true })
+    await expect(toggle).toBeChecked()
+    await page.locator('label.switch', { has: toggle }).click()
+    const dialog = page.getByRole('dialog', { name: 'Turn off temporary access' })
+    await expect(dialog.getByRole('button', { name: 'Select none' })).toBeVisible()
+    await expectNoSeriousViolations(page)
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+  } finally {
+    await page.request.delete(`/temporary-access/${grantId}`)
+    await page.request.patch('/system-settings', { data: { temporary_access_enabled: false } })
+    await page.request.delete(`/users/${user.id}`)
+    await page.request.delete(`/customers/${customer.id}`)
+  }
+})
+
+test("accessibility: a user's access popup", async ({ page }) => {
+  await page.goto('/#/settings/users')
+  await settled(page, 'Users')
+  await page.getByRole('button', { name: 'Access', exact: true }).first().click()
+  const dialog = page.getByRole('dialog', { name: /^Access of / })
+  await expect(dialog.getByText('Loading…', { exact: true })).toHaveCount(0)
+  await expect(dialog.getByLabel('Source to explain')).toBeVisible()
+  // With a source explained, so the answer is checked too.
+  await dialog.getByLabel('Source to explain').selectOption({ label: SYSTEM_SOURCE_NAME })
+  await dialog.getByRole('button', { name: 'Explain' }).click()
+  await expect(dialog.getByTestId('access-explanation')).toBeVisible()
+  await expectNoSeriousViolations(page)
+})
+
 test('accessibility: Settings -> Users', async ({ page }) => {
   await page.goto('/#/settings/users')
   await settled(page, 'Users')

@@ -3,23 +3,9 @@
   import { push } from 'svelte-spa-router'
   import { api, ApiError } from '../lib/api'
   import { currentUser } from '../lib/auth'
+  import GrantsEditor from '../lib/components/GrantsEditor.svelte'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
-  import {
-    ALL_CAPABILITIES,
-    CAPABILITY_HINTS,
-    CAPABILITY_LABELS,
-    SCOPE_TYPE_LABELS,
-  } from '../lib/capabilities'
-  import type {
-    Customer,
-    Folder,
-    GlobalCapability,
-    Role,
-    RoleGrant,
-    Source,
-    Capability,
-    ScopeType,
-  } from '../lib/types'
+  import type { GlobalCapability, Role } from '../lib/types'
 
   export let params: { id?: string } = {}
   /** In a popup over the roles (#302): no settings navigation or page
@@ -40,8 +26,6 @@
     { key: 'manage_alerts', label: 'Create and edit alerts (webhooks export log content)' },
     { key: 'view_access_report', label: 'View access report' },
   ]
-  const SCOPE_TYPES: ScopeType[] = ['customer', 'folder', 'source']
-
   let name = ''
   let isSuperAdmin = false
   let isBuiltin = false
@@ -50,14 +34,7 @@
   let saving = false
   let error = ''
 
-  let grants: RoleGrant[] = []
-  let customers: Customer[] = []
-  let folders: Folder[] = []
-  let sources: Source[] = []
-
-  let newScopeType: ScopeType = 'customer'
-  let newScopeId: number | null = null
-  let newCaps = new Set<Capability>()
+  let grantsEditor: GrantsEditor | null = null
 
   $: canEditSuperAdmin = $currentUser?.is_super_admin ?? false
 
@@ -75,21 +52,14 @@
     isSuperAdmin = role.is_super_admin
     isBuiltin = role.is_builtin
     globalCaps = new Set(role.global_capabilities)
-    grants = await api.get<RoleGrant[]>(`/roles/${roleId}/grants`)
-  }
-
-  async function loadScopeOptions() {
-    customers = await api.get<Customer[]>('/customers').catch(() => [])
-    folders = await api.get<Folder[]>('/folders').catch(() => [])
-    sources = await api.get<Source[]>('/sources').catch(() => [])
   }
 
   onMount(async () => {
-    // A new role's form starts as it is now: Escape while the lists below
-    // still load mustn't count as unsaved changes.
+    // A new role's form starts as it is now: Escape while the role still
+    // loads mustn't count as unsaved changes.
     savedState = formState()
     try {
-      await Promise.all([loadRole(), loadScopeOptions()])
+      await loadRole()
     } catch (err) {
       error = err instanceof ApiError ? err.detail : 'Failed to load role'
     } finally {
@@ -107,30 +77,8 @@
     return JSON.stringify([name, isSuperAdmin, Array.from(globalCaps).sort()])
   }
   export function isDirty(): boolean {
-    return !loading && (formState() !== savedState || newScopeId !== null || newCaps.size > 0)
+    return !loading && (formState() !== savedState || (grantsEditor?.isDirty() ?? false))
   }
-
-  function scopeLabel(grant: RoleGrant): string {
-    // A target missing from the lists (deleted, or not listable by whoever
-    // edits) falls back to the readable scope label and the id.
-    const fallback = `${SCOPE_TYPE_LABELS[grant.scope_type]} #${grant.scope_id}`
-    if (grant.scope_type === 'customer') {
-      return customers.find((c) => c.id === grant.scope_id)?.name ?? fallback
-    }
-    if (grant.scope_type === 'folder') {
-      return folders.find((f) => f.id === grant.scope_id)?.name ?? fallback
-    }
-    return sources.find((s) => s.id === grant.scope_id)?.name ?? fallback
-  }
-
-  // Reactive on the scope type and the lists, so the targets follow the
-  // scope type picked.
-  $: scopeOptions =
-    newScopeType === 'customer'
-      ? customers.map((c) => ({ id: c.id, label: c.name }))
-      : newScopeType === 'folder'
-        ? folders.map((f) => ({ id: f.id, label: f.name }))
-        : sources.map((s) => ({ id: s.id, label: s.name }))
 
   async function handleSubmit() {
     error = ''
@@ -159,31 +107,6 @@
     }
   }
 
-  async function addGrant() {
-    if (roleId === null || newScopeId === null || newCaps.size === 0) return
-    try {
-      await api.post(`/roles/${roleId}/grants`, {
-        scope_type: newScopeType,
-        scope_id: newScopeId,
-        capabilities: Array.from(newCaps),
-      })
-      newScopeId = null
-      newCaps = new Set()
-      grants = await api.get<RoleGrant[]>(`/roles/${roleId}/grants`)
-    } catch (err) {
-      error = err instanceof ApiError ? err.detail : 'Failed to add grant'
-    }
-  }
-
-  async function removeGrant(grant: RoleGrant) {
-    if (roleId === null) return
-    try {
-      await api.delete(`/roles/${roleId}/grants/${grant.id}`)
-      grants = grants.filter((g) => g.id !== grant.id)
-    } catch (err) {
-      error = err instanceof ApiError ? err.detail : 'Failed to remove grant'
-    }
-  }
 </script>
 
 <SettingsLayout nav={!embedded}>
@@ -257,85 +180,13 @@
       </div>
     </form>
 
-    {#if !isNew}
-      <div class="grants card">
-        <h2>Access grants</h2>
-        <p class="hint">
-          Most specific scope wins: a source grant beats a folder grant, which beats a (possibly
-          deeper) parent folder's, which beats the customer grant.
-        </p>
-        <table>
-          <thead>
-            <tr>
-              <th>Scope</th>
-              <th>Target</th>
-              <th>Capabilities</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each grants as grant (grant.id)}
-              <tr>
-                <td><span class="badge badge-muted">{SCOPE_TYPE_LABELS[grant.scope_type]}</span></td>
-                <td class="target">{scopeLabel(grant)}</td>
-                <td class="cap-list">
-                  {#each grant.capabilities as cap}
-                    <span class="badge badge-accent" title={CAPABILITY_HINTS[cap]}
-                      >{CAPABILITY_LABELS[cap]}</span
-                    >
-                  {/each}
-                  {#if grant.capabilities.length === 0}—{/if}
-                </td>
-                <td>
-                  {#if !isBuiltin}
-                    <button class="btn btn-danger btn-sm" on:click={() => removeGrant(grant)}>Remove</button>
-                  {/if}
-                </td>
-              </tr>
-            {/each}
-            {#if grants.length === 0}
-              <tr>
-                <td colspan="4" class="empty">No grants yet — this role can't see anything.</td>
-              </tr>
-            {/if}
-          </tbody>
-        </table>
-
-        {#if !isBuiltin}
-        <form class="add-grant" on:submit|preventDefault={addGrant}>
-          <select
-            class="input"
-            aria-label="Grant scope type"
-            bind:value={newScopeType}
-            on:change={() => (newScopeId = null)}
-          >
-            {#each SCOPE_TYPES as scopeType}
-              <option value={scopeType}>{SCOPE_TYPE_LABELS[scopeType]}</option>
-            {/each}
-          </select>
-          <select class="input" aria-label="Grant target" bind:value={newScopeId}>
-            <option value={null}>— pick —</option>
-            {#each scopeOptions as opt (opt.id)}
-              <option value={opt.id}>{opt.label}</option>
-            {/each}
-          </select>
-          <div class="cap-checks">
-            {#each ALL_CAPABILITIES as cap}
-              <label class="chip" class:chip-active={newCaps.has(cap)} title={CAPABILITY_HINTS[cap]}>
-                <input
-                  type="checkbox"
-                  aria-label={`Grant ${CAPABILITY_LABELS[cap]}`}
-                  checked={newCaps.has(cap)}
-                  on:change={() => (newCaps = toggle(newCaps, cap))}
-                />
-                {CAPABILITY_LABELS[cap]}
-              </label>
-            {/each}
-          </div>
-          <button class="btn btn-primary" type="submit">Add grant</button>
-        </form>
-        {/if}
-      </div>
+    {#if !isNew && roleId !== null}
+      <GrantsEditor
+        bind:this={grantsEditor}
+        grantsPath={`/roles/${roleId}/grants`}
+        readonly={isBuiltin}
+        emptyText="No grants yet — this role can't see anything."
+      />
     {/if}
   {/if}
 </div>
@@ -365,11 +216,6 @@
   h1 {
     font-size: 1.4rem;
     margin: 0;
-    color: var(--text);
-  }
-  h2 {
-    font-size: 1rem;
-    margin: 0 0 0.4rem;
     color: var(--text);
   }
   form.card {
@@ -409,84 +255,6 @@
   button[type='submit'] {
     align-self: flex-start;
     padding: 0.6rem 1.2rem;
-  }
-  .grants {
-    padding: 1.5rem;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    margin: 0.75rem 0;
-  }
-  th,
-  td {
-    text-align: left;
-    padding: 0.5rem 0.6rem;
-    font-size: 0.85rem;
-    border-bottom: 1px solid var(--border-soft);
-  }
-  th {
-    color: var(--text-faint);
-    font-size: 0.7rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    font-weight: 600;
-  }
-  .target {
-    color: var(--text);
-    font-weight: 500;
-  }
-  .cap-list {
-    display: flex;
-    gap: 0.3rem;
-    flex-wrap: wrap;
-  }
-  .badge-accent {
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-  }
-  .badge-muted {
-    background: var(--muted-badge-bg);
-    color: var(--muted-badge-text);
-  }
-  .add-grant {
-    display: flex;
-    gap: 0.6rem;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  .add-grant select {
-    flex: 0 0 160px;
-  }
-  .cap-checks {
-    display: flex;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-  }
-  .chip {
-    display: inline-flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 0.3rem;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 0.25rem 0.65rem;
-    font-size: 0.75rem;
-    color: var(--text-muted);
-    cursor: pointer;
-  }
-  .chip input {
-    accent-color: var(--accent);
-  }
-  .chip-active {
-    border-color: var(--accent-border);
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-  }
-  .empty {
-    text-align: center;
-    color: var(--text-faint);
-    padding: 1.5rem 0;
   }
   .hint {
     font-size: 0.78rem;

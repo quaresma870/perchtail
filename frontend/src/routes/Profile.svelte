@@ -2,12 +2,26 @@
   // My profile (#243): name and email, password, two-factor authentication
   // and sessions, for the signed-in user. An SSO account's name and email
   // come from the identity provider, and it has no password or MFA here.
+  import { onMount } from 'svelte'
   import { api, ApiError } from '../lib/api'
   import { currentUser } from '../lib/auth'
+  import { CAPABILITY_HINTS, CAPABILITY_LABELS, SCOPE_TYPE_LABELS } from '../lib/capabilities'
   import MfaPanel from '../lib/components/MfaPanel.svelte'
   import PasswordRules from '../lib/components/PasswordRules.svelte'
   import SessionsPanel from '../lib/components/SessionsPanel.svelte'
-  import type { CurrentUser, PasswordPolicy } from '../lib/types'
+  import { formatUtc } from '../lib/grants'
+  import type { CurrentUser, MyAccess, PasswordPolicy } from '../lib/types'
+
+  // My groups and temporary access (#246, #247), read-only.
+  let access: MyAccess | null = null
+  let accessError = ''
+  onMount(async () => {
+    try {
+      access = await api.get<MyAccess>('/auth/me/access')
+    } catch (err) {
+      accessError = err instanceof ApiError ? err.detail : 'Could not load your access'
+    }
+  })
 
   $: isLocal = $currentUser?.auth_provider === 'local'
 
@@ -171,6 +185,55 @@
     <MfaPanel />
   {/if}
 
+  <section class="card section" data-testid="my-groups">
+    <h2>Groups</h2>
+    {#if accessError}
+      <p class="error">{accessError}</p>
+    {:else if access}
+      {#if access.groups.length === 0}
+        <p class="hint">You are in no group.</p>
+      {:else}
+        <p class="hint">You hold what your role and each of these groups give.</p>
+        <ul class="list">
+          {#each access.groups as group (group.id)}
+            <li>
+              <span class="strong">{group.name}</span>
+              {#if group.description}<span class="hint">{group.description}</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    {/if}
+  </section>
+
+  <section class="card section" data-testid="my-temporary-access">
+    <h2>Temporary access</h2>
+    {#if accessError}
+      <p class="error">{accessError}</p>
+    {:else if access}
+      {#if access.temporary_access.length === 0}
+        <p class="hint">You hold no temporary access.</p>
+      {:else}
+        <p class="hint">Given to you, or to a group you are in, until the time shown (your time zone).</p>
+        <ul class="list">
+          {#each access.temporary_access as grant (grant.id)}
+            <li>
+              <span class="strong"
+                >{SCOPE_TYPE_LABELS[grant.scope_type]} {grant.scope_name ?? `#${grant.scope_id}`}</span
+              >
+              {#each grant.capabilities as cap}
+                <span class="badge badge-accent" title={CAPABILITY_HINTS[cap]}>{CAPABILITY_LABELS[cap]}</span>
+              {/each}
+              <span>until {formatUtc(grant.expires_at)}</span>
+              {#if grant.group_name}<span class="hint">through the group {grant.group_name}</span>{/if}
+              <span class="hint">Reason: {grant.reason}</span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    {/if}
+  </section>
+
   <SessionsPanel />
 </div>
 
@@ -243,5 +306,28 @@
     color: var(--success);
     margin: 0;
     font-size: 0.85rem;
+  }
+  .list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  .list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.88rem;
+    color: var(--text);
+  }
+  .strong {
+    font-weight: 600;
+  }
+  .badge-accent {
+    background: var(--accent-soft);
+    color: var(--accent-hover);
   }
 </style>

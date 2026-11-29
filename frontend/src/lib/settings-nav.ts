@@ -80,6 +80,18 @@ const GROUPS: { label: string; pages: PageDefinition[] }[] = [
         icon: 'shield-lock',
         visible: has('manage_roles'),
       },
+      {
+        label: 'Groups',
+        path: '/settings/groups',
+        icon: 'users-group',
+        visible: has('manage_roles'),
+      },
+      {
+        label: 'Temporary access',
+        path: '/settings/temporary-access',
+        icon: 'clock',
+        visible: has('manage_users'),
+      },
       { label: 'Single sign-on', path: '/settings/sso', icon: 'key', visible: has('manage_sso') },
       {
         label: 'Sign-in security',

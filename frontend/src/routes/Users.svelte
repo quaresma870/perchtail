@@ -6,6 +6,7 @@
   import { confirmAction } from '../lib/confirm'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
   import SortableHeader from '../lib/components/SortableHeader.svelte'
+  import UserAccessDialog from '../lib/components/UserAccessDialog.svelte'
   import {
     loadViewState,
     matchesText,
@@ -37,6 +38,9 @@
   let savingEdit = false
   let editError = ''
   let resetCopied = false
+  // Access (#246, #247): role, groups, own grants, temporary access and
+  // "Why can this user see…?".
+  let accessOf: AppUser | null = null
 
   async function load() {
     loading = true
@@ -361,6 +365,7 @@
               <td>
                 <div class="row-actions">
                   <button class="btn btn-ghost btn-sm" on:click={() => openEdit(user)}>Edit</button>
+                  <button class="btn btn-ghost btn-sm" on:click={() => (accessOf = user)}>Access</button>
                   {#if user.auth_provider === 'local'}
                     <button class="btn btn-ghost btn-sm" on:click={() => resetPassword(user)}>Reset password</button>
                   {/if}
@@ -455,6 +460,14 @@
           </button>
         </svelte:fragment>
       </Modal>
+    {/if}
+
+    {#if accessOf}
+      <UserAccessDialog
+        user={accessOf}
+        roleName={knownRole(accessOf.role_id) ? roleName(accessOf.role_id) : null}
+        on:close={() => (accessOf = null)}
+      />
     {/if}
 
     {#if resetResult}

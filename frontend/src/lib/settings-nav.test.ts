@@ -36,7 +36,7 @@ describe('settingsNavGroups', () => {
   it('shows a super admin every group and page, in order', () => {
     expect(outline(user([], true))).toEqual([
       'Sources: Sources, Folders, Agents, Source defaults',
-      'Access: Users, Roles, Single sign-on, Sign-in security',
+      'Access: Users, Roles, Groups, Temporary access, Single sign-on, Sign-in security',
       'Content: Redaction, Severity indicators, Explorer and limits',
       'Operations: Alerts, Email, Backups and updates, Monitoring, Import / export',
       'Audit: Audit log, Access review',
@@ -54,6 +54,8 @@ describe('settingsNavGroups', () => {
       '/settings/source-defaults',
       '/settings/users',
       '/settings/roles',
+      '/settings/groups',
+      '/settings/temporary-access',
       '/settings/sso',
       '/settings/sign-in-security',
       '/settings/redaction',
@@ -80,6 +82,8 @@ describe('settingsNavGroups', () => {
       'Source defaults: adjustments',
       'Users: users',
       'Roles: shield-lock',
+      'Groups: users-group',
+      'Temporary access: clock',
       'Single sign-on: key',
       'Sign-in security: lock',
       'Redaction: eye-off',
@@ -109,8 +113,11 @@ describe('settingsNavGroups', () => {
     expect(outline(user(['create_source']))).toEqual(['Sources: Sources, Folders, Agents'])
   })
 
-  it('shows Sources and Users to a user with manage_users only', () => {
-    expect(outline(user(['manage_users']))).toEqual(['Sources: Sources', 'Access: Users'])
+  it('shows Sources, Users and Temporary access to a user with manage_users only', () => {
+    expect(outline(user(['manage_users']))).toEqual([
+      'Sources: Sources',
+      'Access: Users, Temporary access',
+    ])
   })
 
   it('shows the Audit log to view_audit_log only while the audit view is on', () => {
@@ -132,7 +139,7 @@ describe('settingsNavGroups', () => {
   })
 
   it('shows the remaining capabilities their own page', () => {
-    expect(outline(user(['manage_roles']))).toEqual(['Sources: Sources', 'Access: Roles'])
+    expect(outline(user(['manage_roles']))).toEqual(['Sources: Sources', 'Access: Roles, Groups'])
     expect(outline(user(['manage_sso']))).toEqual(['Sources: Sources', 'Access: Single sign-on'])
     expect(outline(user(['view_access_report']))).toEqual([
       'Sources: Sources',
