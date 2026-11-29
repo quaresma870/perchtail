@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from app import backup, key_strength, password_policy, system_settings
+from app import alerts, backup, key_strength, password_policy, system_settings
 from app.api.auth import get_current_active_user
 from app.audit import record_audit_event
 from app.auth import password_reset
@@ -89,6 +89,8 @@ class SystemSettingsPublic(BaseModel):
     temporary_access_enabled: bool
     # The longest temporary access an admin may give, in hours (#247).
     temporary_access_max_hours: int
+    # Live alerts as a whole: changed by super admins only.
+    alerts_enabled: bool
     # Why it can't be turned on or doesn't work now (email not set up and
     # on, PUBLIC_BASE_URL not https), or null when it can.
     password_reset_unavailable: str | None
@@ -221,6 +223,10 @@ class SystemSettingsUpdate(BaseModel):
     temporary_access_max_hours: int | None = Field(
         default=None, ge=TEMPORARY_ACCESS_MIN_HOURS, le=TEMPORARY_ACCESS_MAX_HOURS
     )
+    # Super admins only, either way (_check_alerts_enabled). Turning it off
+    # drops the pending webhook calls; turning it on starts every alert at
+    # the current end of its files (_switch_alerts).
+    alerts_enabled: bool | None = None
 
 
 _PASSWORD_INTS = (
@@ -376,6 +382,7 @@ def update_system_settings(
     _check_audit_folder_listings(user, before["audit_folder_listings"], changed)
     _check_session_idle(user, before["session_idle_minutes"], changed)
     _check_require_mfa(user, before["require_mfa_local_accounts"], changed)
+    _check_alerts_enabled(user, before["alerts_enabled"], changed)
     _check_password_reset(user, before, changed)
     min_length = changed.get(
         "password_min_length", system_settings.get_int(session, "password_min_length")
@@ -433,12 +440,16 @@ def update_system_settings(
         password_policy.trim_all_history(session, changed["password_history"])
     if revoke_ids is not None:
         _revoke_on_disable(session, user, revoke_ids)
+    metadata = _changes(changed, before)
+    dropped = _switch_alerts(session, before["alerts_enabled"], changed)
+    if dropped is not None:
+        metadata["dropped_deliveries"] = dropped
     record_audit_event(
         session,
         user_id=user.id,
         action="system_settings.update",
         target_type="system_settings",
-        metadata=_changes(changed, before),
+        metadata=metadata,
     )
     session.commit()
     return _read_all(session)
@@ -610,6 +621,31 @@ def _revoke_on_disable(session: Session, user: User, revoke_ids: list[int]) -> N
                 session, actor_user_id=user.id, grant=grant, reason="feature_disabled"
             )
             session.delete(grant)
+
+
+def _check_alerts_enabled(user: User, current: bool, changed: dict) -> None:
+    """Whether alerts run, and so call webhooks outside the installation, is
+    a super admin's call, both ways."""
+    value = changed.get("alerts_enabled")
+    if value is not None and value != current and not user.role.is_super_admin:
+        raise forbidden(
+            "Only a super admin can turn alerts on or off",
+            reason="alerts_enabled_changed",
+            user=user,
+        )
+
+
+def _switch_alerts(session: Session, current: bool, changed: dict) -> int | None:
+    """In the request's transaction: turning alerts off drops the pending
+    webhook calls and returns how many, for the audit entry; turning them on
+    starts every alert at the current end of its files. None otherwise."""
+    value = changed.get("alerts_enabled")
+    if value is None or value == current:
+        return None
+    if value:
+        alerts.resume_all(session)
+        return None
+    return alerts.pause_all(session)
 
 
 def _check_require_mfa(user: User, current: bool, changed: dict) -> None:

@@ -4,9 +4,11 @@ from urllib.parse import urlparse
 
 import re2
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator, model_validator
 from sqlmodel import Session, func, select
 
+from app import system_settings
 from app.alerts import (
     compile_query,
     folder_subtree,
@@ -250,6 +252,8 @@ def create_alert(
     user: User = Depends(require_manage_alerts),
     session: Session = Depends(get_session),
 ):
+    if refused := _alerts_disabled(session, user, "POST /alerts"):
+        return refused
     _require_valid_query(payload.query, payload.regex)
     _require_room_for_another_alert(session, user)
     alert = Alert(
@@ -279,6 +283,32 @@ def create_alert(
     return AlertPublic.from_model(alert)
 
 
+ALERTS_DISABLED = "alerts_disabled"
+ALERTS_DISABLED_MESSAGE = "Alerts are turned off."
+
+
+def _alerts_disabled(session: Session, user: User, attempted: str) -> JSONResponse | None:
+    """While the `alerts_enabled` system setting is off, alerts aren't
+    created, changed or tested: the 409 `alerts_disabled` answer, audited as
+    `access.denied` with that reason. None while alerts are on. Listing,
+    reading and deleting go on, so alerts can still be cleaned up."""
+    if system_settings.get_bool(session, "alerts_enabled"):
+        return None
+    record_audit_event(
+        session,
+        user_id=user.id,
+        action="access.denied",
+        target_type=None,
+        target_id=None,
+        metadata={"attempted": attempted, "reason": ALERTS_DISABLED},
+    )
+    session.commit()
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={"detail": ALERTS_DISABLED_MESSAGE, "error_code": ALERTS_DISABLED},
+    )
+
+
 def _get_owned_alert(session: Session, user: User, alert_id: int) -> Alert:
     alert = session.get(Alert, alert_id)
     if alert is None or alert.user_id != user.id:
@@ -293,6 +323,8 @@ def update_alert(
     user: User = Depends(require_manage_alerts),
     session: Session = Depends(get_session),
 ):
+    if refused := _alerts_disabled(session, user, "PATCH /alerts/{alert_id}"):
+        return refused
     alert = _get_owned_alert(session, user, alert_id)
     changed = payload.model_dump(exclude_unset=True)
     # Leaving the URL out, or sending null, keeps the one stored: the API
@@ -394,6 +426,8 @@ def test_alert_webhook(
     """Sends one sample call to the alert's webhook, in the same shape as a
     real one, so the owner can check the receiver without waiting for a
     matching line. Limited per user (TEST_CALLS_PER_USER)."""
+    if refused := _alerts_disabled(session, user, "POST /alerts/{alert_id}/test"):
+        return refused
     alert = _get_owned_alert(session, user, alert_id)
     _require_test_allowed(user)
     error = post_webhook(

@@ -30,7 +30,12 @@ and each hit's offset is where its line starts in the original. A delivery
 is redacted again as it is sent, with the rules that apply to its sources
 then, so one queued before redaction was turned on doesn't go out in clear.
 A file redaction can't read (an encoding or a compression it doesn't
-support) waits where it is, and is logged once until it changes."""
+support) waits where it is, and is logged once until it changes.
+
+The `alerts_enabled` system setting turns the whole feature off (off by
+default on new installs): no pass runs, the pending deliveries are dropped
+when it is turned off (pause_all), and turning it on again starts every file
+at its end (resume_all)."""
 
 import threading
 import time
@@ -40,7 +45,7 @@ from datetime import timedelta
 from urllib.parse import urlparse
 
 import httpx
-from sqlmodel import Session, col, delete, select
+from sqlmodel import Session, col, delete, func, select
 
 from app import system_settings
 from app.archives import is_archive, is_transparent_gzip
@@ -882,7 +887,9 @@ def interval(session: Session) -> timedelta:
 
 def run_alert_pass(engine=None, *, force: bool = False) -> PassStats | None:
     """The scheduled pass (every 15 s, doing work once the configured
-    interval has gone by). None when it wasn't due or another is running."""
+    interval has gone by). None when it wasn't due, another is running, or
+    alerts are turned off (`alerts_enabled`): then nothing is read, queued
+    or sent, and no file position changes."""
     from app.db import engine as default_engine
 
     engine = engine or default_engine
@@ -890,6 +897,9 @@ def run_alert_pass(engine=None, *, force: bool = False) -> PassStats | None:
         return None
     try:
         with Session(engine) as session:
+            if not system_settings.get_bool(session, "alerts_enabled"):
+                logger.debug("alerts.pass_skipped_disabled")
+                return None
             if not force and _last_pass["at"] is not None:
                 if utcnow() - _last_pass["at"] < interval(session):
                     return None
@@ -934,6 +944,24 @@ def drop_scoped_alerts(session: Session, **scope: int) -> None:
     for alert in session.exec(select(Alert).where(getattr(Alert, key) == value)).all():
         forget_alert(session, alert.id)
         session.delete(alert)
+
+
+def pause_all(session: Session) -> int:
+    """Alerts turned off: drops every pending webhook call (they hold
+    matching lines) and returns how many (the caller audits and commits).
+    The alerts themselves are kept."""
+    dropped = session.exec(select(func.count()).select_from(AlertDelivery)).one()
+    session.execute(delete(AlertDelivery))
+    return dropped
+
+
+def resume_all(session: Session) -> None:
+    """Alerts turned on again: every per-file position is dropped, so the
+    next pass takes each file as first seen and starts it at its end, as
+    the file-name index lists it, never reading what was written while
+    alerts were off (the caller commits)."""
+    session.execute(delete(AlertFileState))
+    _forget_unreadable(lambda _key: True)
 
 
 def forget_source(session: Session, source_id: int) -> None:

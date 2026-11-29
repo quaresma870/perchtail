@@ -161,7 +161,7 @@ Timestamps are UTC without a time zone (`next_run_at` has one). Unknown fields a
 | `name_index.sources_with_message` | Sources whose last pass failed or stopped short; the source page says why. |
 | `source_checks.failing`, `source_checks.backing_off` | Enabled sources that couldn't be reached, and those whose background checks are paused after repeated failures. |
 | `alerts.last_pass_at`, `alerts.last_pass_age_seconds` | The last live alert pass. |
-| `alerts.overdue` | No pass finished in twice the Settings → Alerts interval plus 30 seconds. |
+| `alerts.overdue` | No pass finished in twice the Settings → Alerts interval plus 30 seconds. Always `false` while alerts are turned off (**Allow alerts**), as no pass runs then. |
 | `alerts.files_waiting` | Files left for the next passes. |
 | `alerts.pending_deliveries`, `alerts.failed_deliveries` | Webhook calls being retried with backoff (up to an hour), and those given up (each alert shows its own on the Alerts page). |
 | `scheduler.running`, `scheduler.failed_jobs` | The scheduler runs; jobs whose last run failed. |

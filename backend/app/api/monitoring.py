@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlmodel import Session, col, func, select
 
-from app import request_context
+from app import request_context, system_settings
 from app.agent_registry import get_agent_registry
 from app.alerts import interval as alerts_interval
 from app.alerts import last_pass as alerts_last_pass
@@ -359,7 +359,10 @@ def compute_health(session: Session) -> DetailedHealth:
 
     last = alerts_last_pass()
     alerts_threshold = alerts_interval(session) * 2 + timedelta(seconds=30)
-    if last["at"] is not None:
+    if not system_settings.get_bool(session, "alerts_enabled"):
+        # Turned off: no pass runs, so none is late.
+        sweep_overdue = False
+    elif last["at"] is not None:
         sweep_overdue = now - last["at"] > alerts_threshold
     else:
         # Grace period since startup before the first pass has had a

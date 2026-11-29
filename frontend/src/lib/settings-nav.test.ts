@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  alertsAccess,
   canOpenAuditLogPage,
   canViewAuditLog,
   isSettingsPageActive,
   settingsNavGroups,
+  showsAlertsMenu,
 } from './settings-nav'
 import { SETTINGS_ICON_PATHS } from './settings-icon-paths'
 import type { CurrentUser, GlobalCapability } from './types'
@@ -31,6 +33,26 @@ const outline = (u: CurrentUser | null, auditViewEnabled = true) =>
   settingsNavGroups(u, auditViewEnabled).map(
     (group) => `${group.label}: ${group.pages.map((page) => page.label).join(', ')}`,
   )
+
+describe('the Alerts menu', () => {
+  it('shows only while alerts are on, to super admins and holders of manage_alerts', () => {
+    expect(showsAlertsMenu(user([], true), true)).toBe(true)
+    expect(showsAlertsMenu(user(['manage_alerts']), true)).toBe(true)
+    expect(showsAlertsMenu(user(['manage_system_settings', 'view_audit_log']), true)).toBe(false)
+    expect(showsAlertsMenu(user(), true)).toBe(false)
+    expect(showsAlertsMenu(user([], true), false)).toBe(false)
+    expect(showsAlertsMenu(user(['manage_alerts']), false)).toBe(false)
+    expect(showsAlertsMenu(null, true)).toBe(false)
+  })
+
+  it('says why the page can’t be used', () => {
+    expect(alertsAccess(user(['manage_alerts']), true)).toBe('allowed')
+    expect(alertsAccess(user(['manage_alerts']), false)).toBe('turned_off')
+    expect(alertsAccess(user(), false)).toBe('turned_off')
+    expect(alertsAccess(user(), true)).toBe('not_allowed')
+    expect(alertsAccess(null, true)).toBe('not_allowed')
+  })
+})
 
 describe('settingsNavGroups', () => {
   it('shows a super admin every group and page, in order', () => {

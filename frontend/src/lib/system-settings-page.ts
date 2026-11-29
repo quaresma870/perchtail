@@ -1,5 +1,5 @@
 import { api, ApiError } from './api'
-import { systemSettings } from './settings'
+import { systemSettings, systemSettingsLoaded } from './settings'
 import type { SystemSettings, SystemWarning } from './types'
 
 // What the system settings pages share (Settings -> Source defaults,
@@ -28,6 +28,7 @@ export async function loadSystemWarnings(): Promise<SystemWarning[]> {
 export async function saveSystemSettings(patch: Partial<SystemSettings>): Promise<SystemSettings> {
   const settings = await api.patch<SystemSettings>('/system-settings', patch)
   systemSettings.set(settings)
+  systemSettingsLoaded.set(true)
   return settings
 }
 

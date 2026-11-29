@@ -102,10 +102,28 @@ test('settings sidebar: a user with create_source only sees the Sources section'
 })
 
 test('system settings: alert interval, monitoring token generation', async ({ page }) => {
+  // Alerts are off on a new install: on for this test, off again at the end.
+  await page.request.patch('/system-settings', { data: { alerts_enabled: true } })
+  try {
+    await alertInterval(page)
+  } finally {
+    await page.request.patch('/system-settings', { data: { alerts_enabled: false } })
+  }
+
+  // Monitoring token: shown once, right after generation.
+  await page.goto('/#/settings/monitoring')
+  await expect(page.getByRole('heading', { level: 1, name: 'Monitoring' })).toBeVisible()
+  await page.getByRole('button', { name: /Generate token|Regenerate token/ }).click()
+  await expect(page.locator('.token-box')).toBeVisible()
+  await expect(page.locator('.token-box')).not.toBeEmpty()
+})
+
+async function alertInterval(page: Page) {
   await page.goto('/#/settings/alerts')
   await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible()
 
-  // Alerts no longer hang off a Search toggle (#303): the nav link is always there.
+  // Alerts no longer hang off a Search toggle (#303): the nav link is there
+  // while alerts are on.
   const mainNav = page.locator('main > nav')
   await expect(mainNav.getByRole('link', { name: 'Search' })).toHaveCount(0)
   await expect(mainNav.getByRole('link', { name: 'Alerts' })).toBeVisible()
@@ -129,14 +147,7 @@ test('system settings: alert interval, monitoring token generation', async ({ pa
   await interval.fill('60')
   await Promise.all([saved(page), intervalRow.getByRole('button', { name: 'Save' }).click()])
   await expect(intervalRow.getByRole('button', { name: 'Save' })).toBeDisabled()
-
-  // Monitoring token: shown once, right after generation.
-  await page.goto('/#/settings/monitoring')
-  await expect(page.getByRole('heading', { level: 1, name: 'Monitoring' })).toBeVisible()
-  await page.getByRole('button', { name: /Generate token|Regenerate token/ }).click()
-  await expect(page.locator('.token-box')).toBeVisible()
-  await expect(page.locator('.token-box')).not.toBeEmpty()
-})
+}
 
 test('system settings: each page shows only its own blocks', async ({ page }) => {
   const pages: [string, string, string[], string[]][] = [
@@ -158,7 +169,13 @@ test('system settings: each page shows only its own blocks', async ({ page }) =>
       ['Connections view', 'Tail interval', 'Downloads per user'],
       ['Alert check interval in seconds', 'Audit log retention in days'],
     ],
-    ['alerts', 'Alerts', ['Alert check interval in seconds'], ['Tail interval', 'Backup interval in hours']],
+    // Alerts are off on a new install: the interval shows only once they are on.
+    [
+      'alerts',
+      'Alerts',
+      ['Allow alerts'],
+      ['Alert check interval in seconds', 'Tail interval', 'Backup interval in hours'],
+    ],
     [
       'backups',
       'Backups and updates',

@@ -433,7 +433,7 @@ def test_idp_groups_and_membership_sources(tmp_path, request, engine):
     finally:
         db.dispose()
 
-    _ok(_alembic(tmp_path, url, "downgrade", "-1"))
+    _ok(_alembic(tmp_path, url, "downgrade", "e8c4a2f71d36"))
     schema = _schema(database)
     assert "idp_group" not in schema["user_group"]["columns"]
     assert "source" not in schema["user_group_member"]["columns"]
@@ -545,6 +545,71 @@ def test_an_interrupted_idp_groups_downgrade_is_completed_by_the_next(
     _ok(_alembic(tmp_path, url, "downgrade", before))
     assert _version(database) == before
     assert _schema(database) == expected
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    check = _ok(_alembic(tmp_path, url, "check"))
+    assert "No new upgrade operations detected" in check.stdout + check.stderr
+
+
+ALERTS_SWITCH = "f3a7c1e5d928"
+
+
+def _alerts_enabled(database: str) -> str | None:
+    db = create_engine(database)
+    try:
+        with db.connect() as connection:
+            return connection.execute(
+                text("SELECT value FROM system_setting WHERE key = 'alerts_enabled'")
+            ).scalar()
+    finally:
+        db.dispose()
+
+
+@pytest.mark.parametrize(
+    "engine", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres_only)]
+)
+def test_alerts_are_off_on_a_new_install_and_stay_on_after_an_upgrade(tmp_path, request, engine):
+    """Migration f3a7c1e5d928: a new install (no users) stores nothing, so
+    alerts_enabled has its default (off); an install with users gets on
+    stored, and running it again or going down leaves the value."""
+    url = _engine_url(engine, tmp_path, request)
+    database = url or _sqlite_url(tmp_path)
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    assert _alerts_enabled(database) is None
+
+    _ok(_alembic(tmp_path, url, "downgrade", _script().get_revision(ALERTS_SWITCH).down_revision))
+    db = create_engine(database)
+    try:
+        with db.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO role (name, is_builtin, is_super_admin) "
+                    "VALUES ('r', false, false)"
+                )
+            )
+            role_id = connection.execute(text("SELECT id FROM role WHERE name = 'r'")).scalar()
+            connection.execute(
+                text(
+                    'INSERT INTO "user" (username, role_id, active, auth_provider, '
+                    "must_change_password, mfa_enabled) "
+                    "VALUES ('u', :r, true, 'local', false, false)"
+                ),
+                {"r": role_id},
+            )
+    finally:
+        db.dispose()
+
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    assert _alerts_enabled(database) == "true"
+    # A value a super admin chose afterwards is kept by a run again.
+    _undo(
+        database,
+        ["UPDATE system_setting SET value = 'false' WHERE key = 'alerts_enabled'"],
+        version=_script().get_revision(ALERTS_SWITCH).down_revision,
+    )
+    _ok(_alembic(tmp_path, url, "upgrade", "head"))
+    assert _alerts_enabled(database) == "false"
+    _ok(_alembic(tmp_path, url, "downgrade", "-1"))
+    assert _alerts_enabled(database) == "false"
     _ok(_alembic(tmp_path, url, "upgrade", "head"))
     check = _ok(_alembic(tmp_path, url, "check"))
     assert "No new upgrade operations detected" in check.stdout + check.stderr

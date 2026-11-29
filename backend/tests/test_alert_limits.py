@@ -11,7 +11,7 @@ from sqlmodel import select
 from structlog.testing import capture_logs
 
 from tests.test_alerts import _alert, _posts, _source, _user
-from tests.test_api_alerts import _make_user, client_for  # noqa: F401 (fixture)
+from tests.test_api_alerts import _alerts_on, _make_user, client_for  # noqa: F401 (fixtures)
 
 HOOK = "https://example.com/hook"
 PLAIN_HOOK = "http://example.com/hook?token=s3cret"

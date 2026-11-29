@@ -45,8 +45,16 @@ export const systemSettings = writable<SystemSettings>({
   session_idle_minutes: 60,
   temporary_access_enabled: false,
   temporary_access_max_hours: 168,
+  // Off until the real value says otherwise: the Alerts menu isn't shown
+  // to then disappear.
+  alerts_enabled: false,
   password_reset_unavailable: null,
 })
+
+// Whether the settings above came from the server at least once, so a page
+// that depends on one (the Alerts page) can wait instead of judging by the
+// defaults.
+export const systemSettingsLoaded = writable(false)
 
 let loadedAt = 0
 
@@ -54,6 +62,7 @@ export async function refreshSystemSettings(): Promise<void> {
   try {
     const settings = await api.get<SystemSettings>('/system-settings')
     systemSettings.set(settings)
+    systemSettingsLoaded.set(true)
     loadedAt = Date.now()
   } catch {
     // Non-fatal -- keep the optimistic default rather than blocking the app

@@ -76,6 +76,8 @@ NEW_SETTINGS = {
     "open_from_end_mb": 50,
     "temporary_access_max_hours": 168,
     "temporary_access_enabled": False,
+    # An upgraded install keeps its alerts running; new installs start with them off.
+    "alerts_enabled": True,
 }
 
 

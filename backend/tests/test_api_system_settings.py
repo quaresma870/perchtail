@@ -78,6 +78,8 @@ _DEFAULTS = {
     # Off by default on every install (#247).
     "temporary_access_enabled": False,
     "temporary_access_max_hours": 168,
+    # Off on a new install; an upgraded one keeps alerts on (migration f3a7c1e5d928).
+    "alerts_enabled": False,
     "password_reset_unavailable": "Set up email under Settings → Email and turn it on first",
 }
 
@@ -246,6 +248,109 @@ def test_only_a_super_admin_changes_whether_local_accounts_need_mfa(session, cli
     entry = session.exec(select(AuditLog).order_by(AuditLog.id.desc())).first()
     assert entry.action == "system_settings.update"
     assert entry.event_metadata["require_mfa_local_accounts"] == {"old": start, "new": not start}
+
+
+@pytest.mark.parametrize("start", [False, True])
+def test_only_a_super_admin_turns_alerts_on_or_off(session, client_for, start):
+    from app import system_settings
+    from app.auth.models import AuditLog
+
+    system_settings.set_bool(session, "alerts_enabled", start)
+    session.commit()
+    delegated = _make_user(session, global_capabilities=[GlobalCapability.manage_system_settings])
+    client = client_for(delegated)
+    response = client.patch("/system-settings", json={"alerts_enabled": not start})
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Only a super admin can turn alerts on or off"}
+    assert system_settings.get_bool(session, "alerts_enabled") is start
+    assert session.exec(select(AuditLog)).all() == []
+    # Sending the value it already has changes nothing and is not refused.
+    assert client.patch("/system-settings", json={"alerts_enabled": start}).status_code == 200
+
+    admin = _make_user(session, is_super_admin=True)
+    response = client_for(admin).patch("/system-settings", json={"alerts_enabled": not start})
+    assert response.status_code == 200
+    assert response.json()["alerts_enabled"] is (not start)
+    entry = session.exec(select(AuditLog).order_by(AuditLog.id.desc())).first()
+    assert entry.action == "system_settings.update"
+    assert entry.event_metadata["alerts_enabled"] == {"old": start, "new": not start}
+
+
+def _alert_with_progress(session):
+    from app.crypto import encrypt_secret
+    from app.models import Alert, AlertDelivery, AlertFileState, Protocol, Source
+    from app.timeutils import utcnow
+
+    owner = _make_user(session, global_capabilities=[GlobalCapability.manage_alerts])
+    source = Source(name="s", protocol=Protocol.ssh, host="h", base_path="/var/log")
+    session.add(source)
+    session.commit()
+    alert = Alert(
+        user_id=owner.id,
+        name="a",
+        query="q",
+        webhook_url_encrypted=encrypt_secret("https://example.com/hook"),
+        created_at=utcnow(),
+    )
+    session.add(alert)
+    session.commit()
+    session.add(AlertFileState(alert_id=alert.id, source_id=source.id, file_path="a.log", offset=7))
+    for _ in range(2):
+        session.add(
+            AlertDelivery(
+                alert_id=alert.id,
+                payload={"hits": [{"line": "secret line"}]},
+                created_at=utcnow(),
+                next_attempt_at=utcnow(),
+            )
+        )
+    session.commit()
+    return alert
+
+
+def test_turning_alerts_off_drops_pending_deliveries_and_keeps_the_alerts(session, client_for):
+    from app import system_settings
+    from app.auth.models import AuditLog
+    from app.models import Alert, AlertDelivery, AlertFileState
+
+    system_settings.set_bool(session, "alerts_enabled", True)
+    session.commit()
+    alert = _alert_with_progress(session)
+    admin = _make_user(session, is_super_admin=True)
+
+    response = client_for(admin).patch("/system-settings", json={"alerts_enabled": False})
+    assert response.status_code == 200
+    assert session.exec(select(AlertDelivery)).all() == []
+    assert [a.id for a in session.exec(select(Alert)).all()] == [alert.id]
+    assert session.get(Alert, alert.id).enabled is True
+    # Positions are kept while off; turning on again starts each file afresh.
+    assert len(session.exec(select(AlertFileState)).all()) == 1
+    [entry] = session.exec(
+        select(AuditLog).where(AuditLog.action == "system_settings.update")
+    ).all()
+    assert entry.event_metadata == {
+        "alerts_enabled": {"old": True, "new": False},
+        "dropped_deliveries": 2,
+    }
+
+
+def test_turning_alerts_on_drops_every_file_position(session, client_for):
+    from app.auth.models import AuditLog
+    from app.models import Alert, AlertDelivery, AlertFileState
+
+    alert = _alert_with_progress(session)
+    admin = _make_user(session, is_super_admin=True)
+
+    response = client_for(admin).patch("/system-settings", json={"alerts_enabled": True})
+    assert response.status_code == 200
+    assert session.exec(select(AlertFileState)).all() == []
+    # Only turning off drops deliveries; the alert is untouched.
+    assert len(session.exec(select(AlertDelivery)).all()) == 2
+    assert session.get(Alert, alert.id) is not None
+    [entry] = session.exec(
+        select(AuditLog).where(AuditLog.action == "system_settings.update")
+    ).all()
+    assert entry.event_metadata == {"alerts_enabled": {"old": False, "new": True}}
 
 
 def test_the_audit_entry_records_old_and_new_values(session, client_for):

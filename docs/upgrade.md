@@ -310,6 +310,7 @@ Migrations aren't undone with their data. What is lost: sources, rules, users, a
 - **Alert webhooks need `https://`** when created or changed. Existing `http://` ones keep sending, flagged in the alerts list and logged `alert.webhook_insecure`: move them to `https://` (a TLS proxy for HTTP-only receivers).
 - **A `.zip` with more than 50,000 entries can't be read** ("This archive can't be read…"): split it, and [upgrade agents](#upgrading-push-agents) too.
 - **At most 100 alerts per account**; one with more keeps them but can't add another.
+- **Alerts stay on after the upgrade; new installs start with them off** (**Allow alerts**, Settings → Alerts, super admins only). The **Alerts** menu now shows only to super admins and roles with Manage alerts.
 - **Everyone signs in again once**: with `SESSION_COOKIE_SECURE=true` the cookies are renamed `__Host-perchtail_session` and `__Host-perchtail_sso_state`. An SSO sign-in spanning the upgrade fails once (`sso.callback.state_cookie_mismatch`). Update proxy or monitoring rules that name the cookie.
 - **Every API answer is `Cache-Control: no-store`**; static files are unchanged.
 - **A YAML import setting `search_indexing_enabled` is refused**: remove the key ([bulk-import.md](bulk-import.md#format)).
