@@ -1,15 +1,10 @@
 # User guide
 
-This guide is for everyone who uses PerchTail to browse, read and download log files: it covers signing in, the explorer, the viewer, Tail, downloads, archives, searching for files and My profile, with your groups and temporary access.
+For everyone who browses, reads and downloads log files with PerchTail: signing in, the explorer, the viewer, Tail, downloads, archives, file search and My profile.
 
-Related guides:
+Related guides: [Administrator guide](admin-guide.md) (sources, rules, roles, users, alerts, audit log); [Configuration](configuration.md), [Upgrading](upgrade.md), [Push agent as a service](agent-service.md) and [Troubleshooting](troubleshooting.md), for whoever runs PerchTail.
 
-- [Administrator guide](admin-guide.md): sources, rules, roles, users, alerts and the audit log.
-- [Configuration](configuration.md), [Upgrading](upgrade.md), [Push agent as a service](agent-service.md) and [Troubleshooting](troubleshooting.md), for whoever runs PerchTail.
-
-What you can see and do depends on your role, on the groups you are in and on any access given to you alone or for a limited time; **My profile** lists your groups and temporary access. If a source, a button or a page described here is missing, ask an administrator.
-
-If your role has **View access report**, for access reviews, **Settings** shows the **Access review** page: who holds what access, and where. It is described in [Access review](admin-guide.md#access-review) in the administrator guide.
+What you can see and do depends on your role, your groups and any access given to you alone or for a limited time (listed in **My profile**). If something described here is missing, ask an administrator. With **View access report**, **Settings** also shows **Access review**, see [Access review](admin-guide.md#access-review).
 
 ## Contents
 
@@ -27,106 +22,120 @@ If your role has **View access report**, for access reviews, **Settings** shows 
 
 **With a PerchTail account:** enter your **Username** and **Password** and click **Sign in**.
 
-- If your account has two-factor authentication, PerchTail then asks for an **Authentication code**: the 6-digit code from your authenticator app, or one of your backup codes. Click **Verify**, or **Back** to start again.
-- If an administrator created your account or reset your password, or your password expired, PerchTail asks you to **Set a new password** before anything else. Enter the temporary or current password, then the new one. The rules it must follow are shown under the field.
-- After 5 failed attempts in a row, sign-in for that username is refused for 5 minutes, and 5 failed attempts from one address, whatever the usernames, refuse sign-in from that address for 5 minutes (the defaults; your administrator may have changed them). The page then says "Too many failed login attempts. Try again later."
+- With two-factor authentication, enter the 6-digit **Authentication code** from your app, or a backup code, and click **Verify** (**Back** starts again).
+- A new account, a reset password or an expired password must first **Set a new password**: enter the temporary or current password, then the new one, following the rules shown under the field.
+- By default, 5 failed attempts in a row lock that username for 5 minutes, and 5 failed attempts from one address lock that address for 5 minutes. The page says "Too many failed login attempts. Try again later."
+
+<!-- private -->
+- The two-factor step can be left with **Back** to start again. The address lockout counts failures whatever the usernames; the administrator may have changed both defaults.
+<!-- /private -->
 
 ### Forgotten password
 
-If your administrator has turned on password recovery, the sign-in page shows **Forgot password?**. Click it, enter your **Username or email** and click **Send the link**. If your account can use it, you get an email with a link to choose a new password; the page says the same whatever you entered, so it doesn't tell you whether an account was found.
+When an administrator has turned on password recovery, the sign-in page shows **Forgot password?**. Enter your **Username or email** and click **Send the link**; the page answers the same whatever you entered.
 
-- Open the link within the time the email says (30 minutes by default). It works once, and asking for another link ends the earlier one.
-- On **Choose a new password**, enter the **New password** (the rules are shown under the field) and click **Set the password**. You're signed out everywhere and taken back to the sign-in page: sign in with the new password, and with your authentication code if you use two-factor authentication.
-- Accounts that sign in with SSO, administrator accounts and accounts without an email address can't use it: ask an administrator to reset your password instead. If no email arrives, check your spam folder or ask your administrator.
+- The link works once, within the time the email says (30 minutes by default); asking for another ends the earlier one.
+- On **Choose a new password**, enter the **New password** and click **Set the password**. You're signed out everywhere; sign in again with the new password (and your authentication code, if you use one).
+- SSO accounts, administrator accounts and accounts without an email address can't use it: ask an administrator to reset your password. No email? Check your spam folder or ask your administrator.
 
-**With single sign-on:** click **Sign in with** followed by your organisation's provider. Your password and any second factor are handled by the provider, not by PerchTail. The first time you sign in, PerchTail creates your account. Your role follows your groups at the identity provider and is set again at every sign-in: if none of your groups is mapped to a role, you see nothing until an administrator maps one.
+<!-- private -->
+- The email is only sent if the account can use recovery; the identical answer means the page doesn't tell you whether an account was found.
+<!-- /private -->
 
-A session lasts 12 hours from sign-in by default, then you sign in again. It ends sooner when you don't use PerchTail for a while (an hour by default, set by your administrator): a Tail that is running counts as use, but a browser simply left open on the Explorer doesn't. Signing in with another account in the same browser ends the session that was there. To sign out, open the menu with your name at the top right and click **Log out**. Signing out closes your open tabs.
+**With single sign-on:** click **Sign in with** and your organisation's provider, which handles your password and second factor. Your account is created at the first sign-in, and your role follows your identity provider groups at every sign-in: with no mapped group, you see nothing until an administrator maps one.
+
+A session lasts 12 hours by default, and ends sooner after an hour without use (also by default). A running Tail counts as use; a browser left open on the explorer doesn't. Signing in with another account in the same browser ends the previous session. **Log out** is in the menu with your name at the top right, and closes your open tabs.
+
+<!-- private -->
+- The idle timeout is set by the administrator.
+<!-- /private -->
 
 ## The explorer
 
-**Viewer** in the top bar opens the explorer on the left and the viewer on the right.
+**Viewer** in the top bar opens the explorer on the left and the viewer on the right. The explorer lists the sources you can view, as a **List** or as a **Tree** by customer and folder (sources without a customer under **No customer**). Your choice follows you to other browsers; if your administrator turned the switch off, the buttons are hidden.
 
-The explorer lists the sources you can view. Two views may be available, **List** and **Tree**:
+<!-- private -->
+- The view choice is kept on the server. With the switch off, everyone sees the same view.
+<!-- /private -->
 
-- **List** shows every source in one list.
-- **Tree** groups sources by customer and folder. Sources without a customer appear under **No customer**.
+Click a source, then folders, to expand them, and files to open them. Hover over a file for its exact size and last modification. Folders come first; the file order is set by your administrator.
 
-Your choice is kept on the server and follows you to other browsers. If your administrator has turned the switch off, everyone sees the same view and the buttons are hidden.
+Only files the source's rules allow are listed. A folder whose files all turn out to be hidden shows "empty"; "Nothing visible here — check the source's rules." means the rules show nothing at the top level.
 
-Click a source to expand it, then click folders to expand them and files to open them. Each file shows its size; hover over it for the exact size and when it was last modified. Folders always come first. The order of the files is set by your administrator for everyone.
+<!-- private -->
+- Each file shows its size. A folder is listed when the source's rules could show some file below it.
+<!-- /private -->
 
-Only files the source's rules allow are listed. A folder is listed when the source's rules could show some file below it; a folder whose files all turn out to be hidden shows "empty". "Nothing visible here — check the source's rules." under a source means the rules show nothing at its top level.
+A link (symlink, or junction on a Windows push agent) is listed and opens only when the rules show its own path and it leads to something inside the source the rules also show, such as `current.log` pointing to today's log. Otherwise it isn't listed and opening it answers as if it didn't exist. SMB and WinRM sources never list links.
 
-A link (a symbolic link, or a junction on a Windows push agent) is judged both by its own name and by where it leads: it is listed and opens only when the rules show its own path and it leads to a file or folder inside the source that the rules also show, such as `current.log` pointing to today's log. A link that leads out of the source, or to something the rules hide, isn't listed, and opening it answers as if it didn't exist. SMB and WinRM sources never list links.
+A folder or archive lists at most 5000 entries by default ("Showing the first N entries; narrow with the search."). A push agent lists at most 50,000 entries of a folder ("The source listed only part of this folder; showing the N entries it listed.").
 
-A folder or archive lists at most a set number of entries (5000 by default). When there are more, the explorer says "Showing the first N entries; narrow with the search." A push agent lists at most 50,000 entries of a folder: when it stopped there with fewer visible entries than that limit, the explorer says "The source listed only part of this folder; showing the N entries it listed."
+<!-- private -->
+- A link is judged both by its own name and by where it leads; one that leads out of the source or to something the rules hide isn't listed.
+- The push agent message appears when it stopped at 50,000 with fewer visible entries than the listing limit.
+<!-- /private -->
 
 ### Status
 
-A coloured dot before each source shows whether it answers: reachable, failing, an agent that isn't connected, or not checked yet. Hover over the dot for details. If your role can manage the source, **✓?** next to it, or **Check now** in its right-click menu, checks the connection now.
+A coloured dot before each source shows whether it answers: reachable, failing, an agent not connected, or not checked yet. Hover for details. If your role can manage the source, **✓?** (or **Check now** in its right-click menu) checks it now.
 
 ### Refresh
 
-The folders you have open are listed again on their own every 30 seconds by default, so files that rotate in and out show up. Only the list of files is refreshed, never their content, and nothing is refreshed while the browser tab is hidden. New files are marked. **⟳** next to an expanded source or folder lists it again at once.
+Open folders are listed again every 30 seconds by default (never the file content, and not while the browser tab is hidden), and new files are marked. **⟳** lists a source or folder again at once.
+
+<!-- private -->
+- The refresh makes files that rotate in and out show up. Only the list of files is refreshed. **⟳** sits next to an expanded source or folder.
+<!-- /private -->
 
 ### Right-click menus in the explorer
 
-Right-click a file, folder or source, or a customer or folder of sources in the Tree view, for its menu, or press the Menu key or Shift+F10 on it. The keys work as in the viewer's menus (see "Right-click menu" under "The viewer"), and Escape puts you back on the item. Only the entries that apply, and that your role allows, are listed. A right-click on a link next to an item, such as its download icon, shows the browser's own menu.
+Right-click a file, folder, source, or a customer or folder of sources (Tree view), or press the Menu key or Shift+F10 on it. Only entries that apply and that your role allows are listed. The keys work as in the viewer's menus; Escape puts you back on the item.
+
+<!-- private -->
+- The keys are described in "Right-click menu" under "The viewer". A right-click on a link next to an item, such as its download icon, shows the browser's own menu.
+<!-- /private -->
 
 A file:
 
-- **Open**: as a click does, even while **Compare** is waiting for a file.
-- **Open with Tail**: opens it and turns **Tail** on. Not for a `.gz` file or a file inside an archive.
-- **Open the end**: opens only its last 1 MB, without Tail, as a file over the size your administrator set opens. Not for a `.gz` file or a file inside an archive. A file already open just becomes the tab shown.
-- **Compare with active tab**: compares it with the tab shown, when that tab is another file.
-- **Download**: if your role can download from the source.
-- **Copy path**: its path on the source; for a file inside an archive, the archive's path, then `›` and the file's path in it.
-- **Copy link**: an address that opens this file in PerchTail. Not for a file inside an archive.
+- **Open**, even while **Compare** is waiting for a file.
+- **Open with Tail**, and **Open the end** (its last 1 MB, without Tail): not for `.gz` files or files inside archives.
+- **Compare with active tab**, when the tab shown is another file.
+- **Download**, if your role can download from the source.
+- **Copy path** (for a file inside an archive: the archive's path, `›`, then its path in it) and **Copy link** (not inside an archive).
 
-A folder (a source's top folders too):
+<!-- private -->
+- **Open** works as a click does. **Open with Tail** opens it and turns **Tail** on. **Open the end** opens it as a file over the size your administrator set opens; a file already open just becomes the tab shown.
+- **Copy path** copies its path on the source; **Copy link** an address that opens this file in PerchTail.
+<!-- /private -->
 
-- **Refresh**: lists it again, as **⟳** does, while it is expanded.
-- **Search here**: limits the search box to this folder, as ticking it under **Filter sources** does, and puts you in the box: type to list its matching files, live (see "Searching sources live").
-- **Collapse all**: closes it and every folder below it.
-- **Download as ZIP**: if your role can download from the source.
-- **Copy path**.
+A folder (a source's top folders too): **Refresh** (while expanded), **Search here** (limits the search box to this folder, see "Searching sources live"), **Collapse all**, **Download as ZIP** (if your role can download) and **Copy path**. A folder inside an archive has only **Refresh**, **Collapse all** and **Copy path**; an archive has these plus **Download**.
 
-A folder inside an archive has only **Refresh** (the archive is read again), **Collapse all** and **Copy path**. An archive itself has **Refresh**, **Collapse all**, **Download** (if your role can download from the source) and **Copy path**.
+<!-- private -->
+- **Refresh** lists it again as **⟳** does. **Search here** does as ticking it under **Filter sources** does and puts you in the box: type to list its matching files, live. **Collapse all** closes it and every folder below it. **Refresh** on a folder inside an archive reads the archive again. An archive's **Download** depends on your role being able to download from the source.
+<!-- /private -->
 
-A source:
+A source: **Refresh**, **Search here** and **Collapse all**; **Check now** (if you can manage it); **Index file names now** (if your role can run it and the index is on); **Copy host**; **Edit source** and **Edit rules** (open its page in Settings, if you can manage it or its rules). The application logs source has no Copy host, Edit source nor Edit rules.
 
-- **Refresh**, **Search here** and **Collapse all**, as for a folder.
-- **Check now**: checks the connection, as **✓?** does, if your role can manage the source.
-- **Index file names now**: lists its file names for the search now, if your role can run it and the source's file-name index is on.
-- **Copy host**: its host name or address.
-- **Edit source** and **Edit rules**: open the source's page in Settings, where its settings and its rules are, if your role can manage the source or its rules.
+A customer or folder of sources (Tree view): **Search here** (every source in it), **Check all now** (each enabled source in it you can manage), **Expand all** and **Collapse all**.
 
-The application logs source has no Copy host, Edit source nor Edit rules.
-
-A customer or folder of sources (Tree view):
-
-- **Search here**: limits the search box to every source in it.
-- **Check all now**: checks the connection of each enabled source in it your role can manage, three at a time. Listed only when there is one.
-- **Expand all**: opens it and every customer or folder of sources below it. The sources stay as they were, since opening one lists it.
-- **Collapse all**: closes it and everything below it.
-
-Copies and **Check all now** say how they went under the search box, and **Index file names now** under the source.
+<!-- private -->
+- **Check now** checks the connection as **✓?** does. **Index file names now** lists its file names for the search now. **Copy host** copies its host name or address.
+- **Check all now** checks three at a time and is listed only when there is a source to check. **Expand all** opens every customer or folder of sources below it; the sources stay as they were, since opening one lists it. **Collapse all** closes everything below it.
+- Copies and **Check all now** say how they went under the search box, and **Index file names now** under the source.
+<!-- /private -->
 
 ### Recent sources
 
-When no file is open, the viewer shows **Recent**: up to 8 sources you opened most recently. Click one to go to it in the explorer.
+With no file open, the viewer shows **Recent**: up to 8 sources you opened last. Click one to go to it in the explorer.
 
 ## Searching for sources and files
 
-The box at the top of the explorer, **Search sources and files**, finds both:
+The box at the top of the explorer, **Search sources and files**, finds:
 
 - **Sources** whose name, host, customer or folder matches. Click one to show it in the tree.
-- **Files** in every source you can view, from the file-name index. Each result shows the file's name, size, source and folder. Click a file to open it, and **Show more files** to load the next results.
+- **Files** in every source you can view, from the file-name index, with name, size, source and folder. Click to open; **Show more files** loads more.
 
-While there is text in the box, the results replace the tree. Clear the box to get the tree back.
-
-What you type decides how it matches, always ignoring letter case:
+The results replace the tree until you clear the box. Matching always ignores letter case:
 
 | You type | It matches |
 |---|---|
@@ -135,61 +144,77 @@ What you type decides how it matches, always ignoring letter case:
 | a regular expression between slashes, such as `/app\.log\.\d/` | file names in which the expression is found |
 | any of these with a `/`, such as `iis/*.log` | the file's path in the source instead of its name |
 
-The file-name index is refreshed in the background, every 15 minutes by default, so results can be that old. The **Files** heading says when the files were last listed. A file a rule now hides never shows, even if it was listed before.
+The index is refreshed every 15 minutes by default, so results can be that old; the **Files** heading says when the files were last listed. A file a rule now hides never shows. If the index is off, or some sources are left out of it, the results say so: **Select** searches those sources live.
 
-If the index is turned off, or some sources are left out of it, the results say so. Click **Select** to search those sources live instead.
+<!-- private -->
+- The index is refreshed in the background. A hidden file never shows even if it was listed before.
+<!-- /private -->
 
 ### Searching sources live
 
-**Filter sources**, next to **List** and **Tree**, adds checkboxes to the explorer. Tick sources, folders inside them, or customers and folders of sources, then type in the search box: PerchTail lists every folder below what you ticked, live, and shows the files whose names match. This works for sources left out of the index too.
+**Filter sources**, next to **List** and **Tree**, adds checkboxes. Tick sources, folders in them, or customers and folders of sources, then type: PerchTail lists every folder below them, live, and shows the matching files, also for sources left out of the index. It is slower than the index on large sources.
 
-- **Search here** in the right-click menu of a folder, source, or customer or folder of sources does the same for that one item, replacing what was ticked.
-- **Add or change** goes back to the checkboxes, and **Show the files** back to the results.
-- **Stop** ends one search, and **Stop all** every search.
-- **Clear all** removes every ticked item.
+- **Search here** in a right-click menu does the same for that item, replacing what was ticked.
+- **Add or change** goes back to the checkboxes, **Show the files** back to the results, **Stop** ends one search and **Stop all** every search, **Clear all** unticks everything.
 
-A live search lists folders through the source each time, so it is slower than the index on large sources.
+<!-- private -->
+- A live search lists folders through the source each time, hence slower. **Search here** works on a folder, source, or customer or folder of sources.
+<!-- /private -->
 
 ## Tabs
 
-Each file opens in its own tab. Tabs from several sources can be open side by side; the tab then shows the source's name before the file name, and a coloured dot tells the sources apart. Hover over a tab for its source and path.
+Each file opens in its own tab; tabs of several sources show the source's name and a coloured dot. Hover for the source and path.
 
-- Click **×** on a tab, or click it with the middle mouse button, to close it.
-- Right-click a tab, or press the Menu key or Shift+F10 on it, for its menu: **Close**, **Close others**, **Close to the left** and **Close to the right** (when there are tabs on that side), **Close all**, **Reload**, **Download** (if your role can download from its source), **Compare with active tab** (on a tab other than the one shown) and **Copy path** (the file's path on the source; for a file inside an archive, the archive's path, then `›` and the file's path in it). Closing several tabs at once closes each as **×** would.
-- At most 30 tabs can be open. Opening a 31st shows "30 files are open, the most the viewer keeps at once. Close a tab to open another."
-- Tabs stay open while you move around PerchTail. Reloading the page or signing out closes them.
-- Tabs of a source that is disabled, deleted or no longer granted to you close on their own.
+- **×** or a middle click closes a tab. Right-click it (or Menu key, Shift+F10) for **Close**, **Close others**, **Close to the left**/**right**, **Close all**, **Reload**, **Download**, **Compare with active tab** and **Copy path**.
+- At most 30 tabs: a 31st shows "30 files are open, the most the viewer keeps at once. Close a tab to open another."
+- Tabs stay open while you move around PerchTail, and close on page reload, sign-out, or when their source is disabled, deleted or no longer granted to you.
+
+<!-- private -->
+- Tabs from several sources can be open side by side; the source's name comes before the file name.
+- **Close to the left** and **Close to the right** appear when there are tabs on that side; **Download** if your role can download from its source; **Compare with active tab** on a tab other than the one shown; **Copy path** copies the file's path on the source (for a file inside an archive, the archive's path, then `›` and the file's path in it). Closing several tabs at once closes each as **×** would.
+<!-- /private -->
 
 ## The viewer
 
-The viewer is a read-only editor: nothing you do in it changes the file on the source. Each open is a fresh read from the source.
+The viewer is read-only: nothing you do changes the file on the source. Each open is a fresh read from the source.
 
 ### Opening files
 
 Click a file in the explorer or in search results.
 
-A file bigger than **Open from the end above** (Settings → Explorer and limits, 50 MB unless an administrator changed it) opens at its end: the last 1 MB is shown at once, without copying the whole file from the source first, and Tail is off. A bar above the file says how much of it is shown, for example "Showing the last 1 MB of 300 MB", and offers:
+A file bigger than **Open from the end above** (Settings → Explorer and limits, 50 MB by default) opens at its end: the last 1 MB, at once, Tail off, with a bar such as "Showing the last 1 MB of 300 MB":
 
-- **Load earlier**: adds the 1 MB before what is shown at the top, keeping the lines on screen where they are. It is off while Tail is on ("Stop Tail to load earlier lines"), because Tail drops the oldest lines, and once 32 MB are loaded ("Load the whole file to see more"). When the start of the file is reached, the bar goes.
-- **Load whole file**: opens the whole file in the same tab, as any other file, with the warning below when it is over 200 MB.
+- **Load earlier** adds the previous 1 MB at the top. Off while Tail is on ("Stop Tail to load earlier lines") and once 32 MB are loaded ("Load the whole file to see more").
+- **Load whole file** opens the whole file in the same tab (with the 200 MB warning below).
 
-Until the start of the file is loaded, the line numbers are hidden, and **Go to line** and the toolbar's Copy lines are off ("Line numbers need the whole file"), because the lines aren't counted from the start of the file. Find, Find all, highlights, bookmarks and the next and previous problem work on what is loaded; Find all and Compare say "In the loaded part only". Tail goes on from the end. **Reload** reads the end again. `.gz` files and files inside archives always open whole.
+Until the start is loaded, line numbers, **Go to line** and Copy lines are off ("Line numbers need the whole file"); Find all and Compare say "In the loaded part only". `.gz` files and files inside archives always open whole.
 
-When opening a file whole takes more than a second, a bar shows the file's name and source and how much of it has been copied from the source, for example "128 MB of 300 MB" (only "128 MB" when the source didn't give its size, as with a push agent), with **Cancel**. Before the first byte arrives it says "Waiting for the source…", "Redacting…" while redaction runs on what was copied, "Finishing…" when the copy is over on the server but the file hasn't started reaching the browser yet, and "Receiving…" while the browser downloads it. A file keeps its place among the three opening at once until it has reached the browser. Cancel stops the read on the source and closes what was opening, without a message; for **Load whole file**, the tab keeps the end it had. Over WinRM the bar moves as the data arrives; with a JEA endpoint it moves in steps of 4 MB, the size of what PowerShell sends at a time.
+<!-- private -->
+- Opening at the end doesn't copy the whole file from the source first. The bar says how much of the file is shown. **Load earlier** keeps the lines on screen where they are; it is off while Tail is on because Tail drops the oldest lines; when the start of the file is reached, the bar goes. **Load whole file** opens it as any other file.
+- The line numbers are hidden because the lines aren't counted from the start of the file. Find, Find all, highlights, bookmarks and the next and previous problem work on what is loaded. Tail goes on from the end. **Reload** reads the end again.
+<!-- /private -->
 
-At most three files are opened whole at once in a browser tab. Any more wait their turn, in the order you opened them, with a bar that says "Queued" at once; **Cancel** on a queued file just takes it out of the queue. The bars are listed in the order the files were opened, and with more than three they scroll in an area about three bars high, so the file you are reading stays in place.
+When opening a whole file takes more than a second, a bar shows its progress (for example "128 MB of 300 MB", or "128 MB" when the size isn't known) and **Cancel**. It may say "Waiting for the source…", "Redacting…", "Finishing…" and "Receiving…". At most three files are opened whole at once per browser tab; the others show "Queued" and wait their turn. Cancel stops the read on the source (or takes a queued file out of the queue).
 
-Opened whole, a file over 200 MB opens only after a warning, which offers:
+<!-- private -->
+- The bar shows the file's name and source. The size isn't known when the source didn't give it, as with a push agent. "Waiting for the source…" is before the first byte arrives, "Redacting…" while redaction runs on what was copied, "Finishing…" when the copy is over on the server but the file hasn't started reaching the browser, "Receiving…" while the browser downloads it.
+- A file keeps its place among the three opening at once until it has reached the browser; queued files wait in the order you opened them. Cancel closes what was opening, without a message; for **Load whole file**, the tab keeps the end it had.
+- Over WinRM the bar moves as the data arrives; with a JEA endpoint it moves in steps of 4 MB, the size of what PowerShell sends at a time.
+- The bars are listed in the order the files were opened, and with more than three they scroll in an area about three bars high, so the file you are reading stays in place.
+<!-- /private -->
 
-- **Tail the end**: loads the last 1 MB and starts Tail, with the same bar. Not offered for `.gz` files or files inside archives.
-- **Download**, if your role can download.
-- **Open anyway**: loads the whole file into the browser tab, which can be slow.
+Opened whole, a file over 200 MB first shows a warning offering **Tail the end** (last 1 MB with Tail; not for `.gz` files or files inside archives), **Download** (if you can) and **Open anyway** (can be slow).
 
-A `.gz` file opens decompressed. A `.zip`, `.tar.gz` or `.tgz` file opens as a folder, see [Archives](#archives).
+A `.gz` file opens decompressed; a `.zip`, `.tar.gz` or `.tgz` opens as a folder, see [Archives](#archives).
 
-When a file can't be opened, the viewer says why, for example that it "wasn't found, or is hidden by this source's rules" (the same message whether it is gone from the source or hidden), or that it is over the server's size limit. **Try again** appears when retrying may help, for example when PerchTail is busy or the file is locked on the source, not for a refusal that won't change, such as a disabled source, an agent that must be updated, an archive that can't be read, an encrypted archive member or content redaction can't read.
+When a file can't be opened, the viewer says why, for example that it "wasn't found, or is hidden by this source's rules", or that it is over the server's size limit. **Try again** appears only when retrying may help.
 
-On a push-agent source whose agent is older than 0.7, folders still list, but nothing can be opened, followed or downloaded: the viewer says "This source's agent must be updated before its files can be read. Ask an administrator to update it from Settings → Agents."
+<!-- private -->
+- **Tail the end** uses the same bar as a file opened at its end. **Open anyway** loads the whole file into the browser tab.
+- "Wasn't found, or is hidden" is the same message whether the file is gone from the source or hidden. **Try again** appears for example when PerchTail is busy or the file is locked on the source, not for a refusal that won't change, such as a disabled source, an agent that must be updated, an archive that can't be read, an encrypted archive member or content redaction can't read.
+<!-- /private -->
+
+On a push-agent source whose agent is older than 0.7, folders list but nothing can be opened, followed or downloaded: "This source's agent must be updated before its files can be read. Ask an administrator to update it from Settings → Agents."
 
 ### Toolbar
 
@@ -197,14 +222,14 @@ On a push-agent source whose agent is older than 0.7, folders still list, but no
 |---|---|
 | **Find** (Ctrl/Cmd+F) | Opens the find bar, see below. |
 | **Go to line** (Ctrl/Cmd+G) | Jumps to a line number. |
-| **Compare** | Then pick a second file, in the explorer or another tab, from any source: the two are shown side by side with their differences. **✕ Exit compare** ends it. |
+| **Compare** | Pick a second file (explorer or another tab, any source) to see both side by side with their differences. **✕ Exit compare** ends it. |
 | **Wrap** | Wraps long lines. |
 | **Show chars** | Shows spaces, tabs and other invisible characters. |
-| **Beautify** and **Minify** | For JSON and XML files: reformat for reading, or collapse to one line. Display only. |
-| **Highlight** | Colours every occurrence of a text, or of a regular expression written as `re:…`, ignoring case. Add several, each in its own colour; **×** removes one and **Clear highlights** removes all. |
+| **Beautify** and **Minify** | JSON and XML: reformat for reading, or collapse to one line. Display only. |
+| **Highlight** | Colours every occurrence of a text, or a regular expression as `re:…`, ignoring case; several, each in its own colour. **×** removes one, **Clear highlights** all. |
 | **Tail** | Shows new lines as they're written, see [Tail](#tail). |
 | Copy lines | Copies the selected lines with their line numbers. Off while only the end of a file is loaded. |
-| Bookmark | Toggles a bookmark on the current line; the arrows next to it jump between bookmarks. |
+| Bookmark | Toggles a bookmark on the current line; the arrows jump between bookmarks. |
 | Previous and next problem | Jump between lines the severity indicators mark. |
 | Reload | Reads the file again from the source. |
 | Download | Downloads the file, if your role can download. |
@@ -213,115 +238,147 @@ Wrap, Show chars, highlights and bookmarks belong to the tab and are lost when i
 
 ### Right-click menu
 
-Right-click a line of the file for its menu, or click in the file and press the Menu key or Shift+F10 for the menu of the line the cursor is on. A right-click on a line outside the selection moves the cursor to that line first. Only the entries that apply are listed:
+Right-click a line (or press the Menu key or Shift+F10 for the cursor's line). Only entries that apply are listed:
 
-- **Copy** (Ctrl+C): copies the selection, or the whole line when nothing is selected.
-- **Copy with line numbers**: as the toolbar's Copy lines.
-- **Find all of selection**: lists every line holding the selected text, as written, in the Find all panel. Only for a selection on one line.
-- **Highlight selection**: adds the selected text as a highlight, as **Highlight** does. Only for a selection on one line.
-- **Toggle bookmark**: on the line you right-clicked.
-- **Go to line…** (Ctrl+G).
-- **Copy link to line**: copies an address that opens this file at this line in PerchTail. Not for a file inside an archive.
+- **Copy** (Ctrl+C): the selection, or the whole line.
+- **Copy with line numbers**.
+- **Find all of selection** and **Highlight selection**: for a selection on one line.
+- **Toggle bookmark**, **Go to line…** (Ctrl+G) and **Copy link to line** (not inside an archive).
 
-Copy with line numbers, Go to line and Copy link to line aren't listed while only the end of a file is loaded, nor once Tail has dropped older lines.
+Copy with line numbers, Go to line and Copy link to line are hidden while only the end of a file is loaded, and once Tail has dropped older lines. In any menu, arrows, Home and End move, Enter or Space chooses, Escape closes; Shift+right-click shows the browser's menu. Copying needs HTTPS (or localhost): "Copy needs a secure page (HTTPS or localhost)".
 
-In any menu, the arrow keys, Home and End move between entries, Enter or Space chooses one, and Escape closes it and puts you back where you were. A click outside the menu, or scrolling, closes it too. Shift+right-click shows the browser's own menu instead. Copying needs the page to be on HTTPS (or on the server itself); otherwise the viewer says "Copy needs a secure page (HTTPS or localhost)".
+<!-- private -->
+- A right-click on a line outside the selection moves the cursor to that line first. **Copy with line numbers** works as the toolbar's Copy lines. **Find all of selection** lists every line holding the selected text, as written, in the Find all panel. **Highlight selection** adds it as **Highlight** does. **Toggle bookmark** acts on the line you right-clicked. **Copy link to line** copies an address that opens this file at this line in PerchTail.
+- Escape puts you back where you were. A click outside the menu, or scrolling, closes it too.
+<!-- /private -->
 
 ### Severity highlighting
 
-Words that mark a severity (error, warning, info, debug) are coloured by level, and some patterns tint the whole line. Which words count is set by your administrator, for all sources or for one source. **Previous problem** and **Next problem** in the toolbar step through the marked lines.
+Severity words (error, warning, info, debug) are coloured by level, and some patterns tint the whole line; your administrator sets them, for all sources or one. **Previous problem** and **Next problem** step through the marked lines.
 
-The indicators are matched apart from the page, so they can't freeze it, and only on the first 2000 characters of each line. An indicator that takes more than a second in all over the lines in view (or over the whole file, for **Previous problem** and **Next problem**) is turned off until you reload the page, and the viewer says "A severity indicator took too long to match and is turned off until you reload the page:" followed by the pattern. The other indicators keep working. Tell your administrator which pattern it was.
+Indicators are matched on the first 2000 characters of each line. One that takes more than a second is turned off until you reload the page: "A severity indicator took too long to match and is turned off until you reload the page:" followed by the pattern. Tell your administrator which pattern it was.
+
+<!-- private -->
+- The indicators are matched apart from the page, so they can't freeze it. The second counts in all over the lines in view (or over the whole file, for **Previous problem** and **Next problem**). The other indicators keep working.
+<!-- /private -->
 
 ### Redacted content
 
-Your administrator may have turned on redaction. Secrets and personal data, such as passwords, tokens, card numbers or email addresses, are then replaced on the server (or on a push agent's host) before the file reaches your browser, for every user. Each replaced value shows as `[redacted: <what it was>]`, highlighted, and the toolbar says how many values were redacted, for example "3 values redacted".
+When your administrator has turned on redaction, secrets and personal data (passwords, tokens, card numbers, email addresses…) are replaced on the server, or on a push agent's host, before the file reaches your browser, for every user. Each shows as `[redacted: <what it was>]`, and the toolbar counts them, for example "3 values redacted".
 
-- A line still being written shows as `[redacted: incomplete line]` until it is complete. A file opened at its end (**Tail the end**) starts at the next whole line.
-- A line longer than 1 MiB keeps its start, redacted, and the rest shows as `[redacted: line over 1 MiB]`.
-- Content in an encoding redaction can't read (UTF-32) shows as `[redacted: unsupported encoding]` from where it starts; a file that is UTF-32 from the start, or compressed in a format PerchTail doesn't decompress, isn't shown at all.
-- UTF-16 files are shown as UTF-8.
-- Files inside `.zip` and `.tar.gz` archives open one by one, redacted, and a `.gz` file opens decompressed and redacted.
+- A line still being written shows as `[redacted: incomplete line]` until complete; **Tail the end** starts at the next whole line.
+- A line over 1 MiB keeps its start, redacted, then `[redacted: line over 1 MiB]`.
+- UTF-32 content shows as `[redacted: unsupported encoding]` from where it starts; a file that is UTF-32 from the start, or compressed in a format PerchTail doesn't decompress, isn't shown.
+- UTF-16 files are shown as UTF-8. Files inside `.zip` and `.tar.gz` archives open one by one, redacted; a `.gz` file opens decompressed and redacted.
 
 See [What users see](redaction.md#what-users-see) in the redaction guide.
 
+<!-- private -->
+- Each replaced value is highlighted. UTF-32 is an encoding redaction can't read.
+<!-- /private -->
+
 ### Find and Find all
 
-The find bar searches the open file:
+The find bar searches the open file, in your browser, without reading the source again:
 
-- Type the text, then use **Match case** (Aa), **Whole word** (ab) and **Regex** (.*) as needed.
-- The bar shows which match you're on and how many there are, for example "3 of 120". An invalid expression shows "Invalid regex".
-- **Enter** goes to the next match, **Shift+Enter** to the previous one, and **Escape** closes the bar.
-- **Find all** (Alt+Enter) lists every matching line in a panel below the file, with each match highlighted. Double-click a line to jump to it in the file. Drag the panel's top edge to resize it.
+- Type the text, with **Match case** (Aa), **Whole word** (ab) and **Regex** (.*) as needed. The bar shows "3 of 120", or "Invalid regex".
+- **Enter** next, **Shift+Enter** previous, **Escape** closes.
+- **Find all** (Alt+Enter) lists every matching line in a resizable panel below the file; double-click a line to jump to it.
 
-Right-click in the Find all panel, or press the Menu key or Shift+F10 in it, for more (entries that need selected lines are listed only when some are selected):
+Right-click in the Find all panel (or Menu key, Shift+F10) for **Copy selected lines**, **Copy with line numbers**, **Search in these results…**, **Exclude lines matching…** (chainable; **All results** or an earlier step goes back) and **Go to line**.
 
-- **Copy selected lines** and **Copy with line numbers**. Select lines with click, Ctrl/Cmd+click, Shift+click or Ctrl/Cmd+A, or **Select all**.
-- **Search in these results…** keeps only the lines that also match another search, and **Exclude lines matching…** removes the lines that match it. Steps can be chained; click **All results** or an earlier step to go back.
-- **Go to line** jumps to the selected line.
-
-Find and Find all work on what the tab holds, in your browser; they don't read the source again.
+<!-- private -->
+- The bar shows which match you're on and how many there are. Find all highlights each match; drag the panel's top edge to resize it.
+- Entries that need selected lines are listed only when some are selected. Select lines with click, Ctrl/Cmd+click, Shift+click or Ctrl/Cmd+A, or **Select all**. **Search in these results…** keeps only the lines that also match another search; **Exclude lines matching…** removes those that match it. **Go to line** jumps to the selected line.
+- Find and Find all work on what the tab holds.
+<!-- /private -->
 
 ## Tail
 
-**Tail** shows new lines as they're written to the file, like `tail -f`. While it runs, a dot shows on the button and the toolbar says how often it checks, for example "every 2 s". The interval is set by your administrator: 1, 2, 5 or 10 seconds.
+**Tail** shows new lines as they're written, like `tail -f`. A dot on the button and the toolbar show how often it checks (1, 2, 5 or 10 seconds, set by your administrator).
 
-- Tail fetches only what was appended since the last check, not the whole file.
-- Only the active tab is followed, and nothing is fetched while the browser tab is hidden.
-- If you have scrolled up, Tail doesn't move you: a button shows how many new lines arrived; click it to jump to the end.
-- If the file was rotated or truncated (it shrank, or its start changed), the tab reloads it from the start and says so.
-- If the file disappears from the source or the rules come to hide it, Tail stops, the tab keeps what it had, and the message says it "wasn't found, or is hidden by this source's rules".
-- If the server refuses a check, the viewer shows why. When the refusal won't change at the next check, such as a disabled source, an agent that must be updated or content redaction can't read, Tail stops, the tab keeps what it had, and the message ends with "The tab keeps what it had; Tail stopped."; a file locked on the source is tried again at the next check.
-- With redaction on, a line still being written shows as `[redacted: incomplete line]` until a later check finds it complete, and the count of redacted values follows what the tab still holds.
-- A tab keeps at most the last 200,000 lines while Tail adds to it. Older lines are dropped from the top, and the toolbar says so. From then on the line numbers aren't the file's, so **Go to line** and the toolbar's Copy lines are off ("Line numbers need the whole file") and the right-click menu leaves out Copy with line numbers, Go to line and Copy link to line. **Reload** reads the file again.
+- It fetches only what was appended, only for the active tab, and nothing while the browser tab is hidden.
+- If you scrolled up, a button shows how many new lines arrived; click it to jump to the end.
+- A rotated or truncated file is reloaded from the start, and the tab says so.
+- If the file disappears or the rules come to hide it, Tail stops with "wasn't found, or is hidden by this source's rules", keeping what the tab had.
+- A refusal that won't change (disabled source, agent that must be updated, content redaction can't read) stops Tail: "The tab keeps what it had; Tail stopped." A file locked on the source is tried again at the next check.
+- With redaction, an unfinished line shows as `[redacted: incomplete line]` until complete.
+- A tab keeps at most the last 200,000 lines; older lines are dropped and the toolbar says so. Then **Go to line** and Copy lines are off ("Line numbers need the whole file"). **Reload** reads the file again.
 
-Some files can't be read from where Tail left off: `.gz` files and files inside archives. For those, Tail reloads the whole file at each check.
+`.gz` files and files inside archives are reloaded whole at each check. A large file opens at its end and Tail goes on from there; for files opened whole, use **Tail the end** in the 200 MB warning. See [Opening files](#opening-files).
 
-A large file opens at its end, and Tail goes on from there; with files opened whole, use **Tail the end** in the warning shown for files over 200 MB. See [Opening files](#opening-files).
+<!-- private -->
+- The toolbar shows, for example, "every 2 s". Tail doesn't move you when you have scrolled up.
+- Rotation or truncation means the file shrank, or its start changed.
+- When the server refuses a check, the viewer shows why.
+- With redaction, the count of redacted values follows what the tab still holds; an unfinished line is shown complete when a later check finds it so.
+- Once lines are dropped, the line numbers aren't the file's, and the right-click menu leaves out Copy with line numbers, Go to line and Copy link to line.
+- `.gz` files and files inside archives can't be read from where Tail left off, hence the reload.
+<!-- /private -->
 
 ## Downloads
 
-Downloads need the download capability on the source. Without it, the download buttons and menu entries don't appear.
+Downloads need the download capability on the source; without it, the download buttons and entries don't appear.
 
-- **A file:** the download icon in the viewer's toolbar, the one next to the file in the explorer, or **Download** in the right-click menu of the file or of its tab. A `.gz` file downloads decompressed, without its `.gz` extension.
-- **A folder:** the download icon next to the folder in the explorer, or **Download as ZIP** in its right-click menu, downloads it as a ZIP of every visible file inside it, in its subfolders too.
+- **A file:** the download icon in the toolbar or the explorer, or **Download** in a right-click menu. A `.gz` file downloads decompressed, without `.gz`.
+- **A folder:** its download icon or **Download as ZIP**: a ZIP of every visible file inside it, subfolders included.
 
 Every download is a fresh read from the source and is recorded in the audit log.
 
-When redaction is on and your administrator has left downloads redacted too, the viewer's download button is labelled **Download (redacted)** (its tooltip), and what you download is redacted the same way, usually with `.redacted` in its name (`app.redacted.log`). A whole archive is rebuilt with its files redacted and without the files the rules hide, and a folder ZIP holds every file redacted. What can't be redacted (encrypted archive members, archives inside archives, files in an encoding or a compressed format redaction can't read) is left out and listed in `REDACTION-SKIPPED.txt` inside the archive or ZIP. See [Downloads](redaction.md#downloads) in the redaction guide.
+<!-- private -->
+- **Download** is in the right-click menu of the file or of its tab.
+<!-- /private -->
 
-Limits set by the server:
+When downloads are redacted too, the button is labelled **Download (redacted)** and the file usually has `.redacted` in its name (`app.redacted.log`). A whole archive is rebuilt redacted, without the files the rules hide; a folder ZIP holds every file redacted. What can't be redacted (encrypted archive members, archives inside archives, unreadable encodings or compressed formats) is left out and listed in `REDACTION-SKIPPED.txt`. See [Downloads](redaction.md#downloads) in the redaction guide.
 
-- A file, or a folder's total, larger than the server's limit is refused with a message naming the size and the limit (`MAX_FETCH_MB`, 2048 MB by default). A `.zip` on an SSH, SMB or WinRM source is read in place, so it can be expanded and its files opened even when it is larger than the limit, as long as what each of them needs is under it. A `.gz` file or a file inside an archive that would decompress to more than `MAX_DECOMPRESSED_MB` is refused too.
-- Each user can have 2 downloads or folder ZIPs in progress at once by default. When PerchTail is busy, it answers "try again in a few seconds" instead of waiting.
-- When the server is out of space for temporary files, the download is refused until space is freed.
+<!-- private -->
+- This applies when redaction is on and the administrator has left downloads redacted too. **Download (redacted)** is the button's tooltip; what you download is redacted the same way as in the viewer. `REDACTION-SKIPPED.txt` sits inside the archive or ZIP.
+<!-- /private -->
 
-A folder ZIP is streamed while it is built, so the browser doesn't know its total size in advance. It starts at once and is sent one file at a time, in order: each file, archives included, is read from the source only when its turn comes. If something fails once it has started (a source error, a file that grew past the limit), the download stops short and the ZIP is incomplete. `.gz` files go into it as they are.
+Server limits:
 
-A folder ZIP holds every visible file below the folder or nothing, so some folders are refused before anything is downloaded:
+- A file, or a folder's total, larger than `MAX_FETCH_MB` (2048 MB by default) is refused with a message naming the size and limit. A `.zip` on an SSH, SMB or WinRM source is read in place, so its files can be listed and opened even when the archive is larger, as long as each needs less. A `.gz` file or archive member decompressing to more than `MAX_DECOMPRESSED_MB` is refused too.
+- 2 downloads or folder ZIPs in progress per user by default. When busy, PerchTail answers "try again in a few seconds".
+- When the server is out of space for temporary files, downloads are refused until space is freed.
 
-- "This folder is nested too deeply for a ZIP; narrow it to a subfolder": it has folders 32 or more levels down.
-- "This folder has more entries than a ZIP can list; narrow it to a subfolder": a push agent cut the listing of a folder inside it short (at 50,000 entries).
+A folder ZIP streams at once, one file at a time, so the browser doesn't know its size; if something fails midway (a source error, a file that grew past the limit), the ZIP is incomplete. `.gz` files go in as they are. A folder is refused before anything is sent with:
+
+- "This folder is nested too deeply for a ZIP; narrow it to a subfolder": folders 32 or more levels down.
+- "This folder has more entries than a ZIP can list; narrow it to a subfolder": a push agent cut a listing inside it short (50,000 entries).
 
 Download a subfolder instead.
 
+<!-- private -->
+- A folder ZIP is streamed while it is built, in order: each file, archives included, is read from the source only when its turn comes; a failure once it has started stops the download short.
+- A folder ZIP holds every visible file below the folder or nothing, hence the refusals before download.
+<!-- /private -->
+
 ## Archives
 
-`.zip`, `.tar.gz` and `.tgz` files appear in the explorer as folders. A plain `.gz` file isn't an archive: it opens decompressed, like any other file. Expand one to list the files inside; its list is kept while it stays expanded. Open or download each file inside like any other file. The source's rules apply to the files inside an archive too, by their path through it, for example `logs/old.zip/app.log`.
+`.zip`, `.tar.gz` and `.tgz` files appear as folders; a plain `.gz` file opens decompressed, like any file. Expand an archive to list its files, then open or download each like any other file. The source's rules apply by the path through the archive, for example `logs/old.zip/app.log`. An archive inside an archive is listed as a file and doesn't expand.
 
-An archive inside an archive is listed as a file: it doesn't expand.
+<!-- private -->
+- A plain `.gz` file isn't an archive. An archive's list is kept while it stays expanded.
+<!-- /private -->
 
-A `.tar.gz` or `.tgz` with more than 50,000 entries (files, folders and links together), or more than 8 MiB of names, lists only its first entries, and the explorer says "This archive has more entries than were read; showing the N read." under it (or "Showing the first N entries; narrow with the search." when they fill the listing limit). The files past them can't be opened from it. A `.tar.gz` whose headers are too large, or chained deeper than PerchTail follows, can't be read at all, and neither can a `.zip` with more than 50,000 entries.
+Limits:
 
-An archive that can't be read (damaged, or another kind of file under an archive's name) answers "This archive can't be read: it is damaged, or it isn't really a .zip or .tar.gz file." when you expand it or open or download a file inside it. A `.gz` file that can't be decompressed answers "This compressed file can't be read: it is damaged, or it isn't really a .gz file."
+- A `.tar.gz` or `.tgz` with more than 50,000 entries, or more than 8 MiB of names, lists only its first entries: "This archive has more entries than were read; showing the N read." Files past them can't be opened from it.
+- A `.tar.gz` whose headers are too large or chained too deep, and a `.zip` with more than 50,000 entries, can't be read.
+- A damaged archive: "This archive can't be read: it is damaged, or it isn't really a .zip or .tar.gz file." A damaged `.gz`: "This compressed file can't be read: it is damaged, or it isn't really a .gz file."
+- An encrypted `.zip` member, or one compressed with an unsupported method: "This archive member is encrypted or compressed with a method PerchTail can't read, so it can't be opened." Through a push agent, an unsupported method answers "The source returned an error".
 
-A file inside a `.zip` that is encrypted, or compressed with a method PerchTail can't read, is refused, to open and to download: "This archive member is encrypted or compressed with a method PerchTail can't read, so it can't be opened." On a source read through a push agent that reads archives on its host (every agent from 0.7, with or without redaction), a file compressed with a method the agent can't read answers "The source returned an error" instead.
+<!-- private -->
+- Entries count files, folders and links together. When the entries read fill the listing limit, the explorer says "Showing the first N entries; narrow with the search." instead. "Chained too deep" means deeper than PerchTail follows.
+- A damaged archive includes another kind of file under an archive's name; the message is given when you expand it or open or download a file inside it.
+- The encrypted member refusal applies to open and download. The agent case is a source read through a push agent that reads archives on its host (every agent from 0.7, with or without redaction), when the agent can't read the compression method.
+<!-- /private -->
 
-An archive can be downloaded whole only when none of its files is hidden on purpose by the rules. Otherwise the download is refused with "This archive can't be downloaded whole: open or download its files one by one." The files you can see in it still open and download one by one.
+An archive can be downloaded whole only when the rules hide none of its files on purpose; otherwise: "This archive can't be downloaded whole: open or download its files one by one." With any exclude rule on the source, a whole archive is also refused when it can't be read as an archive, its listing was cut short, or it holds another archive. With redacted downloads, it is rebuilt instead (see [Downloads](#downloads)), except a `.tar.gz` whose listing was cut short. A folder ZIP leaves such archives out and lists them in `SKIPPED.txt` (or `SKIPPED (PerchTail).txt` if the folder already has one).
 
-PerchTail also refuses the whole archive when it can't read it as an archive, when its listing was cut short, or when it holds another archive, as soon as the source has any exclude rule. When downloads are redacted too, a whole archive is downloaded rebuilt instead (see [Downloads](#downloads)), except a `.tar.gz` whose listing was cut short, which is refused.
-
-A folder ZIP leaves out the archives that can't be downloaded whole and lists them in `SKIPPED.txt` inside the ZIP (or `SKIPPED (PerchTail).txt` if the folder already has a `SKIPPED.txt`).
+<!-- private -->
+- The files you can see in a refused archive still open and download one by one. The rebuilt `.tar.gz` with a cut-short listing is refused. The skip list is inside the ZIP.
+<!-- /private -->
 
 ## My profile
 
@@ -329,37 +386,45 @@ Open the menu with your name at the top right and click **My profile**.
 
 ### Name and email
 
-For a PerchTail account, change your **Display name** and **Email** and click **Save**. To change your email, also enter your current password in the field that appears (**Current password, to change your email**); when PerchTail sends email, your previous address is told of the change. An address PerchTail can't use for you, such as one another account already has, is refused with "That email address can't be used. Enter another one.", without saying why. The display name is shown in the top bar. Your **Username** can't be changed. For an SSO account, these come from your identity provider and are updated each time you sign in.
+A PerchTail account can change its **Display name** and **Email** (**Save**). Changing the email also asks for **Current password, to change your email**, and your previous address is told when PerchTail sends email. An unusable address is refused with "That email address can't be used. Enter another one." Your **Username** can't be changed. SSO accounts get these from the identity provider at each sign-in.
+
+<!-- private -->
+- An unusable address is, for example, one another account already has; the message doesn't say why. The display name is shown in the top bar.
+<!-- /private -->
 
 ### Password
 
-For a PerchTail account: enter your **Current password** and a **New password**, then click **Change password**. The rules the new password must follow are shown under the field. Changing your password signs you out everywhere else.
+A PerchTail account: enter your **Current password** and a **New password** (rules shown under the field), then **Change password**. You're signed out everywhere else.
 
 ### Two-factor authentication
 
-For a PerchTail account, you can add a code from an authenticator app (TOTP) to your sign-in. SSO accounts use their identity provider's second factor instead.
+A PerchTail account can add a code from an authenticator app (TOTP); SSO accounts use their provider's second factor.
 
-Some accounts must use it: super admins, roles with any global capability (such as **Manage users** or **View audit log**), and every PerchTail account when an administrator turns on **Require MFA for local accounts**. Such an account without it is taken to **Set up two-factor authentication** after signing in, and can't use anything else until the steps below are done. Turning it off again takes you back to that page.
+It is required of super admins, roles with any global capability (such as **Manage users** or **View audit log**), and every PerchTail account when **Require MFA for local accounts** is on. Such an account without it goes to **Set up two-factor authentication** after sign-in and can't use anything else until it's done (turning it off brings you back there).
 
 To turn it on:
 
 1. Click **Enable two-factor authentication**, enter your current password and click **Continue**.
 2. Scan the QR code with your authenticator app, or enter the key shown under it.
 3. Enter the 6-digit code the app shows and click **Confirm**.
-4. Save the 10 backup codes shown: each one works once in place of a code from the app, and they are shown only this time. **Copy codes** copies them. Click **Done**.
+4. Save the 10 backup codes (each works once, and they are shown only this time; **Copy codes** copies them). Click **Done**.
 
-While it's on, **Regenerate backup codes** replaces your backup codes with 10 new ones, and **Disable MFA** turns it off. Both ask for your current password, and **Disable MFA** also asks for an **Authentication code**: a code from your authenticator app or one of your backup codes. Turning two-factor authentication on or off signs you out everywhere else.
+**Regenerate backup codes** replaces them with 10 new ones; **Disable MFA** turns it off and also asks for an **Authentication code** (app or backup code). Both ask for your current password. Turning it on or off signs you out everywhere else.
 
-If you lose your authenticator app and your backup codes, you can't sign in with that account. An administrator can't turn your two-factor authentication off from the Settings pages.
+If you lose both your app and your backup codes, you can't sign in with that account; an administrator can't turn your two-factor authentication off from Settings.
+
+<!-- private -->
+- The backup codes work in place of a code from the app. **Require MFA for local accounts** is turned on by an administrator.
+<!-- /private -->
 
 ### Groups
 
-**Groups** lists the groups an administrator or your identity provider put you in. You hold everything your role and each of these groups give. You can't change them here.
+**Groups** lists the groups an administrator or your identity provider put you in. You hold everything your role and each group give. You can't change them here.
 
 ### Temporary access
 
-**Temporary access** lists the access you hold for a limited time, given to you or to a group you are in: the customer, folder or source, what it lets you do, when it ends (in your browser's time zone), the group it came through, if any, and the reason it was given. When it ends, you lose what it gave on your next action, without signing out; an administrator can also revoke it earlier.
+**Temporary access** lists access you hold for a limited time, to you or through a group: the customer, folder or source, what it allows, when it ends (in your browser's time zone), the group, if any, and the reason. When it ends, or an administrator revokes it, you lose it on your next action, without signing out.
 
 ### Sessions
 
-**Sessions** lists every browser or device signed in as you, with when it signed in and when it was last active. **This device** marks the one you're using. **Revoke** signs another session out; on your own session the button is **Log out**.
+**Sessions** lists every browser or device signed in as you, with sign-in and last activity; **This device** is yours. **Revoke** signs another session out; on your own it is **Log out**.
