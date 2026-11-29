@@ -160,7 +160,7 @@ The app's own logs are a system source, seeded at startup (`app/bootstrap.py`, `
 
 ## Web UI
 
-Main areas: the sign-in page (with "Forgot password?" while password recovery is on), the sources explorer with the file-name search, the viewer (tabs, find, follow, compare, download), alerts, My profile (display name, email, password, MFA, sessions), and Settings, a sidebar in five sections (`lib/settings-nav.ts`, which also decides who sees each page): Sources (sources, folders, agents, source defaults), Access (users, roles, single sign-on, sign-in security), Content (redaction, severity indicators, explorer and limits), Operations (alerts, email, backups and updates, monitoring, import / export) and Audit (audit log with its settings, access review).
+Main areas: the sign-in page (with "Forgot password?" while password recovery is on), the sources explorer with the file-name search, the viewer (tabs, find, follow, compare, download), alerts, My profile (display name, email, password, MFA, groups, temporary access, sessions), and Settings, a sidebar in five sections (`lib/settings-nav.ts`, which also decides who sees each page): Sources (sources, folders, agents, source defaults), Access (users, with each user's access popup: groups, own grants, temporary access and "Why can this user see…?", `lib/components/UserAccessDialog.svelte`; roles; groups; temporary access; single sign-on; sign-in security; roles, groups and own grants share `lib/components/GrantsEditor.svelte`), Content (redaction, severity indicators, explorer and limits), Operations (alerts, email, backups and updates, monitoring, import / export) and Audit (audit log with its settings, access review).
 
 ## Data model
 

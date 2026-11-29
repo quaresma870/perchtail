@@ -68,7 +68,7 @@ See the per-provider notes below for what it takes to get a usable group claim o
 
 ### IdP groups to PerchTail groups
 
-An IdP group can also fill a PerchTail group directly, alongside or instead of a role mapping. An admin with **Manage roles** and **Manage SSO settings** gives the PerchTail group the IdP group's name as its **identity provider group** (compared exactly, as a mapping's **IdP group name**; one PerchTail group per IdP group). It needs the same **Group claim**.
+An IdP group can also fill a PerchTail group directly, alongside or instead of a role mapping. An admin with **Manage roles** and **Manage SSO settings** gives the PerchTail group the IdP group's name as its **identity provider group** (**Identity provider group (optional)** in the group's popup on **Settings → Groups**; compared exactly, as a mapping's **IdP group name**; one PerchTail group per IdP group). It needs the same **Group claim**.
 
 At every sign-in, after the role is set, the user becomes a member of each group whose identity provider group is in their claim, and leaves each group they were added to this way whose identity provider group no longer is. Members an admin added by hand stay, whatever the claim says. Each membership added or removed is audited as `group_member.add` or `group_member.remove` with `via` `sso`.
 

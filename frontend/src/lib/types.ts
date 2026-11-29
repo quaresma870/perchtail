@@ -202,6 +202,91 @@ export interface RoleGrant {
   capabilities: Capability[]
 }
 
+/** A grant on a customer, folder or source, of a role, a group or one user
+ * (their own grants). */
+export interface ScopedGrant {
+  id: number
+  scope_type: ScopeType
+  scope_id: number
+  capabilities: Capability[]
+}
+
+// User groups (#246): GET /groups. Managed with manage_roles; members with
+// manage_users.
+export interface UserGroup {
+  id: number
+  name: string
+  description: string | null
+  // The identity provider group whose SSO sign-ins fill this group, or null.
+  idp_group: string | null
+  created_at: string
+  member_count: number
+  grant_count: number
+}
+
+export interface GroupGrant extends ScopedGrant {
+  group_id: number
+}
+
+export interface UserGrant extends ScopedGrant {
+  user_id: number
+}
+
+export interface GroupMember {
+  id: number
+  username: string
+  display_name: string | null
+  active: boolean
+  // `idp`: added by an SSO sign-in, which alone removes it (or
+  // remove-sso-members); `manual`: added by an admin.
+  source: 'manual' | 'idp'
+}
+
+// Temporary access (#247): GET /temporary-access, the grants that haven't
+// expired. Times are UTC without a zone, like every other time in the API.
+export interface TemporaryAccess {
+  id: number
+  user_id: number | null
+  group_id: number | null
+  holder_name: string | null
+  scope_type: ScopeType
+  scope_id: number
+  scope_name: string | null
+  capabilities: Capability[]
+  expires_at: string
+  reason: string
+  created_by_id: number | null
+  created_by_name: string | null
+  created_at: string
+}
+
+// GET /auth/me/access: My profile's groups and temporary access.
+export interface MyTemporaryAccess {
+  id: number
+  group_id: number | null
+  group_name: string | null
+  scope_type: ScopeType
+  scope_id: number
+  scope_name: string | null
+  capabilities: Capability[]
+  expires_at: string
+  reason: string
+}
+
+export interface MyAccess {
+  groups: { id: number; name: string; description: string | null }[]
+  temporary_access: MyTemporaryAccess[]
+}
+
+// GET /users/{id}/access/sources/{source_id}: "Why can this user see…?".
+export interface SourceAccessExplanation {
+  generated_at: string
+  user: { id: number; username: string; display_name: string | null }
+  source: AccessReportPlace
+  capabilities: { capability: Capability; via: AccessReportVia[] }[]
+  via: AccessReportVia[]
+}
+
 export interface AppUser {
   id: number
   username: string
@@ -444,6 +529,10 @@ export interface SystemSettings {
   password_reset_minutes: number
   password_context_words: string[]
   session_idle_minutes: number
+  // Temporary access (#247): whether it can be given (super admins change
+  // it), and the longest an admin may give, in hours (1..2160).
+  temporary_access_enabled: boolean
+  temporary_access_max_hours: number
   // Why it can't be turned on or doesn't work now, or null when it can.
   password_reset_unavailable: string | null
 }

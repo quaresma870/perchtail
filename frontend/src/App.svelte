@@ -23,6 +23,9 @@
   import Roles from './routes/Roles.svelte'
   import RoleEditorPopup from './routes/RoleEditorPopup.svelte'
   import Users from './routes/Users.svelte'
+  import Groups from './routes/Groups.svelte'
+  import GroupEditorPopup from './routes/GroupEditorPopup.svelte'
+  import TemporaryAccess from './routes/TemporaryAccess.svelte'
   import SsoSettings from './routes/SsoSettings.svelte'
   import EmailSettings from './routes/EmailSettings.svelte'
   import SourceDefaultsSettings from './routes/SourceDefaultsSettings.svelte'
@@ -62,6 +65,10 @@
     '/settings/roles/new': RoleEditorPopup,
     '/settings/roles/:id': RoleEditorPopup,
     '/settings/users': Users,
+    '/settings/groups': Groups,
+    '/settings/groups/new': GroupEditorPopup,
+    '/settings/groups/:id': GroupEditorPopup,
+    '/settings/temporary-access': TemporaryAccess,
     '/settings/sso': SsoSettings,
     '/settings/email': EmailSettings,
     '/settings/source-defaults': SourceDefaultsSettings,

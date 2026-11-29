@@ -43,6 +43,8 @@ export const systemSettings = writable<SystemSettings>({
   password_reset_minutes: 30,
   password_context_words: [],
   session_idle_minutes: 60,
+  temporary_access_enabled: false,
+  temporary_access_max_hours: 168,
   password_reset_unavailable: null,
 })
 
