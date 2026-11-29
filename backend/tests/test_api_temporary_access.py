@@ -38,9 +38,17 @@ VIEW_DOWNLOAD = ["view", "download"]
 
 @pytest.fixture()
 def real_app(session):
+    """The app on the test's database, with temporary access turned on (it
+    is off by default); the tests of the switch turn it off themselves."""
+    _set_enabled(session, True)
     app.dependency_overrides[get_session] = lambda: session
     yield
     app.dependency_overrides.pop(get_session, None)
+
+
+def _set_enabled(session, value: bool) -> None:
+    system_settings.set_bool(session, "temporary_access_enabled", value)
+    session.commit()
 
 
 def _add(session, row):
@@ -821,3 +829,247 @@ def test_deleting_the_scope_revokes_its_temporary_access(session, real_app, org)
     assert revoked.target_id == given["id"]
     assert revoked.event_metadata["reason"] == "scope_deleted"
     assert revoked.event_metadata["grant_reason"] == "INC-42"
+
+
+# --- the temporary_access_enabled switch --------------------------------------------
+
+
+def _three_running(session, org, member, group, by):
+    """Three running temporary grants (two to the member, one to their
+    group) and one that has expired, not yet removed by the job."""
+    hour = timedelta(hours=1)
+    running = [
+        _temporary(
+            session,
+            user=member,
+            scope_type=ScopeType.source,
+            scope_id=org["source"].id,
+            caps=VIEW,
+            expires_at=utcnow() + hour,
+            by=by,
+        ),
+        _temporary(
+            session,
+            group=group,
+            scope_type=ScopeType.customer,
+            scope_id=org["a"].id,
+            caps=VIEW_DOWNLOAD,
+            expires_at=utcnow() + 2 * hour,
+            by=by,
+        ),
+        _temporary(
+            session,
+            user=member,
+            scope_type=ScopeType.customer,
+            scope_id=org["b"].id,
+            caps=VIEW,
+            expires_at=utcnow() + 3 * hour,
+            by=by,
+        ),
+    ]
+    expired = _temporary(
+        session,
+        user=member,
+        scope_type=ScopeType.folder,
+        scope_id=org["folder"].id,
+        caps=VIEW,
+        expires_at=utcnow() - hour,
+        by=by,
+    )
+    return running, expired
+
+
+def test_temporary_access_is_off_by_default(session):
+    assert system_settings.get_bool(session, "temporary_access_enabled") is False
+
+
+def test_no_temporary_access_is_given_while_it_is_off(session, real_app, org):
+    admin = _user(session, super_admin=True)
+    member = _user(session)
+    _set_enabled(session, False)
+    client = _client(session, admin)
+
+    answer = client.post(
+        "/temporary-access", json=_body(ScopeType.customer, org["a"].id, user=member)
+    )
+    assert answer.status_code == 409, answer.text
+    detail = answer.json()["detail"]
+    assert detail["error_code"] == "temporary_access_disabled"
+    assert "turned off" in detail["message"]
+    assert _rows(session) == []
+    assert _changes(session) == []
+    [denied] = _entries(session, "access.denied")
+    assert denied.user_id == admin.id
+    assert denied.event_metadata == {
+        "attempted": "POST /temporary-access",
+        "reason": "temporary_access_disabled",
+    }
+
+    # Listing still answers, and nobody holds temporary access.
+    listed = client.get("/temporary-access")
+    assert listed.status_code == 200 and listed.json() == []
+    assert _client(session, member).get("/auth/me/access").json()["temporary_access"] == []
+
+
+def test_a_delegated_admin_is_refused_too_while_it_is_off(session, real_app, org):
+    admin = _users_admin(session, org)
+    member = _user(session)
+    _set_enabled(session, False)
+    answer = _client(session, admin).post(
+        "/temporary-access", json=_body(ScopeType.customer, org["a"].id, user=member)
+    )
+    assert answer.status_code == 409
+    assert _denials(session) == ["temporary_access_disabled"]
+
+
+@pytest.mark.parametrize("picked", ["all", "some", "none", "left_out"])
+def test_turning_it_off_revokes_the_grants_picked_and_keeps_the_others(
+    session, real_app, org, picked
+):
+    admin = _user(session, super_admin=True)
+    member = _user(session)
+    group = _group(session, members=[member])
+    running, expired = _three_running(session, org, member, group, admin)
+    client = _client(session, admin)
+    # The super admin sees every running grant before turning it off.
+    assert [row["id"] for row in client.get("/temporary-access").json()] == [
+        grant.id for grant in running
+    ]
+
+    revoke = {"all": running, "some": running[1:2], "none": [], "left_out": []}[picked]
+    body = {"temporary_access_enabled": False}
+    if picked != "left_out":
+        # An expired grant and an id no temporary grant has are skipped.
+        body["revoke_temporary_grant_ids"] = [g.id for g in revoke] + [expired.id, 999_999]
+    answer = client.patch("/system-settings", json=body)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["temporary_access_enabled"] is False
+
+    revoked_ids = {g.id for g in revoke}
+    kept = [g for g in running if g.id not in revoked_ids]
+    assert [row.id for row in _rows(session)] == sorted([g.id for g in kept] + [expired.id])
+    revoked = _entries(session, "access.revoked")
+    assert [row.target_id for row in revoked] == [g.id for g in revoke]
+    for row, grant in zip(revoked, revoke, strict=True):
+        assert row.user_id == admin.id
+        assert row.target_type == "temporary_grant"
+        expected = {**rbac.temporary_grant_metadata(grant), "reason": "feature_disabled"}
+        assert {key: row.event_metadata.get(key) for key in expected} == expected
+    [update] = _entries(session, "system_settings.update")
+    assert update.event_metadata == {"temporary_access_enabled": {"old": True, "new": False}}
+    # Revocations and the setting change land in one commit, before the entry
+    # of the change.
+    assert all(row.id < update.id for row in revoked)
+
+    # The ones kept still give access, are listed and can be revoked; no new
+    # one can be given.
+    assert [row["id"] for row in client.get("/temporary-access").json()] == [g.id for g in kept]
+    assert _can_view(session, member, org["source"]) == (running[0] in kept)
+    mine = _client(session, member).get("/auth/me/access").json()["temporary_access"]
+    assert [row["id"] for row in mine] == [g.id for g in kept]
+    assert (
+        client.post(
+            "/temporary-access", json=_body(ScopeType.customer, org["a"].id, user=member)
+        ).status_code
+        == 409
+    )
+    for grant in kept:
+        assert client.delete(f"/temporary-access/{grant.id}").status_code == 204
+    assert [row.id for row in _rows(session)] == [expired.id]
+    assert [row.event_metadata["reason"] for row in _entries(session, "access.revoked")] == [
+        "feature_disabled"
+    ] * len(revoke) + ["revoked"] * len(kept)
+
+
+@pytest.mark.parametrize(
+    ("enabled", "body"),
+    [
+        (True, {"revoke_temporary_grant_ids": []}),
+        (True, {"temporary_access_enabled": True, "revoke_temporary_grant_ids": []}),
+        (False, {"temporary_access_enabled": False, "revoke_temporary_grant_ids": []}),
+        (False, {"temporary_access_enabled": True, "revoke_temporary_grant_ids": []}),
+        (False, {"session_idle_minutes": 30, "revoke_temporary_grant_ids": []}),
+    ],
+)
+def test_grants_to_revoke_are_only_taken_when_turning_it_off(session, real_app, org, enabled, body):
+    admin = _user(session, super_admin=True)
+    member = _user(session)
+    grant = _temporary(
+        session,
+        user=member,
+        scope_type=ScopeType.source,
+        scope_id=org["source"].id,
+        caps=VIEW,
+        expires_at=utcnow() + timedelta(hours=1),
+    )
+    _set_enabled(session, enabled)
+    body = {**body, "revoke_temporary_grant_ids": [grant.id]}
+    answer = _client(session, admin).patch("/system-settings", json=body)
+    assert answer.status_code == 422, answer.text
+    assert [row.id for row in _rows(session)] == [grant.id]
+    session.expire_all()
+    assert system_settings.get_bool(session, "temporary_access_enabled") is enabled
+    assert _entries(session, "system_settings.update") == []
+    assert _entries(session, "access.revoked") == []
+
+
+def test_turning_it_on_changes_only_the_setting(session, real_app, org):
+    admin = _user(session, super_admin=True)
+    member = _user(session)
+    group = _group(session, members=[member])
+    running, expired = _three_running(session, org, member, group, admin)
+    _set_enabled(session, False)
+
+    answer = _client(session, admin).patch(
+        "/system-settings", json={"temporary_access_enabled": True}
+    )
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["temporary_access_enabled"] is True
+    assert [row.id for row in _rows(session)] == [g.id for g in running] + [expired.id]
+    assert _changes(session) == []
+    [update] = _entries(session, "system_settings.update")
+    assert update.event_metadata == {"temporary_access_enabled": {"old": False, "new": True}}
+
+
+@pytest.mark.parametrize("start", [True, False])
+def test_only_a_super_admin_turns_temporary_access_on_or_off(session, real_app, org, start):
+    settings_admin = _user(
+        session,
+        capabilities=[GlobalCapability.manage_system_settings, GlobalCapability.manage_users],
+    )
+    member = _user(session)
+    grant = _temporary(
+        session,
+        user=member,
+        scope_type=ScopeType.source,
+        scope_id=org["source"].id,
+        caps=VIEW,
+        expires_at=utcnow() + timedelta(hours=1),
+    )
+    _set_enabled(session, start)
+    client = _client(session, settings_admin)
+
+    body = {"temporary_access_enabled": not start}
+    if start:
+        body["revoke_temporary_grant_ids"] = [grant.id]
+    answer = client.patch("/system-settings", json=body)
+    assert answer.status_code == 403
+    assert _denials(session) == ["temporary_access_changed"]
+    session.expire_all()
+    assert system_settings.get_bool(session, "temporary_access_enabled") is start
+    assert [row.id for row in _rows(session)] == [grant.id]
+    # Sending the value it already has changes nothing and is not refused.
+    assert (
+        client.patch("/system-settings", json={"temporary_access_enabled": start}).status_code
+        == 200
+    )
+
+
+def test_turning_it_off_names_at_most_ten_thousand_grants(session, real_app, org):
+    admin = _user(session, super_admin=True)
+    _set_enabled(session, True)
+    body = {"temporary_access_enabled": False, "revoke_temporary_grant_ids": list(range(10_001))}
+    answer = _client(session, admin).patch("/system-settings", json=body)
+    assert answer.status_code == 422, answer.text
+    session.expire_all()
+    assert system_settings.get_bool(session, "temporary_access_enabled") is True

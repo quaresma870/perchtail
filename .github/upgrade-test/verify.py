@@ -75,6 +75,7 @@ NEW_SETTINGS = {
     "password_context_words": [],
     "open_from_end_mb": 50,
     "temporary_access_max_hours": 168,
+    "temporary_access_enabled": False,
 }
 
 

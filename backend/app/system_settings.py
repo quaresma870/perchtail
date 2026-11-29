@@ -43,6 +43,12 @@ BOOL_DEFAULTS: dict[str, str] = {
     # (PASSWORD_RESET_SETTINGS). Only works while email is set up and on and
     # PUBLIC_BASE_URL is https.
     "password_reset_enabled": "false",
+    # Temporary access (#247, app/api/temporary_access.py). Off by default on
+    # every install; super admins only. Off, no new temporary access is
+    # given; turning it off revokes the running ones the super admin picks
+    # (app/api/system_settings.py, `revoke_temporary_grant_ids`), and the
+    # others run to their end.
+    "temporary_access_enabled": "false",
 }
 
 # The password recovery settings, which only a super admin may change

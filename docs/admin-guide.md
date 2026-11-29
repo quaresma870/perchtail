@@ -254,6 +254,8 @@ Besides their one role, a user can be in any number of **groups** and can have *
 
 An administrator with **Manage users** can give a user or a group access to a customer, folder or source for a limited time, for an incident or a ticket, without changing any role or group.
 
+- It is off on every install: a super admin turns it on first, with the `temporary_access_enabled` setting of **Settings → Sign-in security** (not shown on the page yet), see [configuration.md](configuration.md#temporary-access). While it is off, giving temporary access is refused (`access.denied`, reason `temporary_access_disabled`); the list of active temporary access and **Revoke** keep working.
+- Turning it off, the super admin picks which active temporary access to revoke at once: all of it, some or none. Each one revoked is recorded as `access.revoked` with the reason `feature_disabled`; the others keep giving access until they end and can still be revoked.
 - Temporary access names one user or one group, a customer, folder or source, at least one capability, the date and time it ends and a **reason** (1 to 500 characters, required). It only adds to what the user or the group's members hold, and gives everything below its scope, like any grant; several can be given on the same scope.
 - The end must be in the future and no further than the longest temporary access allowed, `temporary_access_max_hours` (168 hours, 7 days, by default; 1 to 2160 hours), see [configuration.md](configuration.md#settings--sign-in-security). Lowering it doesn't shorten temporary access already given.
 - It can't be given to a deactivated user. A group with no members can be given it; whoever joins the group before it ends holds it too.
