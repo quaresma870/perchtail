@@ -34,6 +34,7 @@ from app.api.errors import path_outside_base as _path_outside_base
 from app.api.files import router as files_router
 from app.api.folders import router as folders_router
 from app.api.groups import router as groups_router
+from app.api.help import router as help_router
 from app.api.monitoring import metrics_router
 from app.api.monitoring import router as monitoring_router
 from app.api.redaction_rules import global_router as redaction_rules_global_router
@@ -192,7 +193,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
-        response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
+        # A route may set a stricter policy of its own: the help's SVG
+        # images (app/api/help.py) allow nothing at all to run or load.
+        if "content-security-policy" not in response.headers:
+            response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
@@ -562,6 +566,7 @@ app.include_router(redaction_rules_global_router)
 app.include_router(redaction_rules_source_router)
 app.include_router(monitoring_router)
 app.include_router(metrics_router)
+app.include_router(help_router)
 
 
 @app.exception_handler(LocalPathNotAllowedError)

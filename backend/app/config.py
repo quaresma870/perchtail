@@ -82,6 +82,22 @@ def parse_networks(raw: str) -> tuple[Network, ...]:
     return tuple(networks)
 
 
+# backend/app/config.py -> the repository's root (/app in the image).
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+# Where the Dockerfile copies docs/*.md and docs/images/.
+IMAGE_HELP_DOCS_DIR = "/app/docs"
+
+
+def default_help_docs_dir(
+    repo_root: Path = _REPO_ROOT, image_dir: str = IMAGE_HELP_DOCS_DIR
+) -> str:
+    """HELP_DOCS_DIR when it isn't set: the repository's docs/ when that
+    folder exists (development, tests, an install from source), the image's
+    copy otherwise."""
+    candidate = repo_root / "docs"
+    return str(candidate) if candidate.is_dir() else image_dir
+
+
 class Settings(BaseSettings):
     # hide_input_in_errors: a refused setting is reported without the values
     # read, which include DATABASE_URL (with its password) and the keys.
@@ -242,6 +258,10 @@ class Settings(BaseSettings):
     # empty, or a folder without them, means agents download the release
     # from GitHub instead.
     agent_binaries_dir: str = ""
+    # In-app help (app/help.py): the folder of Markdown guides it serves.
+    # Empty picks the repository's docs/ when it is there (development, an
+    # install from source), /app/docs otherwise (the Docker image).
+    help_docs_dir: str = ""
 
     # Full audit log viewer (app/audit_purge.py) -- how often the purge
     # sweep runs. *What* it purges (retention in days, 0 = keep forever) is
@@ -323,6 +343,8 @@ class Settings(BaseSettings):
         if not self.backup_dir:
             parent = os.path.dirname(os.path.normpath(self.data_dir)) or "."
             self.backup_dir = os.path.join(parent, "backups")
+        if not self.help_docs_dir.strip():
+            self.help_docs_dir = default_help_docs_dir()
         return self
 
     @model_validator(mode="after")
