@@ -1,61 +1,88 @@
 # High availability & horizontal scaling
 
-**PerchTail runs as one process per `DATA_DIR`.** Its database is SQLite (with an FTS5 trigram table for the file-name index), its twelve background jobs run inside the process, and part of its state lives only in that process's memory (see [What lives in the process](#what-lives-in-the-process)). None of that is safe to run as several replicas at once. This page describes what works today, and why the usual ways of adding replicas don't, organized by how much traffic-splitting you want.
+**PerchTail runs as one process per `DATA_DIR`**, with its background jobs and part of its state in that process ([What lives in the process](#what-lives-in-the-process)), so it can't run as several replicas.
 
-**One instance per `DATA_DIR`, enforced.** On startup, and before `alembic upgrade` migrates, PerchTail takes an exclusive lock from the operating system on `DATA_DIR/.perchtail.lock`. A second instance on the same `DATA_DIR` refuses to start with `startup.instance_lock_held` (naming the host, PID, version and start time of the one running) before it opens the database; there is no setting to turn this off. The lock dies with the process that holds it, however it ends, so a crash or `kill -9` never leaves a stale lock behind. The same lock covers every Alembic command run in online mode (`upgrade`, `downgrade`, `stamp`, even `current`), so while the app is running any of them is refused on purpose: stop the app first. Keep `DATA_DIR` on a local disk: locks on a network share may not reach other machines.
+<!-- private -->
+Its database is SQLite (with an FTS5 trigram table for the file-name index), and its twelve background jobs run inside the process. None of that is safe to run as several replicas at once. This page describes what works today, and why the usual ways of adding replicas don't, organized by how much traffic-splitting you want.
+<!-- /private -->
+
+**One instance per `DATA_DIR`, enforced.** A second instance on the same `DATA_DIR` refuses to start with `startup.instance_lock_held` (naming the running one's host, PID, version and start time); this can't be turned off. The lock (`DATA_DIR/.perchtail.lock`) dies with its process, so a crash never leaves it stale. Alembic commands run in online mode (`upgrade`, `downgrade`, `stamp`, `current`) are refused while the app runs: stop it first. Keep `DATA_DIR` on a local disk.
+
+<!-- private -->
+The lock is an exclusive lock from the operating system, taken on startup before `alembic upgrade` migrates and before the database is opened; a crash or `kill -9` never leaves a stale lock, however the process ends. The same lock covers every Alembic command run in online mode, so while the app is running any of them is refused on purpose. Locks on a network share may not reach other machines.
+<!-- /private -->
 
 ## What lives in the process
 
-**Background jobs.** One scheduler in the process runs these jobs (`id`, as in `/monitoring/health`; see [monitoring.md](monitoring.md)):
+**Background jobs** (ids as in `/monitoring/health`, see [monitoring.md](monitoring.md)):
 
 | Job | Runs |
 |---|---|
 | `scratch_idle_sweep`, `scratch_size_guard` | every `SCRATCH_SWEEP_INTERVAL_SECONDS` (60) |
-| `alert_pass` | every 15 seconds; a pass runs once the interval in Settings → Alerts has gone by |
-| `name_index_sweep` | every minute; lists the sources that are due |
-| `source_checks` | every minute; checks the sources that are due |
-| `agent_upgrades` | every minute; ends timed-out upgrades and runs automatic ones inside the window |
-| `temporary_access_expiry` | every minute; deletes the temporary grants that have ended, each audited as `access.expired` |
-| `backup` | every 5 minutes; backs up once the interval in Settings → Backups and updates has gone by (24 hours on a new install; 0 turns it off) |
-| `wal_checkpoint` | every hour |
-| `database_lock_check` | every minute, on PostgreSQL only; checks the one-instance lock in the database and takes it again if its connection was lost |
-| `session_purge`, `update_check` | every hour |
+| `alert_pass` | every 15 s; a pass once the Settings → Alerts interval has passed |
+| `name_index_sweep`, `source_checks` | every minute, on the sources that are due |
+| `agent_upgrades` | every minute; ends timed-out upgrades, runs automatic ones in the window |
+| `temporary_access_expiry` | every minute; deletes ended temporary grants (`access.expired`) |
+| `backup` | every 5 min; backs up once the Settings → Backups and updates interval has passed (24 h on a new install; 0 = off) |
+| `wal_checkpoint`, `session_purge`, `update_check` | every hour |
+| `database_lock_check` | every minute, PostgreSQL only; checks the one-instance lock, retakes it if its connection was lost |
 | `audit_purge` | every `AUDIT_PURGE_INTERVAL_SECONDS` (a day) |
 | `audit_integrity_check` | every `AUDIT_INTEGRITY_CHECK_INTERVAL_DAYS` (a day) |
 
-`audit_purge`, `session_purge`, `update_check` and `audit_integrity_check` catch up after a restart: when their interval has gone by since their last success, they run 30 seconds after startup. Each job's last run is stored in the database.
+`audit_purge`, `session_purge`, `update_check` and `audit_integrity_check` run 30 s after a restart if their interval has passed since their last success.
 
-**In memory only**, lost on restart and not shared with any other process:
+<!-- private -->
+In the original table, `name_index_sweep` "lists the sources that are due" and `source_checks` "checks the sources that are due"; `temporary_access_expiry` audits each deleted grant as `access.expired`. Each job's last run is stored in the database.
+<!-- /private -->
+
+**In memory only** (lost on restart, not shared): push-agent connections; connector-limit slots and refused counts; login throttling and lockouts (a restart clears them) and the other rate limits (SSO starts, password recovery, webhook tests, test emails); failed sign-ins not yet audited; which scratch files are open; queued index passes and source checks; the IdP discovery document (10 minutes); and a few health flags in `/monitoring/health`. Everything else is in the database.
+
+<!-- private -->
+Detail of the in-memory list:
 
 - the push agents' WebSocket connections: a command for an agent can only go through the process it's connected to;
 - the connector limits (Settings → Explorer and limits → Limits): the slots in use per source and per user, and the count of refused requests in `/monitoring/health`;
-- login throttling: failed sign-ins and lockouts per username and per client address, so a restart clears every lockout; and the other rate limits: SSO sign-in starts, password-recovery requests and token checks, webhook tests and test emails;
+- login throttling: failed sign-ins and lockouts per username and per client address; and the other rate limits: SSO sign-in starts, password-recovery requests and token checks, webhook tests and test emails;
 - the counting of repeated failed sign-ins before they're written to the audit log;
 - which files in the scratch cache are open (the files themselves are on local disk under `SCRATCH_DIR`, and are cleared at startup);
 - the file-name index passes and source checks queued or running;
-- the identity provider's discovery document, reused for 10 minutes;
-- the result of the last live alert pass (`alerts` in `/monitoring/health`), the time of the last failed scheduled backup, whether the log size limit deleted logs early (`logs.size_limit_deleted_early`), whether a forwarded header came from a proxy outside `TRUSTED_PROXIES` (`trusted_proxies_suspect`), and an agent connection that replaced another one (the warning on the source's page).
+- the health flags: the result of the last live alert pass (`alerts` in `/monitoring/health`), the time of the last failed scheduled backup, whether the log size limit deleted logs early (`logs.size_limit_deleted_early`), whether a forwarded header came from a proxy outside `TRUSTED_PROXIES` (`trusted_proxies_suspect`), and an agent connection that replaced another one (the warning on the source's page).
 
-Everything else (sources, rules, users, roles, sessions, settings, the file-name index, alert positions and pending webhook calls, the audit log, agent upgrade history and job records) is in the database.
+In the database: sources, rules, users, roles, sessions, settings, the file-name index, alert positions and pending webhook calls, the audit log, agent upgrade history and job records.
+<!-- /private -->
 
-Every solution below is compatible with nginx in front (see the main [README](../README.md#deployment-reverse-proxy-nginx--tls) for the base TLS config) and with running under k3s or any other Kubernetes distribution — what changes between them is *what kind of load balancing is actually safe* to put in front of PerchTail, not whether Kubernetes itself is involved.
+All options below work behind nginx ([README](../README.md#deployment-reverse-proxy-nginx--tls)) and on any Kubernetes; what differs is which load balancing is safe.
+
+<!-- private -->
+The README has the base TLS config. What changes between them is what kind of load balancing is actually safe to put in front of PerchTail, not whether Kubernetes itself is involved (k3s or any other distribution).
+<!-- /private -->
 
 ## At a glance
 
-| Solution | Load balancing type | What changes vs. today | Effort |
+| Solution | Load balancing | Needs | Effort |
 | --- | --- | --- | --- |
-| 0 — Single replica, self-healing | None (one pod; a proxy just routes to it) | Nothing in the app | None — works today |
-| 1 — Active-passive (warm standby) | Failover only, never simultaneous | Not built in: continuous DB replication (e.g. Litestream) and a promotion mechanism you set up and test yourself | Small–medium, outside PerchTail |
-| 2 — Sticky-session active-active | Client/session affinity | Nothing in the app, but doesn't fix the real problem (see below) | Low, but don't stop here |
-| 3 — True active-active | Standard round-robin / least-connections | Not possible today: needs a shared database instead of SQLite, the in-memory state shared, and the scheduler in a process of its own | Large changes in PerchTail |
+| 0 — Single replica, self-healing | None (one pod) | Nothing | None — works today |
+| 1 — Active-passive (warm standby) | Failover only | Replication and promotion you build yourself | Small–medium, outside PerchTail |
+| 2 — Sticky-session active-active | Session affinity | Nothing, but unsafe (below) | Low, but don't stop here |
+| 3 — True active-active | Round-robin | Not possible today | Large changes in PerchTail |
+
+<!-- private -->
+Original cells: 0 — "None (one pod; a proxy just routes to it)", "Nothing in the app". 1 — "Failover only, never simultaneous", "Not built in: continuous DB replication (e.g. Litestream) and a promotion mechanism you set up and test yourself". 2 — "Client/session affinity", "Nothing in the app, but doesn't fix the real problem". 3 — "Standard round-robin / least-connections", "Not possible today: needs a shared database instead of SQLite, the in-memory state shared, and the scheduler in a process of its own".
+<!-- /private -->
 
 ## Solution 0 (works today): single replica, orchestrator-level self-healing
 
-One pod, restarted automatically by Kubernetes if it crashes or the `/healthz` liveness probe fails. This is not high availability in the "no downtime" sense — a crash or a rollout still causes a gap while the pod restarts — but it removes the "someone has to notice and manually restart it" failure mode, which is most of the practical benefit smaller deployments actually need.
+One pod, restarted by Kubernetes on a crash or a failed `/healthz` probe. A restart or rollout still leaves a short gap, but nobody has to restart it by hand. This is the recommended default.
 
-Load balancing here is trivial: a Kubernetes `Service` + `Ingress` route to whichever single pod is `Ready`. No stickiness, no distribution logic — there's only ever one backend.
+<!-- private -->
+This is not high availability in the "no downtime" sense, but it removes the "someone has to notice and manually restart it" failure mode, which is most of the practical benefit smaller deployments actually need. Load balancing here is trivial: a Kubernetes `Service` + `Ingress` route to whichever single pod is `Ready`. No stickiness, no distribution logic — there's only ever one backend. Nothing here requires an application change; it suits most self-hosted deployments, including a product organization running PerchTail as an internal tool.
+<!-- /private -->
 
-The Helm chart in `charts/perchtail/` runs exactly this, and is the way to install PerchTail on Kubernetes: see [kubernetes.md](kubernetes.md). Its probes run inside the pod, so they need neither the monitoring token nor `PROBE_ALLOWED_NETWORKS`. The manifest below is only an illustration of the shape, written by hand, with `httpGet` probes from the node instead.
+Install it with the Helm chart ([kubernetes.md](kubernetes.md)); its probes run inside the pod and need neither the monitoring token nor `PROBE_ALLOWED_NETWORKS`. The hand-written manifest below only shows the shape, probing from the node.
+
+<!-- private -->
+The chart lives in `charts/perchtail/` and runs exactly this. The manifest uses `httpGet` probes from the node instead.
+<!-- /private -->
 
 ```yaml
 apiVersion: v1
@@ -63,8 +90,7 @@ kind: PersistentVolumeClaim
 metadata:
   name: perchtail-data
 spec:
-  accessModes: ["ReadWriteOnce"] # sufficient, and a deliberate safety rail:
-  # this alone stops a second pod from ever mounting the same SQLite file
+  accessModes: ["ReadWriteOnce"] # stops a second pod mounting the database
   resources:
     requests:
       storage: 10Gi
@@ -75,12 +101,7 @@ metadata:
   name: perchtail
 spec:
   replicas: 1
-  # Recreate, not the default RollingUpdate -- RollingUpdate would try to
-  # bring up a second pod before tearing down the first, which a
-  # ReadWriteOnce PVC blocks anyway (the new pod just hangs in
-  # ContainerCreating), turning a clean rollout into a stuck one. Recreate
-  # tears the old pod down first, trading a few seconds of downtime per
-  # deploy for a rollout that actually completes.
+  # Recreate: RollingUpdate would hang on the ReadWriteOnce volume.
   strategy:
     type: Recreate
   selector:
@@ -101,12 +122,10 @@ spec:
             - secretRef:
                 name: perchtail-env # CREDENTIAL_ENCRYPTION_KEY, PUBLIC_BASE_URL, etc.
           env:
-            # The kubelet probes from the node's address, not loopback: let
-            # the nodes' addresses call /healthz and /readyz without the
-            # monitoring token (docs/monitoring.md, "Who may call them").
-            # Only the nodes: a range that also holds the ingress controller
-            # or another proxy opens the probes to everyone behind it. Or
-            # send the token with httpGet.httpHeaders instead.
+            # Probes come from the nodes: allow only their addresses
+            # (docs/monitoring.md), or send the token in httpHeaders. A range
+            # that also holds the ingress controller or another proxy opens
+            # the probes to everyone behind it.
             - name: PROBE_ALLOWED_NETWORKS
               value: "10.0.1.0/24" # your nodes' addresses, nothing wider
           volumeMounts:
@@ -118,9 +137,7 @@ spec:
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 15
-          # /readyz: a database write works, DATA_DIR is writable and the
-          # scheduler runs. /healthz stays the liveness probe, so a locked
-          # database takes the pod out of the Service without restarting it.
+          # /readyz fails on a locked database: out of the Service, not restarted.
           readinessProbe:
             httpGet:
               path: /readyz
@@ -149,18 +166,13 @@ kind: Ingress
 metadata:
   name: perchtail
   annotations:
-    # Agent-protocol WebSocket connections (wss://.../agent/connect) are
-    # long-lived and often idle -- raise this well past ingress-nginx's
-    # default, same reasoning as the plain-nginx proxy_read_timeout in the
-    # README's reverse-proxy section. Omit this annotation entirely if you
-    # don't use the Agent protocol.
+    # Long-lived agent WebSockets; omit without push agents.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     cert-manager.io/cluster-issuer: letsencrypt # if using cert-manager for TLS
 spec:
-  ingressClassName: nginx # k3s ships Traefik by default -- either install
-  # k3s with `--disable=traefik` and add ingress-nginx separately, or run
-  # plain nginx as its own Deployment/Service in front instead of using an
-  # Ingress at all; both work identically from PerchTail's side.
+  # k3s ships Traefik: install it with --disable=traefik and add
+  # ingress-nginx, or run plain nginx in front instead of an Ingress.
+  ingressClassName: nginx
   tls:
     - hosts: ["perchtail.example.com"]
       secretName: perchtail-tls
@@ -177,39 +189,59 @@ spec:
                   number: 8000
 ```
 
-Nothing here requires an application change. This is the recommended default for most self-hosted deployments, including a product organization running PerchTail as an internal tool.
+<!-- private -->
+Full original comments of the manifest above (only the comments differ):
 
-**Stop grace period.** On shutdown PerchTail stops starting background jobs and gives the running ones (an audit purge, an alert pass, a file-name index pass, source checks, a scheduled backup) up to `SHUTDOWN_TIMEOUT_SECONDS` (20 by default) to finish before it exits. The orchestrator must wait longer than that before it kills the container, or a rollout still cuts that work off mid-run: Docker's default is 10 seconds, so `docker-compose.yml` sets `stop_grace_period: 30s`; Kubernetes waits `terminationGracePeriodSeconds` (30 by default, set explicitly above and in the Helm chart). Raise both together if you raise `SHUTDOWN_TIMEOUT_SECONDS`.
+- `accessModes`: "sufficient, and a deliberate safety rail: this alone stops a second pod from ever mounting the same SQLite file".
+- `strategy`: "Recreate, not the default RollingUpdate -- RollingUpdate would try to bring up a second pod before tearing down the first, which a ReadWriteOnce PVC blocks anyway (the new pod just hangs in ContainerCreating), turning a clean rollout into a stuck one. Recreate tears the old pod down first, trading a few seconds of downtime per deploy for a rollout that actually completes."
+- `env`: "The kubelet probes from the node's address, not loopback: let the nodes' addresses call /healthz and /readyz without the monitoring token (docs/monitoring.md, "Who may call them")."
+- `readinessProbe`: "/readyz: a database write works, DATA_DIR is writable and the scheduler runs. /healthz stays the liveness probe, so a locked database takes the pod out of the Service without restarting it."
+- Ingress annotation: "Agent-protocol WebSocket connections (wss://.../agent/connect) are long-lived and often idle -- raise this well past ingress-nginx's default, same reasoning as the plain-nginx proxy_read_timeout in the README's reverse-proxy section. Omit this annotation entirely if you don't use the Agent protocol."
+- `ingressClassName`: "both work identically from PerchTail's side."
+<!-- /private -->
+
+**Stop grace period.** On shutdown, running jobs get up to `SHUTDOWN_TIMEOUT_SECONDS` (20) to finish. The orchestrator must wait longer: `docker-compose.yml` sets `stop_grace_period: 30s` (Docker's default is 10 s), Kubernetes `terminationGracePeriodSeconds: 30`. Raise both with it.
+
+<!-- private -->
+PerchTail stops starting background jobs; the running ones are an audit purge, an alert pass, a file-name index pass, source checks or a scheduled backup. If the orchestrator kills sooner, a rollout cuts that work off mid-run. Kubernetes' default is 30 seconds, set explicitly in the manifest and in the Helm chart.
+<!-- /private -->
 
 ## Solution 1: active-passive (warm standby)
 
-**Load balancing type: failover only — the standby pod never receives live traffic simultaneously with the primary.**
+**Failover only: the standby never serves at the same time as the primary.**
 
-Two flavors, in increasing order of how much downtime a failure actually costs:
+- **1a**: Solution 0 with tighter probe intervals, relying on a quick reschedule.
+- **1b**: replicate the SQLite file continuously (e.g. [Litestream](https://litestream.io/)) and keep a standby pod at 0 replicas until promotion; a running standby would run every job (source checks, alert webhooks) from stale data. On failure, restore the latest snapshot into it and switch traffic, by hand or with your own tooling. PerchTail has no built-in replication: build and test it yourself. The tool must cope with the hourly WAL checkpoint and truncation (`wal_checkpoint`). The standby needs its own `DATA_DIR`, the same `CREDENTIAL_ENCRYPTION_KEY`, and copies of the credential salt and SSH `known_hosts`, which aren't in the database file.
 
-- **1a — faster failover, no new infrastructure.** Tighten Solution 0's probe intervals and rely on Kubernetes rescheduling the pod quickly. This is really Solution 0 tuned, not a new architecture.
-- **1b — real warm standby with data continuity.** Continuously replicate the SQLite file to object storage (e.g. [Litestream](https://litestream.io/)), and keep a second pod provisioned with its replica count held at 0 until promotion — not merely kept out of `Ready`: a running PerchTail runs every background job whether or not it serves traffic, so a standby that runs would check sources and call alert webhooks from its stale copy. On primary failure, restore the latest replicated snapshot into the standby and flip it to serving. This meaningfully shortens recovery time compared to "wait for a fresh pod to reschedule against an empty PVC," but promotion isn't instant or fully automatic without extra tooling (a controller watching primary health and re-pointing the `Service` selector, or a manual runbook step) — it trades some downtime for real data continuity, not zero downtime. PerchTail has no built-in replication or standby: this is a setup you build and test yourself. PerchTail checkpoints and truncates SQLite's write-ahead log every hour (the `wal_checkpoint` job), and a replication tool must cope with that. The standby needs its own `DATA_DIR`, the same `CREDENTIAL_ENCRYPTION_KEY` and a copy of the credential salt and of SSH `known_hosts`, which live in `DATA_DIR` next to the database and aren't in the SQLite file a replication tool copies.
-
-Neither flavor needs another database, a scheduler redesign, or shared in-memory state — the standby is never live at the same time as the primary, so none of Solution 3's problems apply.
+<!-- private -->
+The flavors are in increasing order of how much downtime a failure costs. 1a is faster failover with no new infrastructure: really Solution 0 tuned, not a new architecture. 1b is a real warm standby with data continuity, the replica held at 0, not merely kept out of `Ready`. It meaningfully shortens recovery compared to "wait for a fresh pod to reschedule against an empty PVC", but promotion isn't instant or fully automatic without extra tooling (a controller watching primary health and re-pointing the `Service` selector, or a manual runbook step): it trades some downtime for real data continuity, not zero downtime. The salt and `known_hosts` live in `DATA_DIR` next to the database. Neither flavor needs another database, a scheduler redesign or shared in-memory state: the standby is never live with the primary, so none of Solution 3's problems apply.
+<!-- /private -->
 
 ## Solution 2: sticky-session active-active (partial — don't stop here)
 
-**Load balancing type: client/session affinity** (IP-hash or cookie-based sticky routing at the nginx/Ingress layer), the thing people usually reach for first when told "add a load balancer." Worth naming explicitly so it's clear why it isn't actually a solution on its own:
+Session affinity (IP hash or cookie) keeps a browser on one pod, which avoids some per-process state problems, but **does nothing for SQLite's single writer**: two pods writing logins, rule edits and audit entries at once is unsafe. Don't use it.
 
-- Sticky routing can keep one browser session's requests landing on the same pod, which would avoid some of the per-process state problems (agent connections, the scratch cache) described in Solution 3 below.
-- It does **nothing** for SQLite's single-writer constraint. Two different users' browsers, pinned to two different pods, can both attempt writes (a login, a rule edit, a source change, an audit-log entry) against two independent SQLite file handles at the same time — that's exactly the failure mode multi-writer SQLite doesn't handle safely, sticky sessions or not.
-
-Sticky sessions alone don't make several instances safe, so don't adopt them as an answer.
+<!-- private -->
+Load balancing type: client/session affinity, sticky routing at the nginx/Ingress layer, the thing people usually reach for first when told "add a load balancer", named explicitly so it's clear why it isn't a solution on its own. The state problems it avoids are agent connections and the scratch cache (Solution 3). Two different users' browsers, pinned to two different pods, can both attempt writes (a login, a rule edit, a source change, an audit-log entry) against two independent SQLite file handles at the same time — exactly the failure mode multi-writer SQLite doesn't handle safely. Sticky sessions alone don't make several instances safe.
+<!-- /private -->
 
 ## Solution 3: true active-active horizontal scaling
 
-**Load balancing type: standard round-robin / least-connections — no stickiness required for anything backed by shared state.** PerchTail can't run this way: it would take changes in PerchTail itself, not configuration. What stands in the way:
+Round-robin across replicas would need changes in PerchTail, not configuration:
 
-1. **The database is SQLite**, which allows one writer, on a local disk. The file-name index's search is built on an SQLite FTS5 trigram table, or on PostgreSQL on a `pg_trgm` trigram index (`app/name_index_store.py`).
-2. **Login throttling is in process memory** (`app/login_throttle.py`): each replica would count failed sign-ins on its own, so an attacker spreading attempts across replicas would get more tries.
-3. **Every replica would run every background job.** The twelve jobs in [What lives in the process](#what-lives-in-the-process) run in each process, so `replicas: N` means N uncoordinated copies of each job working on the same data.
-4. **Agent connections and the scratch cache are per process.** `app/agent_registry.py` keeps the push agents' WebSocket connections in memory — a command for a source whose agent is connected to pod A can't be served by pod B. The scratch cache is local disk per pod, with the same problem for an open and its matching download landing on different pods. The connector limits are counted per process too.
+1. **SQLite** allows one writer on a local disk (file-name search uses an FTS5 trigram table, or `pg_trgm` on PostgreSQL).
+2. **Login throttling** is per process, so spreading attempts across replicas gives an attacker more tries.
+3. **Every replica runs every job**, uncoordinated, on the same data.
+4. **Agent connections, scratch and connector limits** are per process: pod B can't reach an agent connected to pod A, and an open and its download may land on different pods.
+
+<!-- private -->
+Load balancing type: standard round-robin / least-connections — no stickiness required for anything backed by shared state. Code: `app/name_index_store.py` (index search), `app/login_throttle.py` (throttling, in process memory), `app/agent_registry.py` (agent WebSocket connections in memory). The twelve jobs in "What lives in the process" run in each process, so `replicas: N` means N uncoordinated copies of each job. The scratch cache is local disk per pod.
+<!-- /private -->
 
 ## Recommendation
 
-Use **Solution 0** — it needs no change, and is fully described above and in the README's reverse-proxy section. Consider Solution 1 only if you need faster recovery than a pod reschedule gives, and test the failover yourself. Don't use Solutions 2 or 3: PerchTail doesn't support more than one active instance.
+Use **Solution 0**. Consider Solution 1 only if you need faster recovery than a reschedule, and test the failover. PerchTail doesn't support more than one active instance (Solutions 2 and 3).
+
+<!-- private -->
+Solution 0 needs no change and is fully described above and in the README's reverse-proxy section.
+<!-- /private -->

@@ -2,19 +2,26 @@
 
 Thanks for considering it. Contributions of any size help: a typo fix, a bug report, a test, a connector.
 
+**Reporting.** Open an issue for a bug or a feature request, with the PerchTail version, how it is installed and what you saw. Never report a vulnerability in a public issue or pull request: follow [SECURITY.md](SECURITY.md).
+
 ## License and CLA
 
-PerchTail is licensed under the [AGPL-3.0](LICENSE). Before a pull request can be merged, its author signs the [Contributor License Agreement](CLA.md), once: it lets the maintainer distribute your contribution under the project's license and under other terms, while you keep the copyright in it. Say so in the pull request if your employer has rights in what you write.
+PerchTail is licensed under the [AGPL-3.0](LICENSE). Before a contribution can be accepted, its author signs the [Contributor License Agreement](CLA.md), once: it lets the maintainer distribute your contribution under the project's license and under other terms, while you keep the copyright in it. Say so in the pull request if your employer has rights in what you write.
 
 ## Before you start
 
 For anything beyond a small fix, please open an issue or discussion first. This project touches production credentials and RBAC, so design changes in those areas need a conversation before a PR, not after.
 
+<!-- private -->
 [CLAUDE.md](CLAUDE.md) is a short architecture brief: what PerchTail stores, its components and scheduled jobs, the data model, the security design and the repository layout. Read it before a larger change. If your change makes a statement in it untrue, update it in the same pull request.
+<!-- /private -->
 
 ## Development setup
 
-You need Python 3.12, Node.js 22 and, for the push agent, Go (see "Push agent (Go)" below). The commands below are for a Linux or macOS shell.
+You need Python 3.12 (backend), Node.js 22 (frontend) and Go (push agent). Before opening a pull request, run `ruff check backend`, `black --check backend` and `pytest` from the repository root, `npm run check` and `npm test` from `frontend/`, and `go vet ./...`, `gofmt -l .` and `go test ./...` from `agent/`.
+
+<!-- private -->
+The commands below are for a Linux or macOS shell. Go: see "Push agent (Go)" below.
 
 ### Backend (FastAPI)
 
@@ -146,24 +153,35 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
 ```
 
 The version must be `X.Y.Z`, `X.Y.Z-rc.N` or `X.Y.Z-beta.N` (`internal/agent/version.go`); anything else counts as unknown. Configuration and service setup are in `agent/README.md`.
+<!-- /private -->
 
 ## Conventions
 
-- Type hints everywhere; Pydantic models for API request/response bodies.
-- `ruff` + `black` for lint/format; run both before opening a PR.
-- Tests via `pytest`. Unit tests mock the SSH/SMB/WinRM and agent clients and never reach a real remote host; the e2e suite uses the throwaway local test servers described above.
-- Two backend tests cover every endpoint at once. `tests/test_every_endpoint_needs_auth.py` calls each operation without signing in and expects 401 or 403, except those in its `PUBLIC_OPERATIONS` list: a new endpoint that must be public goes in that list, with a one-line comment saying why. `tests/test_api_properties.py` runs Schemathesis against the OpenAPI schema as a super admin and fails on any 5xx; operations that would reach a source, agent, webhook, SSO provider or GitHub are excluded, and any other outbound connection fails the test. It runs 25 examples per operation with a fixed seed; set `SCHEMATHESIS_MAX_EXAMPLES` for a longer run by hand.
+- Type hints everywhere; Pydantic models for API request and response bodies; `ruff` and `black` before a PR.
+- Tests with `pytest`; unit tests mock the SSH, SMB, WinRM and agent clients and never reach a real remote host.
+- A new endpoint needs authentication; one that must be public is listed in `PUBLIC_OPERATIONS`, with a comment saying why.
+- A change to the database models needs an Alembic migration.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`), with a scope where it helps (`feat(rbac): ...`).
 - Markdown: one paragraph or list item per line, no hard wraps.
+
+<!-- private -->
+- The e2e suite uses the throwaway local test servers described above.
+- Two backend tests cover every endpoint at once. `tests/test_every_endpoint_needs_auth.py` calls each operation without signing in and expects 401 or 403, except those in its `PUBLIC_OPERATIONS` list: a new endpoint that must be public goes in that list, with a one-line comment saying why. `tests/test_api_properties.py` runs Schemathesis against the OpenAPI schema as a super admin and fails on any 5xx; operations that would reach a source, agent, webhook, SSO provider or GitHub are excluded, and any other outbound connection fails the test. It runs 25 examples per operation with a fixed seed; set `SCHEMATHESIS_MAX_EXAMPLES` for a longer run by hand.
 - Frontend dependency advisories: CI fails on any high or critical `npm audit` advisory, and the daily security scan on any at all, through `.github/scripts/npm_audit.py`. An advisory can be accepted in `.github/npm-audit-exceptions.json` only when it has no fixed version and doesn't reach what PerchTail ships, with the reason and an expiry date at most about a month away. CI fails again once the date passes, and once the advisory is gone, so the exception is removed when Dependabot brings the fix.
 - Image advisories: the daily security scan runs Grype on the published image and fails on any advisory with a fix, except those listed in `.grype.yaml`, each with its reason and a "Review by" date; `.github/scripts/grype_exceptions.py` fails the scan once a date passes. List only an advisory with no fix for the Python line the image uses, or in a part of the image PerchTail never runs.
+<!-- /private -->
 
 ## Pull requests
 
-1. Fork, branch from `dev` (the integration branch everything lands on between releases; `main` only moves forward at a tagged release), keep the PR focused on one change, and open it against `dev`.
-2. Add or update tests for anything behavior-affecting.
-3. Add an entry under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md) in the same pull request, for anything a user or operator would notice. The changelog is written by hand; follow the sections already there (`Upgrading`, `Added`, and so on).
-4. Describe what changed and why in the PR description, and link the issue if there is one.
+This repository receives a snapshot of each release; development happens elsewhere. Pull requests are still welcome here:
+
+1. Keep a pull request focused on one change, with tests for anything that changes behaviour.
+2. Describe what changed and why, and link the issue if there is one.
+3. Add an entry under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for anything a user or operator would notice, following the sections already there (`Upgrading`, `Added`, and so on).
+4. If the change is accepted and the CLA is signed, the maintainer brings the change into the development tree, and it reaches this repository with the next release.
+
+<!-- private -->
+In the development repository: fork, branch from `dev` (the integration branch everything lands on between releases; `main` only moves forward at a tagged release), and open the PR against `dev`. The changelog is written by hand, in the same pull request.
 
 ## Releasing (maintainers)
 
@@ -199,6 +217,7 @@ Push agents upgraded from the portal (#319) install a binary only if `SHA256SUMS
 4. Keep `agent-signing.pem` offline (an encrypted backup, a password manager), and never commit it. Losing it means new agents need a new public key and the agents already installed can't verify upgrades signed with another one: they would have to be upgraded by hand once.
 
 Rotating the key works the same way, and has the same cost: agents built with the old public key refuse releases signed with the new one, so each of them is upgraded by hand once.
+<!-- /private -->
 
 ## Security-sensitive areas
 

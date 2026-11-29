@@ -1,24 +1,24 @@
 # Bulk import and export
 
-**Settings → Import / export** (super admins only) creates and updates customers, folders, sources and their rules from one YAML file, and exports the current configuration in the same format. Use it to set up many sources at once, to keep the configuration in version control, or to copy it between PerchTail instances.
+**Settings → Import / export** (super admins only) creates and updates customers, folders, sources and rules from one YAML file, and exports the configuration in the same format. Start from the [template](examples/perchtail-import.example.yaml) (**Download template**, **Start from template**); **Export current configuration** downloads what PerchTail has now.
 
-Start from the [template](examples/perchtail-import.example.yaml), which the import screen also offers (**Download template**, **Start from template**). **Export current configuration** downloads what PerchTail has now.
+<!-- private -->
+Uses: setting up many sources at once, keeping the configuration in version control, or copying it between PerchTail instances. The import screen also offers the template.
+<!-- /private -->
 
 ## How an import works
 
-1. Paste the file, or pick it with **Load a file**, and click **Preview**. Nothing is written yet. The preview lists every customer, folder and source the file would create or change, and what changes, or the problems that stop it (**Problems — nothing was imported**), each with its place in the file (`customers[0].sources[2].base_path`).
-2. Type credentials for any SSH, SMB or WinRM source that has none, in the file or saved, or leave them blank and set them later in each source's settings.
-3. Click **Apply** (the button shows how many changes). The whole file is applied in one transaction: either every change lands or none does.
+1. Paste or **Load a file**, then **Preview**: nothing is written; it lists what would be created or changed, or the problems (**Problems — nothing was imported**) with their place (`customers[0].sources[2].base_path`).
+2. Type credentials for SSH, SMB or WinRM sources that have none, or set them later.
+3. **Apply**: one transaction, all changes or none.
 
-An import is **idempotent**: importing the same file again changes nothing, except that credentials given in it are set again (see [Credentials](#credentials)). It is also **additive**: customers, folders and sources the file doesn't mention are left as they are, and none is ever deleted.
+An import is **idempotent** (credentials in the file are set again, see [Credentials](#credentials)) and **additive**: nothing is ever deleted. At most 1 MB and 5000 sources per file.
 
-A file can be at most 1 MB and hold at most 5000 sources.
+<!-- private -->
+The preview lists every customer, folder and source the file would create or change, and what changes. Credentials missing are those neither in the file nor saved; leaving them blank means setting them later in each source's settings. The Apply button shows how many changes. Idempotent: importing the same file again changes nothing, except the credentials. Additive: customers, folders and sources the file doesn't mention are left as they are.
+<!-- /private -->
 
-Things are matched by name:
-
-- a customer by its name;
-- a folder by its name under the same parent folder of the same customer;
-- a source by its name under the same customer, wherever it sits in that customer's folders. Putting it under another folder in the file moves it. A source with no customer is matched among the other sources with no customer. The protocol of an existing source can't be changed by an import.
+Matching is by name: a customer by name; a folder by name under the same parent of the same customer; a source by name within its customer, in any folder (a different folder in the file moves it), or among sources with no customer. An existing source's protocol can't change.
 
 ## Format
 
@@ -38,28 +38,27 @@ A source:
 
 | Key | Required | Notes |
 |---|---|---|
-| `name` | yes | |
-| `protocol` | yes | `ssh`, `smb`, `winrm`, `local` or `agent` |
-| `host` | yes | |
-| `port` | no | the protocol's default otherwise |
-| `base_path` | yes, unless `roots` | checked as in the source editor, see [Base path](source-setup.md#base-path); a push-agent source's is trimmed and only refused when it contains control characters, in the editor too |
-| `roots` | no | two or more `{label, path}` to read several folders, at most **Folders per source** (Settings → Source defaults) or, for an existing source that already has more, as many as it has, and not for push-agent sources; see [Several folders in one source](source-setup.md#several-folders-in-one-source) |
-| `enabled` | no | default `true` |
-| `search_indexing_enabled` | no | removed in 0.7 with the content index: a file that sets it is refused (a problem at `...search_indexing_enabled`, nothing imported); remove the key |
-| `name_index_enabled` | no | default `true`: the source's file names (never content) go into the file-name index |
-| `winrm_scheme` | no | WinRM sources only: `https` or `http`. Left out: `https` when `port` is left out or is 5986, `http` for any other port |
-| `tls_ca_pem` | no | WinRM sources only: the CA certificate (PEM) of an HTTPS listener whose certificate comes from an internal CA or is self-signed, as **CA certificate** in the source editor |
-| `smb_require_signing` | no | SMB sources only: `false` lets the source connect to a server that doesn't sign its messages, as **Require signing** in the source editor. Left out: a new source requires signing; an existing one keeps its setting |
-| `smb_encrypt` | no | SMB sources only: `true` asks for SMB 3 encryption and refuses a server that can't encrypt, as **Encrypt** in the source editor. Left out: a new source leaves encryption to the server; an existing one keeps its setting |
-| `agent_upgrade_policy` | no | push-agent sources only: `inherit` (default, follows Settings → Agents), `off`, `manual` or `automatic`; see [agent upgrades](../agent/README.md#upgrades-from-the-portal) |
-| `credential` | no | SSH, SMB and WinRM sources only: `username` plus `password` or `private_key` (a key without a passphrase); see below |
-| `rules` | no | replaces the source's rules when given; leave it out to keep the rules it has |
-| `redaction_rules` | no | the source's own redaction rules; replaces them when given, leave it out to keep them; see below |
-| `redaction_disable` | no | names of the system redaction rules the source turns off; replaces that list when given, leave it out to keep it |
+| `name`, `protocol`, `host` | yes | `protocol`: `ssh`, `smb`, `winrm`, `local` or `agent` |
+| `port` | no | protocol default |
+| `base_path` | yes, unless `roots` | as in the editor ([Base path](source-setup.md#base-path)); for push agents, trimmed and only refused for control characters |
+| `roots` | no | two or more `{label, path}`, up to **Folders per source** (Settings → Source defaults; or an existing source's count); not for agents ([Several folders](source-setup.md#several-folders-in-one-source)) |
+| `enabled`, `name_index_enabled` | no | default `true`; the index holds file names, never content |
+| `search_indexing_enabled` | no | removed in 0.7: refused; remove it |
+| `winrm_scheme` | no | WinRM only: `https` or `http`; default `https` when `port` is absent or 5986, `http` for any other port |
+| `tls_ca_pem` | no | WinRM: CA certificate (PEM) of an HTTPS listener |
+| `smb_require_signing` | no | SMB only: `false` allows unsigned servers; default: required (new), kept (existing) |
+| `smb_encrypt` | no | SMB only: `true` requires SMB 3 encryption; default: server's choice (new), kept (existing) |
+| `agent_upgrade_policy` | no | push agents only: `inherit` (default, follows Settings → Agents), `off`, `manual`, `automatic` ([agent upgrades](../agent/README.md#upgrades-from-the-portal)) |
+| `credential` | no | SSH, SMB, WinRM: `username` plus `password` or `private_key` (no passphrase) |
+| `rules`, `redaction_rules`, `redaction_disable` | no | replace the source's rules, own redaction rules, or turned-off system redaction rules when given; kept when left out |
 
-**Updating an existing source:** apart from `credential`, `rules`, `redaction_rules`, `redaction_disable`, `smb_require_signing` and `smb_encrypt`, every setting in the table takes the value in the file, or its default when the file leaves it out. For example, a source that's disabled in PerchTail is enabled again by a file without `enabled: false`, and a WinRM source loses its CA certificate when the file has no `tls_ca_pem`. Export first, and edit the exported file, to keep what's set. A source's **JEA endpoint** isn't in the file (see below) and is kept.
+<!-- private -->
+Table details shortened above: a push-agent source's `base_path` is checked the same way in the source editor too. `roots` reads several folders; for an existing source that already has more than the limit, as many as it has. `search_indexing_enabled` was removed with the content index: a file that sets it is refused (a problem at `...search_indexing_enabled`, nothing imported). `tls_ca_pem` is for a listener whose certificate comes from an internal CA or is self-signed, as **CA certificate** in the source editor. `smb_require_signing` is **Require signing** in the editor and lets the source connect to a server that doesn't sign its messages. `smb_encrypt` is **Encrypt**, asks for SMB 3 encryption and refuses a server that can't encrypt.
+<!-- /private -->
 
-Rules are evaluated in order and the **last match wins**, as everywhere in PerchTail. Write each as `include <pattern>` or `exclude <pattern>`; patterns are globs, or regexes when they start with `re:`. To add a note, use the long form:
+**Updating an existing source:** except `credential`, `rules`, `redaction_rules`, `redaction_disable`, `smb_require_signing` and `smb_encrypt`, every setting takes the file's value or its default: a disabled source without `enabled: false` is enabled again, and a WinRM source without `tls_ca_pem` loses its CA. Edit an export to keep what's set. The **JEA endpoint** isn't in the file and is kept.
+
+Rules: in order, **last match wins**; `include <pattern>` or `exclude <pattern>`, globs or `re:` regexes; the long form adds a note:
 
 ```yaml
 rules:
@@ -70,13 +69,17 @@ rules:
     notes: access logs
 ```
 
-Don't quote just the pattern. In `rules: [include **/*, exclude "*/secret/**"]` each item is a single string, so the quotes would become part of the pattern and the rule would never match; the import refuses such a pattern. Quote the whole rule if you need to (`- "exclude */secret/**"`), or use the list form above.
+Don't quote only the pattern (`exclude "*/secret/**"`): the quotes become part of it and the import refuses it. Quote the whole rule (`- "exclude */secret/**"`) or use the form above. At most 500 rules per source and 1000 characters per pattern (with `re:`); a new source with no rules shows nothing.
 
-A source has at most 500 rules, and a pattern (with its `re:` prefix) at most 1000 characters, as in the rule editor; the import refuses more.
+<!-- private -->
+"Last match wins" holds everywhere in PerchTail. In an inline list such as `rules: [include **/*, exclude "*/secret/**"]` each item is a single string, so a quoted pattern would never match. The limits are the rule editor's; the import refuses more.
+<!-- /private -->
 
-A new source with no rules shows nothing until rules are added.
+Redaction rules replace matching text before it leaves the server; up to 50 per source, each with `name` (≤ 48 characters, shown as `[redacted: <name>]`), an RE2 `pattern`, `max_length` (1–4096 bytes) and optionally `secret_group`, `enabled` (default `true`) and `notes`. A pattern that doesn't compile, matches empty text or can exceed `max_length` is refused. `redaction_disable` names existing system rules (which aren't in the file).
 
-Redaction rules replace matching text in file content before it leaves the server. A source has at most 50 of its own. Each of a source's own rules has a `name` (at most 48 characters, used in the replacement `[redacted: <name>]`), an RE2 `pattern`, `max_length` (the longest match it can make, in bytes, from 1 to 4096), and optionally `secret_group` (the capture group to replace instead of the whole match), `enabled` (default `true`) and `notes`. They're checked as when they're saved one by one: a pattern that doesn't compile, matches empty text, or can match more than `max_length` bytes is a problem. `redaction_disable` names system rules, which must exist; the system rules themselves aren't in the file.
+<!-- private -->
+`max_length` is the longest match the rule can make, in bytes. `secret_group` is the capture group replaced instead of the whole match. They're checked as when they're saved one by one; such a pattern is reported as a problem.
+<!-- /private -->
 
 ```yaml
 redaction_rules:
@@ -88,31 +91,32 @@ redaction_disable:
   - ipv4
 ```
 
-Unknown keys are reported as problems rather than ignored, so a typo like `base_pth` doesn't silently drop a setting.
+Unknown keys (a typo like `base_pth`) are problems, never ignored.
 
 ## Credentials
 
-Credentials are **never exported**. Re-importing an exported file keeps the credential each existing source already has.
+Credentials are **never exported**; re-importing an export keeps them. A source's credential comes from, in order:
 
-On import, a source's credential comes from, in this order:
+1. what you type in the import screen;
+2. its `credential` block: inline, or `${env:PERCHTAIL_IMPORT_NAME}`, a server environment variable whose name must start with `PERCHTAIL_IMPORT_` (so no other setting, such as the encryption key, can be read);
+3. the credential it already has.
 
-1. what you type for it in the import screen;
-2. its `credential` block in the file. A value can be inline, or a reference to an environment variable of the PerchTail server written `${env:PERCHTAIL_IMPORT_NAME}`. Only variables whose names start with `PERCHTAIL_IMPORT_` can be referenced, so an import can't read the server's other settings, such as the credential encryption key;
-3. the credential the source already has.
+A given credential always replaces the saved one (**credential replaced**, or **credential set** when the source had none); it is never compared, so the preview can't test a credential. Changing `host` or `port` of a source with a saved credential requires a new one, so it never goes to another host. Treat a file with inline passwords as the passwords: prefer env references or typing, and don't commit it.
 
-A credential given for an existing source, typed or in the file, always replaces the saved one, and the preview says **credential replaced** (**credential set** when the source had none). It is never compared with the saved credential, so the preview can't be used to check whether a credential is the right one. Importing a file with credentials again replaces them again.
-
-A file that changes the `host` or `port` of an existing source with a saved credential must give a credential for it, typed or in the file; otherwise the import is refused, so the saved credential is never sent to another host.
-
-A file with inline passwords is as sensitive as the passwords themselves. Prefer environment references or typing them in, and don't commit such a file to version control.
+<!-- private -->
+A credential given for an existing source can be typed or in the file; importing a file with credentials again replaces them again. Without a new credential on a host or port change, the import is refused.
+<!-- /private -->
 
 ## What isn't covered
 
-- Push-agent enrollment tokens: generate them on the source's page after importing.
-- A WinRM source's **JEA endpoint**: it isn't exported, and the import has no key for it. An import keeps the endpoint an existing source has; a new source has none, so it uses a WinRS shell until you set **JEA endpoint** in the source editor. When you copy a configuration to another instance, set it again on each WinRM source that uses the [read-only JEA endpoint](examples/jea/README.md).
-- Roles, grants, users, SSO and system settings.
-- Severity indicators and alerts.
+- Push-agent enrollment tokens: generate them after importing.
+- A WinRM source's **JEA endpoint**: kept on existing sources; a new one uses WinRS until you set it. Set it again after copying to another instance ([read-only JEA endpoint](examples/jea/README.md)).
+- Roles, grants, users, SSO, system settings, severity indicators and alerts.
+
+<!-- private -->
+Tokens are generated on the source's page. The JEA endpoint isn't exported and the import has no key for it; set **JEA endpoint** in the source editor, on each WinRM source that uses it.
+<!-- /private -->
 
 ## Audit
 
-Every customer, folder and source an import creates or changes gets its own audit entry, marked `"via": "import"`, plus one `config.import` entry with the totals. Exports are audited as `config.export`.
+Each customer, folder and source created or changed gets an audit entry with `"via": "import"`, plus one `config.import` with the totals. Exports: `config.export`.
