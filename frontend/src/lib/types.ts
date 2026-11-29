@@ -533,6 +533,9 @@ export interface SystemSettings {
   // it), and the longest an admin may give, in hours (1..2160).
   temporary_access_enabled: boolean
   temporary_access_max_hours: number
+  // Live alerts as a whole (super admins change it). Off, existing alerts
+  // are paused and can only be listed and deleted.
+  alerts_enabled: boolean
   // Why it can't be turned on or doesn't work now, or null when it can.
   password_reset_unavailable: string | null
 }

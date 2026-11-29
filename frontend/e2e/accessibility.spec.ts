@@ -366,7 +366,8 @@ const SYSTEM_SETTINGS_PAGES: [string, string, string][] = [
   ['source-defaults', 'Source defaults', 'Background check interval in minutes'],
   ['sign-in-security', 'Sign-in security', 'Require MFA for local accounts'],
   ['explorer', 'Explorer and limits', 'Connections view'],
-  ['alerts', 'Alerts', 'Alert check interval in seconds'],
+  // Alerts are off on a new install: the page as it is then.
+  ['alerts', 'Alerts', 'Allow alerts'],
   ['backups', 'Backups and updates', 'Backup interval in hours'],
   ['monitoring', 'Monitoring', ''],
 ]
@@ -479,9 +480,43 @@ test('accessibility: Settings -> Access review', async ({ page }) => {
 })
 
 test('accessibility: Alerts', async ({ page }) => {
+  await page.request.patch('/system-settings', { data: { alerts_enabled: true } })
+  try {
+    await page.goto('/#/alerts')
+    await settled(page, 'Alerts')
+    await expect(page.getByRole('button', { name: '+ New alert' })).toBeVisible()
+    await expectNoSeriousViolations(page)
+  } finally {
+    await page.request.patch('/system-settings', { data: { alerts_enabled: false } })
+  }
+})
+
+test('accessibility: Alerts, turned off', async ({ page }) => {
+  await page.request.patch('/system-settings', { data: { alerts_enabled: false } })
   await page.goto('/#/alerts')
   await settled(page, 'Alerts')
+  await expect(page.getByText('Alerts are turned off.')).toBeVisible()
   await expectNoSeriousViolations(page)
+})
+
+// The confirmation before turning alerts off; cancelled, so nothing changes.
+test('accessibility: Turn off alerts confirmation', async ({ page }) => {
+  await page.request.patch('/system-settings', { data: { alerts_enabled: true } })
+  try {
+    await page.goto('/#/settings/alerts')
+    await settled(page, 'Alerts')
+    const toggle = page.getByLabel('Allow alerts', { exact: true })
+    await expect(toggle).toBeChecked()
+    await page.locator('label.switch', { has: toggle }).click()
+    const dialog = page.getByRole('dialog', { name: 'Turn off alerts' })
+    await expect(dialog).toBeVisible()
+    await expectNoSeriousViolations(page)
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(toggle).toBeChecked()
+  } finally {
+    await page.request.patch('/system-settings', { data: { alerts_enabled: false } })
+  }
 })
 
 test('accessibility: My profile', async ({ page }) => {

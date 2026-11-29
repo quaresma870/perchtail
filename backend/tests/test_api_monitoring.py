@@ -104,6 +104,22 @@ def _healthy_stubs(monkeypatch, tmp_path):
     monkeypatch.setattr(get_settings(), "log_dir", str(tmp_path / "logs"))
 
 
+@pytest.mark.parametrize(("enabled", "overdue"), [(False, False), (True, True)])
+def test_alerts_turned_off_are_never_overdue(session, admin_client, monkeypatch, enabled, overdue):
+    from app import system_settings
+
+    system_settings.set_bool(session, "alerts_enabled", enabled)
+    session.commit()
+    # Long after startup, with no pass yet: overdue only while alerts run.
+    monkeypatch.setattr("app.api.monitoring.uptime_seconds", lambda: 86_400.0)
+    token = admin_client.post("/monitoring/token").json()["token"]
+    body = admin_client.get(
+        "/monitoring/health", headers={"Authorization": f"Bearer {token}"}
+    ).json()
+    assert body["alerts"]["overdue"] is overdue
+    assert body["status"] == ("degraded" if overdue else "ok")
+
+
 def test_regenerate_token_requires_manage_capability(plain_client):
     response = plain_client.post("/monitoring/token")
     assert response.status_code == 403

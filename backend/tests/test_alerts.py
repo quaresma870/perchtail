@@ -7,7 +7,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from app import alerts
+from app import alerts, system_settings
 from app.alerts import check_alert, deliver_due, post_webhook, queue_delivery, run_alert_pass
 from app.auth.models import Capability, Role, ScopeType, User
 from app.auth.rbac import create_role_grant
@@ -482,6 +482,7 @@ def test_a_pass_reads_sends_and_records(tmp_path, monkeypatch):
     SQLModel.metadata.create_all(engine)
     posted = _posts(monkeypatch)
     with Session(engine) as session:
+        system_settings.set_bool(session, "alerts_enabled", True)
         user = _user(session)
         source = _source(session, tmp_path)
         _write(tmp_path, "app.log", "")
@@ -500,6 +501,106 @@ def test_a_pass_reads_sends_and_records(tmp_path, monkeypatch):
         assert session.get(Alert, disabled_id).last_checked_at is None
     # Not due again until the interval has gone by.
     assert run_alert_pass(engine) is None
+
+
+def _pass_engine():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    SQLModel.metadata.create_all(engine)
+    return engine
+
+
+def test_a_pass_with_alerts_turned_off_reads_queues_and_sends_nothing(tmp_path, monkeypatch):
+    engine = _pass_engine()
+    posted = _posts(monkeypatch)
+    listed, read = [], []
+    from app.collectors import local
+
+    real_list, real_read = local.list_directory, local.read_range
+    monkeypatch.setattr(
+        local, "list_directory", lambda *a, **k: listed.append(a) or real_list(*a, **k)
+    )
+    monkeypatch.setattr(local, "read_range", lambda *a, **k: read.append(a) or real_read(*a, **k))
+    debug = []
+    monkeypatch.setattr(alerts.logger, "debug", lambda event, **kw: debug.append(event))
+    with Session(engine) as session:
+        user = _user(session)
+        source = _source(session, tmp_path)
+        _write(tmp_path, "app.log", "x\n")
+        _index(session, source, tmp_path, "app.log")
+        alert = _alert(session, user)
+        session.add(
+            AlertFileState(alert_id=alert.id, source_id=source.id, file_path="app.log", offset=0)
+        )
+        queue_delivery(session, alert, [alerts.Hit(source.id, "src", "app.log", 0, "refused")])
+        session.commit()
+        alert_id = alert.id
+    _write(tmp_path, "app.log", "connection refused\n", mode="a")
+
+    assert run_alert_pass(engine, force=True) is None
+    assert run_alert_pass(engine) is None
+    assert listed == [] and read == [] and posted == []
+    assert debug == ["alerts.pass_skipped_disabled", "alerts.pass_skipped_disabled"]
+    with Session(engine) as session:
+        [state] = session.exec(select(AlertFileState)).all()
+        assert (state.offset, state.checked_at) == (0, None)
+        assert len(session.exec(select(AlertDelivery)).all()) == 1
+        assert session.get(Alert, alert_id).last_checked_at is None
+
+
+def test_turning_alerts_on_again_never_fires_for_what_was_written_while_off(tmp_path, monkeypatch):
+    from app.api.auth import get_current_active_user
+    from app.api.system_settings import router as system_settings_router
+    from app.db import get_session
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    engine = _pass_engine()
+    posted = _posts(monkeypatch)
+    with Session(engine) as session:
+        system_settings.set_bool(session, "alerts_enabled", True)
+        admin = _user(session)
+        source = _source(session, tmp_path)
+        _write(tmp_path, "app.log", "")
+        _index(session, source, tmp_path, "app.log")
+        _alert(session, admin)
+
+    def switch(on: bool) -> None:
+        with Session(engine) as session:
+            app = FastAPI()
+            app.include_router(system_settings_router)
+            app.dependency_overrides[get_session] = lambda: session
+            user = session.exec(select(User)).first()
+            app.dependency_overrides[get_current_active_user] = lambda: user
+            answer = TestClient(app).patch("/system-settings", json={"alerts_enabled": on})
+            assert answer.status_code == 200
+
+    def reindex() -> None:
+        # The file-name index lists the file again, with its size now.
+        with Session(engine) as session:
+            entry = session.exec(select(FileNameEntry)).one()
+            entry.size = (tmp_path / "app.log").stat().st_size
+            session.add(entry)
+            session.commit()
+
+    run_alert_pass(engine, force=True)
+    _write(tmp_path, "app.log", "connection refused 1\n", mode="a")
+    assert run_alert_pass(engine, force=True).hits == 1
+
+    switch(False)
+    _write(tmp_path, "app.log", "connection refused while off\n", mode="a")
+    reindex()
+    switch(True)
+    with Session(engine) as session:
+        assert session.exec(select(AlertFileState)).all() == []
+
+    assert run_alert_pass(engine, force=True).hits == 0
+    assert run_alert_pass(engine, force=True).hits == 0
+    _write(tmp_path, "app.log", "connection refused 2\n", mode="a")
+    assert run_alert_pass(engine, force=True).hits == 1
+    lines = [hit["line"] for post in posted for hit in post["json"]["hits"]]
+    assert lines == ["connection refused 1", "connection refused 2"]
 
 
 def test_only_files_that_changed_size_are_read(session, tmp_path, monkeypatch):

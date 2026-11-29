@@ -635,9 +635,17 @@ The check runs every `AUDIT_INTEGRITY_CHECK_INTERVAL_DAYS` days (1 by default). 
 
 An alert calls a webhook when a new line matching its query is written to the files it watches. **Alerts** in the top bar shows the alerts you own; each user sees only their own, super admins included.
 
+### Turning alerts on and off
+
+Alerts are off on a new install, so nothing calls a webhook until a super admin turns on **Allow alerts** on **Settings → Alerts** (`alerts_enabled`, see [configuration.md](configuration.md#settings--alerts)); an install upgraded from an earlier version keeps them on. Only a super admin changes it; whoever else manages system settings sees it but can't change it.
+
+- While off, the **Alerts** menu and page are gone (the page says "Alerts are turned off."), no file is read and no webhook is called. Existing alerts are kept but paused: they can still be listed and deleted through the API, while creating, changing or testing one is refused (409, `alerts_disabled`, audited as `access.denied`).
+- Turning it off asks first, then drops every webhook call waiting to be sent or retried; the `system_settings.update` entry records how many (`dropped_deliveries`).
+- Turning it on again starts each alert at the current end of its files, as the [file-name index](#file-name-index) lists them: nothing written while alerts were off fires.
+
 ### Who can create alerts
 
-Creating, editing, testing and turning alerts on or off needs **Create and edit alerts (webhooks export log content)**; without it you can still see and delete your own. An alert runs only while its owner is active and holds that capability, and reads only sources its owner can currently view.
+The **Alerts** menu shows only to super admins and roles with **Create and edit alerts (webhooks export log content)**, while alerts are on; anyone else opening the page is told "You can't use alerts.". Creating, editing, testing and turning alerts on or off needs that capability; without it you can still delete your own through the API. An alert runs only while its owner is active and holds that capability, and reads only sources its owner can currently view.
 
 <!-- private -->
 - The owner's state is checked at every pass.

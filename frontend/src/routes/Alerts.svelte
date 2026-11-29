@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
   import { api, ApiError } from '../lib/api'
   import { currentUser, hasCapability } from '../lib/auth'
+  import { systemSettings, systemSettingsLoaded } from '../lib/settings'
+  import { ALERTS_NOT_ALLOWED, ALERTS_TURNED_OFF, alertsAccess } from '../lib/settings-nav'
   import { confirmAction } from '../lib/confirm'
   import { buildConnectionTree, type ConnectionTreeNode } from '../lib/connection-tree'
   import type { Alert, AlertCreate, AlertTestResult, Source } from '../lib/types'
@@ -222,7 +223,14 @@
     }
   }
 
-  onMount(load)
+  // Alerts turned off, or a user who can't use them: the page says so and
+  // never asks the alerts API. It waits for the real settings first.
+  $: access = alertsAccess($currentUser, $systemSettings.alerts_enabled)
+  let started = false
+  $: if ($systemSettingsLoaded && access === 'allowed' && !started) {
+    started = true
+    load()
+  }
 </script>
 
 <div class="page">
@@ -235,13 +243,20 @@
         in Settings → Alerts.
       </p>
     </div>
-    {#if canManage}
+    {#if canManage && access === 'allowed'}
       <button class="btn btn-primary" on:click={() => (showForm ? closeForm() : openCreate())}>
         {showForm ? 'Cancel' : '+ New alert'}
       </button>
     {/if}
   </div>
 
+  {#if !$systemSettingsLoaded}
+    <p class="hint">Loading…</p>
+  {:else if access !== 'allowed'}
+    <p class="hint" role="status">
+      {access === 'turned_off' ? ALERTS_TURNED_OFF : ALERTS_NOT_ALLOWED}
+    </p>
+  {:else}
   {#if showForm}
     <form class="card alert-form" on:submit|preventDefault={saveAlert}>
       <h2>{editingId === null ? 'New alert' : 'Edit alert'}</h2>
@@ -391,6 +406,7 @@
         </li>
       {/each}
     </ul>
+  {/if}
   {/if}
 </div>
 

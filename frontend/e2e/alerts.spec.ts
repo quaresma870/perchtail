@@ -1,5 +1,14 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { confirmPopup } from './popups'
+
+// Alerts are off on a new install, as the e2e backend is: each test turns
+// them on and leaves them off again.
+const setAlerts = async (page: Page, on: boolean) => {
+  const response = await page.request.patch('/system-settings', { data: { alerts_enabled: on } })
+  expect(response.ok(), await response.text()).toBeTruthy()
+}
+test.beforeEach(async ({ page }) => setAlerts(page, true))
+test.afterEach(async ({ page }) => setAlerts(page, false))
 
 // example.com resolves to a real, public, non-loopback/non-private address
 // so app/webhook_safety.py's SSRF guard (checked at alert-create time)
@@ -99,4 +108,56 @@ test('alerts: an http:// webhook is refused, and an old one is flagged in the li
   await page.reload()
   const row = page.locator('.alert-row', { hasText: 'Old plain alert' })
   await expect(row.locator('.insecure-warning')).toContainText("aren't encrypted")
+})
+
+test('alerts: a super admin turns them off, the menu goes and the page says so', async ({ page }) => {
+  const mainNav = page.locator('main > nav')
+  await page.goto('/#/settings/alerts')
+  await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible()
+  await expect(mainNav.getByRole('link', { name: 'Alerts' })).toBeVisible()
+  const toggle = page.getByLabel('Allow alerts', { exact: true })
+  await expect(toggle).toBeChecked()
+  await expect(page.getByLabel('Alert check interval in seconds')).toBeVisible()
+
+  await page.locator('label.switch', { has: toggle }).click()
+  await expect(page.getByRole('dialog', { name: 'Turn off alerts' })).toContainText(
+    'pending webhook calls are dropped',
+  )
+  await confirmPopup(page, 'Turn off')
+  await expect(toggle).not.toBeChecked()
+  await expect(page.getByLabel('Alert check interval in seconds')).toHaveCount(0)
+  await expect(page.getByText(/Existing alerts are paused/)).toBeVisible()
+  await expect(mainNav.getByRole('link', { name: 'Alerts' })).toHaveCount(0)
+
+  // The page itself, bookmarked or typed, says so without asking for alerts.
+  const asked: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/alerts')) asked.push(request.url())
+  })
+  await page.goto('/#/alerts')
+  await expect(page.getByText('Alerts are turned off.')).toBeVisible()
+  await expect(page.getByRole('button', { name: '+ New alert' })).toHaveCount(0)
+  expect(asked).toEqual([])
+})
+
+test("alerts: a user without manage_alerts doesn't see the menu or the page", async ({ page }) => {
+  await page.route(/\/auth\/me$/, async (route) => {
+    const response = await route.fetch()
+    const user = await response.json()
+    await route.fulfill({
+      response,
+      json: { ...user, is_super_admin: false, global_capabilities: ['view_audit_log'] },
+    })
+  })
+  const asked: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/alerts')) asked.push(request.url())
+  })
+  await page.goto('/#/viewer')
+  const mainNav = page.locator('main > nav')
+  await expect(mainNav.getByRole('link', { name: 'Viewer' })).toBeVisible()
+  await expect(mainNav.getByRole('link', { name: 'Alerts' })).toHaveCount(0)
+  await page.goto('/#/alerts')
+  await expect(page.getByText("You can't use alerts.")).toBeVisible()
+  expect(asked).toEqual([])
 })

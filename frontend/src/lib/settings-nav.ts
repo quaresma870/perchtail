@@ -45,6 +45,26 @@ export function canOpenAuditLogPage(user: CurrentUser | null, auditViewEnabled: 
   return canViewAuditLog(user, auditViewEnabled) || canManageSystemSettings(user)
 }
 
+/** Whether the Alerts page can be used, or why not: alerts turned off
+ * deployment-wide (`alerts_enabled`), or a user who isn't a super admin and
+ * doesn't hold `manage_alerts`, the capability the server asks for to
+ * create, change and test alerts. */
+export type AlertsAccess = 'allowed' | 'turned_off' | 'not_allowed'
+
+export const ALERTS_TURNED_OFF = 'Alerts are turned off.'
+export const ALERTS_NOT_ALLOWED = "You can't use alerts."
+
+export function alertsAccess(user: CurrentUser | null, alertsEnabled: boolean): AlertsAccess {
+  if (!user) return 'not_allowed'
+  if (!alertsEnabled) return 'turned_off'
+  return has('manage_alerts')(user, true) ? 'allowed' : 'not_allowed'
+}
+
+/** The Alerts link in the top menu. */
+export function showsAlertsMenu(user: CurrentUser | null, alertsEnabled: boolean): boolean {
+  return alertsAccess(user, alertsEnabled) === 'allowed'
+}
+
 const GROUPS: { label: string; pages: PageDefinition[] }[] = [
   {
     label: 'Sources',

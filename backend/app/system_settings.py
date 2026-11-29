@@ -49,6 +49,13 @@ BOOL_DEFAULTS: dict[str, str] = {
     # (app/api/system_settings.py, `revoke_temporary_grant_ids`), and the
     # others run to their end.
     "temporary_access_enabled": "false",
+    # Live alerts (#305, app/alerts.py) as a whole. Off by default on new
+    # installs, so none calls a webhook until a super admin turns them on; an
+    # install from before this default keeps them on (the migration after
+    # d3b9f5a17c42 stores it there). Super admins only. Off, alerts are kept
+    # but paused: no pass reads or sends anything, and turning them off drops
+    # the pending webhook calls (app/api/system_settings.py).
+    "alerts_enabled": "false",
 }
 
 # The password recovery settings, which only a super admin may change

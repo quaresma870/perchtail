@@ -2,7 +2,7 @@
   import Router, { push, replace } from 'svelte-spa-router'
   import { onMount } from 'svelte'
   import { authChecked, currentUser, logout, mfaSetupRequired, refreshCurrentUser } from './lib/auth'
-  import { canOpenAuditLogPage } from './lib/settings-nav'
+  import { canOpenAuditLogPage, showsAlertsMenu } from './lib/settings-nav'
   import { currentHash } from './lib/hash'
   import { serverReachable } from './lib/server-status'
   import { closeAllTabs } from './lib/viewer-tabs'
@@ -183,7 +183,9 @@
         <span>PerchTail</span>
       </div>
       <a href="#/viewer" class:active={isActive('/viewer')}>Viewer</a>
-      <a href="#/alerts" class:active={isActive('/alerts')}>Alerts</a>
+      {#if showsAlertsMenu($currentUser, $systemSettings.alerts_enabled)}
+        <a href="#/alerts" class:active={isActive('/alerts')}>Alerts</a>
+      {/if}
       <a href="#/settings" class:active={isActive('/settings')}>Settings</a>
       <span class="spacer"></span>
       <UserMenu

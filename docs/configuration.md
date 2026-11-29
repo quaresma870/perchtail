@@ -334,6 +334,7 @@ No stored setting: **Generate token** (or **Regenerate token**) creates the bear
 
 | Key | On screen | Default | Accepted values | Effect |
 |---|---|---|---|---|
+| `alerts_enabled` | **Allow alerts** | off on a new install; on for an install upgraded from 0.7.1 or earlier | on, off | Whether alerts run at all. Off, the **Alerts** menu and page are gone, no file is read and no webhook is called; existing alerts are kept but paused, can still be listed and deleted through the API, and creating, changing or testing one is refused (HTTP 409, `alerts_disabled`, audited as `access.denied`). Turning it off drops the pending webhook calls (their number goes in the `system_settings.update` entry as `dropped_deliveries`) and asks for confirmation; turning it on again starts each alert at the current end of its files, so nothing written meanwhile fires. Only a super admin can change it (`access.denied`, reason `alerts_enabled_changed`, for anyone else). While off, the other settings of this card are hidden. |
 | `alerts_interval_seconds` | **Check alerts every** | `60` | 15 to 3600 seconds | How often the lines appended to watched files are read. |
 
 ### Settings → Backups and updates

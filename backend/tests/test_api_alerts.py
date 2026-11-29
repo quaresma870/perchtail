@@ -1,6 +1,7 @@
 import uuid
 
 import pytest
+from app import system_settings
 from app.api.alerts import router as alerts_router
 from app.api.auth import get_current_active_user
 from app.auth.models import Capability, Role, ScopeType, User
@@ -36,6 +37,13 @@ def _make_source(session, *, name="app01") -> Source:
     session.commit()
     session.refresh(source)
     return source
+
+
+@pytest.fixture(autouse=True)
+def _alerts_on(session):
+    # Off by default on a new install; these tests are about alerts running.
+    system_settings.set_bool(session, "alerts_enabled", True)
+    session.commit()
 
 
 @pytest.fixture()
@@ -460,3 +468,49 @@ def test_an_update_without_the_webhook_url_keeps_it(session, client_for):
     assert changed.json()["webhook_url_masked"] == "https://other.example.com/…"
     session.refresh(alert)
     assert webhook_url(alert) == "https://other.example.com/two"
+
+
+# --- alerts turned off (alerts_enabled) ---------------------------------------
+
+
+def test_alerts_turned_off_refuse_create_change_and_test_and_keep_list_and_delete(
+    session, client_for, monkeypatch
+):
+    from app.auth.models import AuditLog
+
+    posted = []
+    monkeypatch.setattr("app.api.alerts.post_webhook", lambda *a, **_: posted.append(a))
+    user = _make_user(session)
+    client = client_for(user)
+    created = client.post(
+        "/alerts", json={"name": "a", "query": "q", "webhook_url": "https://example.com/hook"}
+    ).json()
+    system_settings.set_bool(session, "alerts_enabled", False)
+    session.commit()
+
+    refused = {"detail": "Alerts are turned off.", "error_code": "alerts_disabled"}
+    create = client.post(
+        "/alerts", json={"name": "b", "query": "q", "webhook_url": "https://example.com/hook"}
+    )
+    change = client.patch(f"/alerts/{created['id']}", json={"name": "c"})
+    test = client.post(f"/alerts/{created['id']}/test")
+    for answer in (create, change, test):
+        assert answer.status_code == 409
+        assert answer.json() == refused
+    assert posted == []
+    alert = session.get(Alert, created["id"])
+    session.refresh(alert)
+    assert alert.name == "a"
+    assert len(session.exec(select(Alert)).all()) == 1
+    denials = session.exec(select(AuditLog).where(AuditLog.action == "access.denied")).all()
+    assert [d.event_metadata for d in denials] == [
+        {"attempted": "POST /alerts", "reason": "alerts_disabled"},
+        {"attempted": "PATCH /alerts/{alert_id}", "reason": "alerts_disabled"},
+        {"attempted": "POST /alerts/{alert_id}/test", "reason": "alerts_disabled"},
+    ]
+
+    listed = client.get("/alerts")
+    assert listed.status_code == 200
+    assert [a["id"] for a in listed.json()] == [created["id"]]
+    assert client.delete(f"/alerts/{created['id']}").status_code == 204
+    assert session.get(Alert, created["id"]) is None
