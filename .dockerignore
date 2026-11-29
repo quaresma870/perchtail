@@ -13,3 +13,6 @@ backend/app/testing/
 backend/app/seed_e2e_admin.py
 # Secret files of docker-compose.postgres.yml stay out of the build context.
 secrets/
+# Not part of the in-app help the image serves from docs/ (app/help.py).
+docs/design-decisions.md
+docs/*-full.md

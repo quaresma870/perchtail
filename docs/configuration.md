@@ -54,6 +54,7 @@ Defaults below are the code's. Relative paths are relative to the working direct
 | `LOG_DIR` | `./data/logs` (`/data/logs` in the image) | A directory path | PerchTail's own log, `perchtail.log`, and its archives ([Logging](#logging)). The built-in application-log source follows a change at the next start (audited `source.update`, reason `log_dir_changed`). |
 | `SCRATCH_DIR` | `./data/scratch` (`/data/scratch` in the image) | A directory path | Short-lived copies of fetched files and ZIPs being built; emptied at startup. Never a filesystem root nor a directory holding the database or logs (PerchTail then refuses to clear it, `scratch.leftovers_not_cleared`). Best on its own disk. |
 | `BACKUP_DIR` | `backups` next to `DATA_DIR` (`./data/backups`; `/data/backups` in the image) | A directory path | Encrypted backups. See [Backups](#backups). |
+| `HELP_DOCS_DIR` | the checkout's `docs/` when it exists, otherwise `/app/docs` (where the image keeps its copy) | A directory path | The Markdown guides the in-app help shows. They are read once per process: restart after changing them. Without a readable folder the help is empty and PerchTail logs `help.docs_missing` (WARNING). |
 | `DERIVED_FROM_DATA_DIR` | (computed) | Not a setting | Internal; a value set in the environment is replaced at startup. |
 
 <!-- private -->
@@ -61,6 +62,7 @@ Defaults below are the code's. Relative paths are relative to the working direct
 - `CREDENTIAL_SALT_PATH`: the salt is 16 bytes, created on first use, readable by PerchTail's user only. It also derives the hash Tail and alerts use to recognise a file's start.
 - `LOG_DIR`: the source update has no user.
 - `SCRATCH_DIR` also holds remote copies of archives.
+- `HELP_DOCS_DIR`: every `*.md` but `design-decisions.md` and `*-full.md` is read, without its private blocks. A guide whose private block is unbalanced, nested or not alone on its line is left out whole (`help.private_block_invalid`, WARNING, with the file and line).
 - `DERIVED_FROM_DATA_DIR`: PerchTail records which of `DATABASE_URL`, `CREDENTIAL_SALT_PATH` and `SSH_KNOWN_HOSTS_PATH` were left to default, so the move of a layout from before 0.5.0 never touches a path you set.
 - `DATABASE_URL`: the log and error messages hide the password. `DATABASE_REQUIRE_VERIFIED_TLS=false`: the warning is logged at every start, and the pages (for example Settings → Explorer and limits) say at the top that the connection to the database doesn't verify its certificate. "On this host" means a Unix socket, `localhost` or a loopback address.
 <!-- /private -->

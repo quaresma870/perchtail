@@ -21,6 +21,7 @@ const apiPrefixes = [
   '/folders',
   '/groups',
   '/healthz',
+  '/help',
   '/metrics',
   '/monitoring',
   '/open-progress',

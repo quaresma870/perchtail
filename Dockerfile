@@ -58,6 +58,11 @@ COPY --from=frontend-build /frontend/dist /app/frontend/dist
 # (THIRD-PARTY-NOTICES.md: the Settings sidebar icons in the bundle).
 COPY LICENSE THIRD-PARTY-NOTICES.md /app/
 
+# The operator guides, served as the in-app help (app/help.py, HELP_DOCS_DIR
+# defaults to /app/docs here). .dockerignore keeps design-decisions.md and *-full.md out.
+COPY docs/*.md /app/docs/
+COPY docs/images/ /app/docs/images/
+
 # Everything stateful lives under /data, the volume docker-compose.yml
 # mounts, in one directory per kind of data (#172) so each can be mounted
 # on its own: /data/db holds what must be backed up (database, credential
