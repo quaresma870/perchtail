@@ -56,7 +56,7 @@ See [Agent](#agent-push-agent-for-hosts-not-reachable-inbound) below and [agent-
 - **WinRM** only for existing sources, until they are moved. It is deprecated in 1.0: it keeps working through 1.x, gets no further performance work, and will be removed in a later major release. The source editor and sources list mark it.
 
 <!-- private -->
-The sources list labels WinRM sources **deprecated**, and the system settings pages show how many there are.
+The sources list labels WinRM sources **deprecated**, and **Settings → Sources** shows how many there are.
 <!-- /private -->
 
 ## At a glance

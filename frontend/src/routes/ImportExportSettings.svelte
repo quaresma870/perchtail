@@ -4,6 +4,8 @@
   // problem), then apply in one go. Super admins only.
   import { api, ApiError } from '../lib/api'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
+  import HelpLink from '../lib/components/HelpLink.svelte'
   import { IMPORT_TEMPLATE } from '../lib/import-template'
 
   interface PlanItem {
@@ -115,16 +117,22 @@
   }
 
   const actionLabel = { create: 'New', update: 'Changed', unchanged: 'Unchanged' }
+
+  // The bulk import guide, in the help panel (a help section id, in the format
+  // lib/settings-nav.ts documents, which backend/tests/test_help_links.py
+  // reads and checks).
+  const BULK_IMPORT_HELP = { help: 'bulk-import' }
 </script>
 
 <SettingsLayout>
 
 <div class="page">
-  <h1>Import / export</h1>
+  <div class="settings-title"><h1>Import / export</h1><SettingsHelpButton /></div>
   <p class="hint">
     Define customers, folders, sources and their rules in one YAML file. Importing matches things
     by name, so the same file can be imported again to apply edits; nothing is ever deleted.
-    Credentials are never exported. See <code>docs/bulk-import.md</code>.
+    Credentials are never exported.
+    <HelpLink id={BULK_IMPORT_HELP.help} label="How to write the file" />
   </p>
 
   <div class="actions">

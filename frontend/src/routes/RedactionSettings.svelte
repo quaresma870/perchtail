@@ -4,6 +4,8 @@
   import { confirmAction } from '../lib/confirm'
   import RedactionRuleEditor from '../lib/components/RedactionRuleEditor.svelte'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
+  import HelpLink from '../lib/components/HelpLink.svelte'
   import { builtinRules, detectorInfo } from '../lib/redaction-rules'
   import { systemSettings } from '../lib/settings'
   import type { RedactionRule, SystemSettings } from '../lib/types'
@@ -11,7 +13,10 @@
   // Redaction (#382, #249): super admins only (the route and the API both
   // refuse anyone else). Everything here applies to every user, super
   // admins included.
-  const REDACTION_GUIDE = 'https://github.com/quaresma870/perchtail/blob/main/docs/redaction.md'
+  // "How redaction works" opens the redaction guide in the help panel (a
+  // `help` field in the format lib/settings-nav.ts documents, which
+  // backend/tests/test_help_links.py reads and checks).
+  const REDACTION_HELP = { help: 'redaction' }
 
   let loading = true
   let error = ''
@@ -114,13 +119,13 @@
 <SettingsLayout>
 
 <div class="page">
-  <h1>Redaction</h1>
+  <div class="settings-title"><h1>Redaction</h1><SettingsHelpButton /></div>
   <p class="hint">
     Replaces secrets, card numbers and personal data in file content with <code>[redacted: …]</code> before it
     reaches anyone: on the server, or on a push agent's host when the agent can. It applies to every user, super
     admins included, and every change here is audited. Redaction is best effort: a rule only finds what it was written
     to find, so check it on your own logs. File names aren't redacted.
-    <a href={REDACTION_GUIDE} target="_blank" rel="noopener noreferrer">How redaction works</a>
+    <HelpLink id={REDACTION_HELP.help} label="How redaction works" />
   </p>
 
   {#if loading}

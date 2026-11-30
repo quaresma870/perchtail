@@ -22,6 +22,7 @@
   import { parseUtc } from '../lib/credential-age'
   import Modal from '../lib/components/Modal.svelte'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import { ago } from '../lib/source-status'
   import type {
     AgentRow,
@@ -269,7 +270,7 @@
 <SettingsLayout>
 
 <div class="page">
-  <h1>Agents</h1>
+  <div class="settings-title"><h1>Agents</h1><SettingsHelpButton /></div>
 
   {#if loading}
     <p class="hint">Loading…</p>

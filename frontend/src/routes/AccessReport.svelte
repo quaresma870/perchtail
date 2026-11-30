@@ -27,6 +27,7 @@
   import { CAPABILITY_HINTS, CAPABILITY_LABELS, GLOBAL_CAPABILITY_SHORT_LABELS } from '../lib/capabilities'
   import AccessReportGroup from '../lib/components/AccessReportGroup.svelte'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import type {
     AccessReportByUser,
     AccessReportBySource,
@@ -128,7 +129,7 @@
 <SettingsLayout>
 
 <div class="page">
-  <h1>Access review</h1>
+  <div class="settings-title"><h1>Access review</h1><SettingsHelpButton /></div>
   <p class="hint">
     Who can reach which sources, and with which capabilities, as PerchTail enforces it now: each
     user's role, groups, sign-in method, last sign-in and two-factor state, and the grant behind

@@ -4,6 +4,15 @@ import type { Protocol } from './types'
 // of path (a drive path on SMB, a relative one on WinRM) used to fail only
 // at connection time (#159). These drive the editor's placeholder and hint.
 
+// The part of the source setup guide about local sources, which the hint of
+// a local source's Base path opens in the help panel. A help section id (the
+// in-app help, lib/help.ts), written as a `help` field with a quoted literal,
+// in the format lib/settings-nav.ts documents, which
+// backend/tests/test_help_links.py reads and checks.
+export const LOCAL_SOURCE_HELP = {
+  help: 'source-setup/local-disk-directories-on-the-perchtail-host-itself',
+} as const
+
 export function basePathPlaceholder(protocol: Protocol): string {
   switch (protocol) {
     case 'smb':
@@ -26,7 +35,7 @@ export function basePathHint(protocol: Protocol): string {
     case 'winrm':
       return 'Absolute Windows path on the host, on any drive (e.g. D:\\Logs\\App).'
     case 'local':
-      return 'Must be under a directory the server operator allows via LOCAL_SOURCE_ROOTS — see docs/source-setup.md.'
+      return 'Must be under a directory the server operator allows via LOCAL_SOURCE_ROOTS.'
     default:
       return ''
   }

@@ -42,6 +42,8 @@
   import AuditLogSettings from './routes/AuditLogSettings.svelte'
   import AgentsSettings from './routes/AgentsSettings.svelte'
   import AccessReport from './routes/AccessReport.svelte'
+  import Help from './routes/Help.svelte'
+  import HelpDrawer from './lib/components/HelpDrawer.svelte'
 
   const routes = {
     '/login': Login,
@@ -54,6 +56,9 @@
     '/viewer': Viewer,
     '/viewer/:sourceId': Viewer,
     '/alerts': Alerts,
+    // One route, so moving between sections keeps the page (and the focus
+    // in its search field) instead of mounting it again.
+    '/help/:doc?/:anchor?': Help,
     '/settings': SettingsIndex,
     '/settings/sources': Sources,
     '/settings/sources/new': SourceEditorPopup,
@@ -190,7 +195,7 @@
       <span class="spacer"></span>
       <UserMenu
         name={$currentUser.display_name ?? $currentUser.username}
-        active={isActive('/profile')}
+        active={isActive('/profile') || isActive('/help')}
         on:logout={handleLogout}
       />
     </nav>
@@ -208,6 +213,9 @@
     </div>
   {/if}
   <ConfirmHost />
+  {#if $currentUser}
+    <HelpDrawer />
+  {/if}
 </main>
 
 <style>

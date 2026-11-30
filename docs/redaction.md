@@ -32,7 +32,7 @@ Nobody else sees either page. There is no role or capability that sees the origi
 
 ## Turning it on
 
-**Settings → Redaction** ([keys](configuration.md#redaction)):
+**Settings → Redaction** ([keys](configuration.md#settings--redaction)):
 
 - **Redact file content**: on or off (default off, rules kept), with a confirmation.
 - **Redact downloads too** (default on): off, downloads carry the original; the viewer, Tail and alerts stay redacted.
@@ -138,7 +138,7 @@ While **Redact downloads too** is on, every redacted download carries `X-PerchTa
 - what can't be redacted is listed with the reason in `REDACTION-SKIPPED.txt`;
 - each rebuilt archive logs `archive.rebuild_done` (INFO).
 
-Details per case: [configuration.md](configuration.md#redaction). Off, downloads carry the original content, from push agents too.
+Details per case: [configuration.md](configuration.md#settings--redaction). Off, downloads carry the original content, from push agents too.
 
 <!-- private -->
 A single file is redacted with its last line included; the UTF-32 marker takes the place of the rest, and inside an archive or ZIP such a file is listed in `REDACTION-SKIPPED.txt`. In a rebuilt archive, a `.gz` file inside is decompressed, redacted and compressed again under the same name. A folder ZIP treats its `.gz` files and archives the same way; it starts at once and is sent in order, each file fetched and redacted (an archive rebuilt) only when its turn comes and deleted from scratch once it is in the ZIP. `archive.rebuild_done` is logged for each archive rebuilt redacted, downloaded whole or inside a folder ZIP, on the server or from what a push agent redacted, with `source_id`, `path`, `result_bytes` (rebuilt size), `redacted_members`, `skipped_members` and `seconds`.

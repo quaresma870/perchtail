@@ -265,7 +265,7 @@
   }
 </script>
 
-<SystemSettingsPage title="Sign-in security" {apply} {error}>
+<SystemSettingsPage title="Sign-in security" {apply} {error} warningPage="sign-in-security">
   <section class="card">
     <h2 class="section-title">Sessions</h2>
     <div class="setting-row column">
@@ -331,6 +331,7 @@
       <label class="switch" title={requireMfaLocked ? REQUIRE_MFA_LOCKED_HINT : undefined}>
         <input
           type="checkbox"
+          id="setting-require-mfa-local-accounts"
           aria-label="Require MFA for local accounts"
           checked={requireMfa}
           disabled={saving || requireMfaLocked}

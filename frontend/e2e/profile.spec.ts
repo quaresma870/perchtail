@@ -56,6 +56,8 @@ test('user menu: opens from the keyboard, goes to My profile, closes on Escape',
   await page.keyboard.press('Enter')
   await expect(page.getByRole('menuitem', { name: 'My profile' })).toBeFocused()
   await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('menuitem', { name: 'Help' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
   await expect(page.getByRole('menuitem', { name: 'Log out' })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('menu')).toHaveCount(0)

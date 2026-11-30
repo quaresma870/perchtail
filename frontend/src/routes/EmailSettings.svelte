@@ -3,6 +3,7 @@
   import { api, ApiError } from '../lib/api'
   import { currentUser } from '../lib/auth'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import { confirmAction } from '../lib/confirm'
   import type { ConnectionCheckResult, SmtpSettings } from '../lib/types'
 
@@ -135,7 +136,7 @@
 <SettingsLayout>
 
 <div class="page">
-  <h1>Email settings</h1>
+  <div class="settings-title"><h1>Email settings</h1><SettingsHelpButton /></div>
   <p class="hint">
     The SMTP server PerchTail sends email through. Nothing is sent until it's configured and
     enabled. The connection always uses TLS with a verified certificate: STARTTLS (usually port

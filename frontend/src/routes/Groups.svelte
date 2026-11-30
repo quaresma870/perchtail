@@ -6,6 +6,7 @@
   import { push } from 'svelte-spa-router'
   import { api, ApiError } from '../lib/api'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import { confirmAction } from '../lib/confirm'
   import type { UserGroup } from '../lib/types'
 
@@ -58,7 +59,7 @@
 <SettingsLayout>
   <div class="page">
     <div class="header">
-      <h1>Groups</h1>
+      <div class="settings-title"><h1>Groups</h1><SettingsHelpButton /></div>
       <button class="btn btn-primary" on:click={() => push('/settings/groups/new')}>+ New group</button>
     </div>
     <p class="hint intro">

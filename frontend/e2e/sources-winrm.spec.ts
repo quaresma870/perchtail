@@ -68,23 +68,31 @@ test('WinRM source: HTTP is warned about, HTTPS is not', async ({ page }) => {
   await expect(warning).toHaveCount(0)
 })
 
-test('WinRM source: the editor says WinRM is deprecated and links to the migration guide', async ({
+test('WinRM source: the editor says WinRM is deprecated and opens the migration guide in the help', async ({
   page,
 }) => {
   await page.goto('/#/settings/sources/new')
+  const editor = page.getByRole('dialog').filter({ has: page.getByLabel('Protocol') })
   const warning = page.getByTestId('winrm-deprecated-warning')
   await expect(warning).toHaveCount(0)
 
-  await page.getByRole('dialog').getByLabel('Protocol').selectOption('winrm')
+  await editor.getByLabel('Protocol').selectOption('winrm')
   await expect(warning).toBeVisible()
   await expect(warning).toContainText(
     'WinRM is deprecated and will be removed in a future major release.',
   )
-  await expect(warning.getByRole('link', { name: 'How to move a WinRM source' })).toHaveAttribute(
-    'href',
-    /docs\/source-setup\.md#moving-a-winrm-source$/,
-  )
+  // No link out of the installation: a button that opens the in-app help.
+  await expect(warning.getByRole('link')).toHaveCount(0)
+  const howToMove = warning.getByRole('button', { name: 'How to move a WinRM source' })
+  await howToMove.click()
+  const panel = page.getByRole('dialog', { name: 'Moving a WinRM source' })
+  await expect(panel).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(howToMove).toBeFocused()
+  // The editor stays open behind it.
+  await expect(editor.getByLabel('Protocol')).toHaveValue('winrm')
 
-  await page.getByRole('dialog').getByLabel('Protocol').selectOption('agent')
+  await editor.getByLabel('Protocol').selectOption('agent')
   await expect(warning).toHaveCount(0)
 })

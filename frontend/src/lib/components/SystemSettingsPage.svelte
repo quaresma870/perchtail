@@ -1,21 +1,22 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import SettingsLayout from './SettingsLayout.svelte'
-  import {
-    LOAD_FAILED,
-    failureText,
-    loadSystemSettings,
-    loadSystemWarnings,
-  } from '../system-settings-page'
+  import SettingsHelpButton from './SettingsHelpButton.svelte'
+  import SystemWarningBanner from './SystemWarningBanner.svelte'
+  import { LOAD_FAILED, failureText, loadSystemSettings } from '../system-settings-page'
+  import { loadWarningsFor, type WarningPage } from '../system-warnings'
   import type { SystemSettings, SystemWarning } from '../types'
 
-  // One page of system settings: the Settings sidebar, the title, the setup
-  // warnings, and the page's cards once /system-settings has loaded and
-  // `apply` has taken what the page shows from it.
+  // One page of system settings: the Settings sidebar, the title with its
+  // Help button, the setup warnings this page shows (lib/system-warnings.ts),
+  // and the page's cards once /system-settings has loaded and `apply` has
+  // taken what the page shows from it.
   export let title: string
   export let apply: (settings: SystemSettings) => void
   // A refused change that belongs to no single row.
   export let error = ''
+  // Which page this is, for the warnings it shows.
+  export let warningPage: WarningPage = 'system-settings'
 
   let loading = true
   let loadError = ''
@@ -29,13 +30,13 @@
     } finally {
       loading = false
     }
-    warnings = await loadSystemWarnings()
+    warnings = await loadWarningsFor(warningPage)
   })
 </script>
 
 <SettingsLayout>
   <div class="page settings-blocks">
-    <h1>{title}</h1>
+    <div class="settings-title"><h1>{title}</h1><SettingsHelpButton /></div>
 
     {#if loading}
       <p class="hint">Loading…</p>
@@ -43,12 +44,13 @@
       {#if loadError || error}
         <p class="error">{loadError || error}</p>
       {/if}
-      {#each warnings as warning (warning.code)}
-        <div class="setup-warning card" role="alert" data-testid={`system-warning-${warning.code}`}>
-          <strong>{warning.message}</strong>
-          <p>{warning.advice}</p>
+      {#if warnings.length > 0}
+        <div class="system-warnings flush">
+          {#each warnings as warning (warning.code)}
+            <SystemWarningBanner {warning} page={warningPage} />
+          {/each}
         </div>
-      {/each}
+      {/if}
 
       <div class="grid">
         <slot />
@@ -78,12 +80,5 @@
   .grid > :global(*) {
     break-inside: avoid;
     margin-bottom: 1.1rem;
-  }
-  .setup-warning {
-    border-left: 3px solid var(--warning, #b58105);
-    margin-bottom: 1rem;
-  }
-  .setup-warning p {
-    margin: 0.4rem 0 0;
   }
 </style>

@@ -50,6 +50,19 @@ Related guides: [User guide](user-guide.md), [Configuration](configuration.md), 
 
 A super admin sees every page. [Configuration](configuration.md#system-settings) describes each setting.
 
+Each page has a **Help** button next to its title: it opens the page's part of these guides in a panel on the right (a link to another part opens it in the panel, **Open in Help** opens the Help page of the user menu in a new browser tab, **Close** or Escape closes it). The panel never leaves the page, so a form being filled in stays as it is. A page whose part of the guides your role doesn't cover has no button.
+
+Problems only the operator can fix are shown at the top of some pages to those with **Manage system settings (feature toggles)**, each with a button. The system settings pages are **Source defaults**, **Sign-in security**, **Explorer and limits**, **Alerts**, **Backups and updates** and **Monitoring**.
+
+| Problem | Shown on | Button |
+|---|---|---|
+| A weak `CREDENTIAL_ENCRYPTION_KEY` | every system settings page, **Sources**, **Users**, **Roles** | **How to rotate** |
+| A PostgreSQL connection that doesn't verify the server's certificate | every system settings page, **Sources**, **Users**, **Roles** | **How to fix** |
+| **Require MFA for local accounts** off | **Sign-in security** | **Go to the setting**, which moves to the switch, for a super admin; **How to fix** for anyone else, who can't change it |
+| Sources using WinRM, which is deprecated | **Sources** | **How to move** |
+
+The first two are marked as critical. The other buttons open the part of the guides that explains the fix in the help panel; a role that can't read it gets no button.
+
 <!-- private -->
 - On a screen narrower than 768 pixels the sidebar is a list at the top of the page. A section with no page for the person isn't shown.
 - While the **Audit log** switch is off, the **Audit log** page shows a super admin only its settings.
@@ -678,7 +691,7 @@ An alert saved with an `http://` URL before `https://` was required keeps sendin
 - A new file is read from its end; then each pass reads only what was appended, up to 1 MiB per file, matching whole lines. A file that shrank or was rotated is read again from the start.
 - Each source gets at most 20 files and 15 seconds per alert per pass; the rest wait, and the backlog shows in `/monitoring/health`.
 - No file content is kept, apart from the matching lines of a call waiting to be retried.
-- With [redaction](configuration.md#redaction) on for a source, the query runs on redacted lines and only redacted lines are kept and sent. A file redaction can't read isn't matched, logged once as `alert.file_read_failed`.
+- With [redaction](configuration.md#settings--redaction) on for a source, the query runs on redacted lines and only redacted lines are kept and sent. A file redaction can't read isn't matched, logged once as `alert.file_read_failed`.
 
 <!-- private -->
 - Reading is like Tail. "Rotated" means the first bytes changed (rotated or rewritten).

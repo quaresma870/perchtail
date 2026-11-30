@@ -575,7 +575,8 @@ def test_winrm_sources_are_warned_about_by_count_only(session, client_for):
     session.commit()
     [warning] = _winrm_warnings(client)
     assert warning["message"] == "1 source uses WinRM, which is deprecated."
-    assert "Moving a WinRM source" in warning["advice"]
+    assert warning["help"] == "source-setup/moving-a-winrm-source"
+    assert "docs/" not in warning["advice"] and ".md" not in warning["advice"]
     assert "win-secret" not in str(warning)
 
     session.add(

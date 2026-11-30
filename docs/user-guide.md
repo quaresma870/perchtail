@@ -1,6 +1,6 @@
 # User guide
 
-For everyone who browses, reads and downloads log files with PerchTail: signing in, the explorer, the viewer, Tail, downloads, archives, file search and My profile.
+For everyone who browses, reads and downloads log files with PerchTail: signing in, the explorer, the viewer, Tail, downloads, archives, file search, My profile and Help.
 
 Related guides: [Administrator guide](admin-guide.md) (sources, rules, roles, users, alerts, audit log); [Configuration](configuration.md), [Upgrading](upgrade.md), [Push agent as a service](agent-service.md) and [Troubleshooting](troubleshooting.md), for whoever runs PerchTail.
 
@@ -17,6 +17,7 @@ What you can see and do depends on your role, your groups and any access given t
 - [Downloads](#downloads)
 - [Archives](#archives)
 - [My profile](#my-profile)
+- [Help](#help)
 
 ## Signing in
 
@@ -428,3 +429,7 @@ If you lose both your app and your backup codes, you can't sign in with that acc
 ### Sessions
 
 **Sessions** lists every browser or device signed in as you, with sign-in and last activity; **This device** is yours. **Revoke** signs another session out; on your own it is **Log out**.
+
+## Help
+
+Open the menu with your name at the top right and click **Help**. It shows these guides inside PerchTail, only the parts about what your role lets you do: this guide and the troubleshooting you may meet on screen for everyone, and the administrators' guides for those who administer what they describe. The guides are listed on the left (above the page on a narrow screen, under **Contents**); **Search help** finds the sections holding every word you type, and **Previous** and **Next** move through a guide. A part your role doesn't cover says "This help section isn't available."

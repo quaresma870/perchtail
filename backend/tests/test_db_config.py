@@ -315,6 +315,8 @@ def test_the_warnings_endpoint_reports_unverified_database_tls(session, monkeypa
     [warning] = client.get("/system-settings/warnings").json()
     assert warning["code"] == "database_tls_not_verified"
     assert "verify-full" in warning["advice"]
+    assert "docs/" not in warning["advice"]
+    assert warning["help"] == "configuration/postgresql"
 
     monkeypatch.setattr(db, "_tls_not_verified", False)
     assert client.get("/system-settings/warnings").json() == []

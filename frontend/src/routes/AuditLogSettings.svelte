@@ -7,6 +7,7 @@
   import { currentUser } from '../lib/auth'
   import AuditLogSettingsBlock from '../lib/components/AuditLogSettingsBlock.svelte'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import { confirmAction } from '../lib/confirm'
   import { systemSettings } from '../lib/settings'
   import { canManageSystemSettings, canViewAuditLog } from '../lib/settings-nav'
@@ -230,7 +231,7 @@
 
 <SettingsLayout>
 <div class="page">
-  <h1>Audit log</h1>
+  <div class="settings-title"><h1>Audit log</h1><SettingsHelpButton /></div>
   {#if showViewer}
   <p class="hint">
     Who did what, when and from where: sign-ins and sign-outs, every file opened or downloaded,

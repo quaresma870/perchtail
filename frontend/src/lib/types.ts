@@ -546,6 +546,8 @@ export interface SystemWarning {
   code: string
   message: string
   advice: string
+  // The help section that explains the fix (lib/help.ts), or null.
+  help: string | null
 }
 
 // GET /system-settings/backups (#334): the backups in BACKUP_DIR, newest

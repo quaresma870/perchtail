@@ -1,12 +1,13 @@
 <script lang="ts">
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import SeverityPatternEditor from '../lib/components/SeverityPatternEditor.svelte'
 </script>
 
 <SettingsLayout>
 
 <div class="page">
-  <h1>Severity indicators</h1>
+  <div class="settings-title"><h1>Severity indicators</h1><SettingsHelpButton /></div>
   <p class="hint">
     The global default pattern set used to highlight matching text in the Viewer, for every
     source that doesn't define its own override (set from that source's editor page). Display-only

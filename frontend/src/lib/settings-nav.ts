@@ -10,6 +10,9 @@ export interface SettingsPage {
   path: string
   /** The icon shown before the page's name in the sidebar. */
   icon: SettingsIconName
+  /** The in-app help section of the page (`<doc>` or `<doc>/<anchor>`), opened
+   * by the Help button next to its title; none, no button. */
+  help?: string
 }
 
 export interface SettingsGroup {
@@ -65,27 +68,40 @@ export function showsAlertsMenu(user: CurrentUser | null, alertsEnabled: boolean
   return alertsAccess(user, alertsEnabled) === 'allowed'
 }
 
+// Each page's help section id (`<doc>` or `<doc>/<anchor>`) is written as a
+// plain single-quoted string right after "help: ", on a line of its own:
+// backend/tests/test_help_links.py finds them with a regex and checks that
+// every one exists in the help index for a super admin.
 const GROUPS: { label: string; pages: PageDefinition[] }[] = [
   {
     label: 'Sources',
     pages: [
-      { label: 'Sources', path: '/settings/sources', icon: 'server', visible: everyone },
+      {
+        label: 'Sources',
+        path: '/settings/sources',
+        icon: 'server',
+        help: 'admin-guide/sources',
+        visible: everyone,
+      },
       {
         label: 'Folders',
         path: '/settings/folders',
         icon: 'folders',
+        help: 'admin-guide/customers-and-folders',
         visible: has('create_source'),
       },
       {
         label: 'Agents',
         path: '/settings/agents',
         icon: 'plug-connected',
+        help: 'admin-guide/agents',
         visible: has('create_source'),
       },
       {
         label: 'Source defaults',
         path: '/settings/source-defaults',
         icon: 'adjustments',
+        help: 'configuration/settings--source-defaults',
         visible: has('manage_system_settings'),
       },
     ],
@@ -93,30 +109,46 @@ const GROUPS: { label: string; pages: PageDefinition[] }[] = [
   {
     label: 'Access',
     pages: [
-      { label: 'Users', path: '/settings/users', icon: 'users', visible: has('manage_users') },
+      {
+        label: 'Users',
+        path: '/settings/users',
+        icon: 'users',
+        help: 'admin-guide/users',
+        visible: has('manage_users'),
+      },
       {
         label: 'Roles',
         path: '/settings/roles',
         icon: 'shield-lock',
+        help: 'admin-guide/roles-and-capabilities',
         visible: has('manage_roles'),
       },
       {
         label: 'Groups',
         path: '/settings/groups',
         icon: 'users-group',
+        help: 'admin-guide/groups-and-a-users-own-grants',
         visible: has('manage_roles'),
       },
       {
         label: 'Temporary access',
         path: '/settings/temporary-access',
         icon: 'clock',
+        help: 'admin-guide/temporary-access',
         visible: has('manage_users'),
       },
-      { label: 'Single sign-on', path: '/settings/sso', icon: 'key', visible: has('manage_sso') },
+      {
+        label: 'Single sign-on',
+        path: '/settings/sso',
+        icon: 'key',
+        help: 'admin-guide/single-sign-on',
+        visible: has('manage_sso'),
+      },
       {
         label: 'Sign-in security',
         path: '/settings/sign-in-security',
         icon: 'lock',
+        help: 'configuration/settings--sign-in-security',
         visible: has('manage_system_settings'),
       },
     ],
@@ -124,17 +156,25 @@ const GROUPS: { label: string; pages: PageDefinition[] }[] = [
   {
     label: 'Content',
     pages: [
-      { label: 'Redaction', path: '/settings/redaction', icon: 'eye-off', visible: superAdmin },
+      {
+        label: 'Redaction',
+        path: '/settings/redaction',
+        icon: 'eye-off',
+        help: 'admin-guide/redaction',
+        visible: superAdmin,
+      },
       {
         label: 'Severity indicators',
         path: '/settings/severity-indicators',
         icon: 'alert-triangle',
+        help: 'admin-guide/severity-indicators',
         visible: has('manage_system_settings'),
       },
       {
         label: 'Explorer and limits',
         path: '/settings/explorer',
         icon: 'gauge',
+        help: 'configuration/settings--explorer-and-limits',
         visible: has('manage_system_settings'),
       },
     ],
@@ -146,25 +186,35 @@ const GROUPS: { label: string; pages: PageDefinition[] }[] = [
         label: 'Alerts',
         path: '/settings/alerts',
         icon: 'bell',
+        help: 'configuration/settings--alerts',
         visible: has('manage_system_settings'),
       },
-      { label: 'Email', path: '/settings/email', icon: 'mail', visible: superAdmin },
+      {
+        label: 'Email',
+        path: '/settings/email',
+        icon: 'mail',
+        help: 'admin-guide/email',
+        visible: superAdmin,
+      },
       {
         label: 'Backups and updates',
         path: '/settings/backups',
         icon: 'database-export',
+        help: 'configuration/settings--backups-and-updates',
         visible: has('manage_system_settings'),
       },
       {
         label: 'Monitoring',
         path: '/settings/monitoring',
         icon: 'activity',
+        help: 'configuration/settings--monitoring',
         visible: has('manage_system_settings'),
       },
       {
         label: 'Import / export',
         path: '/settings/import-export',
         icon: 'transfer',
+        help: 'bulk-import',
         visible: superAdmin,
       },
     ],
@@ -176,12 +226,14 @@ const GROUPS: { label: string; pages: PageDefinition[] }[] = [
         label: 'Audit log',
         path: '/settings/audit-log',
         icon: 'list-search',
+        help: 'admin-guide/audit-log',
         visible: (user, enabled) => canOpenAuditLogPage(user, enabled),
       },
       {
         label: 'Access review',
         path: '/settings/access-review',
         icon: 'user-check',
+        help: 'admin-guide/access-review',
         visible: has('view_access_report'),
       },
     ],
@@ -198,11 +250,22 @@ export function settingsNavGroups(
     label: group.label,
     pages: group.pages
       .filter((page) => page.visible(user, auditViewEnabled))
-      .map(({ label, path, icon }) => ({ label, path, icon })),
+      .map(({ label, path, icon, help }) => ({ label, path, icon, help })),
   })).filter((group) => group.pages.length > 0)
 }
 
 /** Whether `hash` (without the leading "#") is `path` or a page below it. */
 export function isSettingsPageActive(hash: string, path: string): boolean {
   return hash === path || hash.startsWith(path + '/')
+}
+
+/** The help section of the Settings page `hash` is on (or below), if it has
+ * one. Visibility is the help index's business, not the sidebar's. */
+export function settingsPageHelp(hash: string): string | undefined {
+  for (const group of GROUPS) {
+    for (const page of group.pages) {
+      if (isSettingsPageActive(hash, page.path)) return page.help
+    }
+  }
+  return undefined
 }
