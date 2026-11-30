@@ -45,6 +45,13 @@
   let searchRequest = 0
   // The next navigation came from the search: the focus stays where it is.
   let fromSearch = false
+  // The results drop down under the box like any drop-down list: they close
+  // on a choice, Escape, a click outside or an empty box, and open again
+  // when the box gets the focus or a click while it still has text.
+  let listOpen = false
+  let searchBox: HTMLDivElement
+  let searchInput: HTMLInputElement
+  $: hasQuery = query.trim().length >= HELP_SEARCH_MIN_CHARS
 
   loadHelpIndex()
 
@@ -119,8 +126,10 @@
       results = []
       searched = ''
       searching = false
+      listOpen = false
       return
     }
+    listOpen = true
     searching = true
     searchTimer = setTimeout(() => runSearch(q), SEARCH_DELAY_MS)
   }
@@ -143,20 +152,39 @@
     if (event.key === 'Enter' && results.length > 0) {
       event.preventDefault()
       openResult(results[0])
-    } else if (event.key === 'Escape' && query) {
+    } else if (event.key === 'Escape' && listOpen) {
+      // Closes the list; the text stays (a search box would clear it).
       event.preventDefault()
-      query = ''
-      onQueryInput()
+      listOpen = false
     }
   }
 
+  function onListKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    // The focus first: the box getting it would open the list again.
+    searchInput?.focus()
+    listOpen = false
+  }
+
+  function reopenList() {
+    if (hasQuery) listOpen = true
+  }
+
+  function onWindowPointerDown(event: PointerEvent) {
+    if (listOpen && !searchBox?.contains(event.target as Node)) listOpen = false
+  }
+
   function openResult(result: HelpSearchResult) {
+    listOpen = false
     fromSearch = true
     push(helpRoute(result.id))
   }
 
   onDestroy(() => clearTimeout(searchTimer))
 </script>
+
+<svelte:window on:pointerdown={onWindowPointerDown} />
 
 <div class="help-page">
   <aside class="help-index" class:open={indexOpen}>
@@ -210,8 +238,9 @@
   </aside>
 
   <div class="help-main">
-    <div class="help-search" role="search">
+    <div class="help-search" role="search" bind:this={searchBox}>
       <input
+        bind:this={searchInput}
         type="search"
         class="input"
         placeholder="Search help"
@@ -221,9 +250,13 @@
         bind:value={query}
         on:input={onQueryInput}
         on:keydown={onQueryKeydown}
+        on:focus={reopenList}
+        on:click={reopenList}
       />
       <p id="help-search-status" class="search-status" role="status">
-        {#if searching}
+        {#if !listOpen}
+          <!-- Nothing while the list is closed. -->
+        {:else if searching}
           Searching…
         {:else if searched && results.length === 0}
           Nothing found for “{searched}”.
@@ -231,8 +264,9 @@
           {results.length} {results.length === 1 ? 'section' : 'sections'} found.
         {/if}
       </p>
-      {#if results.length > 0 && query.trim().length >= HELP_SEARCH_MIN_CHARS}
-        <ul class="results" aria-label="Search results">
+      {#if listOpen && results.length > 0 && hasQuery}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <ul class="results" aria-label="Search results" on:keydown={onListKeydown}>
           {#each results as result (result.id)}
             <li>
               <a href={'#' + helpRoute(result.id)} on:click|preventDefault={() => openResult(result)}>
@@ -382,10 +416,10 @@
     overflow: auto;
     padding: 1.25rem 2rem 2.5rem;
   }
-  /* The article and the search use the width there is (the tables of the
-     configuration guide need it), up to 90rem on very wide screens. */
+  /* A box of a fixed width (less on a narrow screen); its results drop down
+     at the same width. */
   .help-search {
-    max-width: 90rem;
+    width: min(36rem, 100%);
     margin-bottom: 1rem;
   }
   .help-search input {
@@ -434,8 +468,10 @@
     color: var(--text-muted);
     font-size: 0.82rem;
   }
+  /* The article uses all the room right of the index; a table too wide
+     for it scrolls sideways (app.css, .help-html table). */
   .help-article {
-    max-width: 90rem;
+    min-width: 0;
   }
   .help-doc {
     margin: 0;

@@ -48,6 +48,55 @@ test('profile: set name and email, see sessions, old links land here', async ({ 
   await expect(page.locator('nav .user-menu-name')).toHaveText(/e2e-admin/)
 })
 
+// An item with no highlight has no background of its own.
+const NO_HIGHLIGHT = 'rgba(0, 0, 0, 0)'
+
+test('user menu: opened with the mouse no item looks chosen, with Enter the first one does, and arrows move it', async ({
+  page,
+}) => {
+  await page.goto('/#/viewer')
+  const button = page.locator('nav').getByRole('button', { name: /^User menu/ })
+  const menu = page.getByRole('menu', { name: 'User menu' })
+  const items = menu.getByRole('menuitem')
+  const backgrounds = () =>
+    items.evaluateAll((els) => els.map((el) => getComputedStyle(el).backgroundColor))
+
+  await button.click()
+  await expect(menu).toBeVisible()
+  await expect(menu).toBeFocused()
+  expect(await backgrounds()).toEqual([NO_HIGHLIGHT, NO_HIGHLIGHT, NO_HIGHLIGHT])
+  // The pointer highlights an item.
+  await items.nth(1).hover()
+  expect((await backgrounds())[1]).not.toBe(NO_HIGHLIGHT)
+  await page.mouse.move(1, 1)
+  expect(await backgrounds()).toEqual([NO_HIGHLIGHT, NO_HIGHLIGHT, NO_HIGHLIGHT])
+  // An arrow from there goes to the first item, highlighted.
+  await page.keyboard.press('ArrowDown')
+  await expect(items.nth(0)).toBeFocused()
+  expect((await backgrounds())[0]).not.toBe(NO_HIGHLIGHT)
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(button).toBeFocused()
+
+  // Enter: the first item has the focus and the highlight; arrows move both.
+  await page.keyboard.press('Enter')
+  await expect(items.nth(0)).toBeFocused()
+  expect(await backgrounds()).toEqual([
+    expect.not.stringMatching(/^rgba\(0, 0, 0, 0\)$/),
+    NO_HIGHLIGHT,
+    NO_HIGHLIGHT,
+  ])
+  await page.keyboard.press('ArrowDown')
+  await expect(items.nth(1)).toBeFocused()
+  const moved = await backgrounds()
+  expect(moved[0]).toBe(NO_HIGHLIGHT)
+  expect(moved[1]).not.toBe(NO_HIGHLIGHT)
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowUp')
+  await expect(items.nth(2)).toBeFocused()
+  await page.keyboard.press('Escape')
+})
+
 test('user menu: opens from the keyboard, goes to My profile, closes on Escape', async ({ page }) => {
   await page.goto('/#/viewer')
   const button = page.locator('nav').getByRole('button', { name: /^User menu/ })

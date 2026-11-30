@@ -6,7 +6,10 @@
   /** The top bar's user menu (#298): initials, name and a chevron, opening
    * My profile, Help and Log out. Menu-button pattern: Enter/Space/ArrowDown open
    * it on the first item, arrows move, Escape closes and refocuses the
-   * button, Tab or a click outside closes it. */
+   * button, Tab or a click outside closes it. Opened with the mouse, the
+   * focus goes to the menu itself, so no item looks chosen until the
+   * pointer or a key reaches one (items are highlighted on :hover and
+   * :focus-visible only). */
   export let name: string
   export let active = false
 
@@ -19,11 +22,15 @@
 
   const items = () => Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
 
-  async function show(focusLast = false) {
+  async function show(start: 'first' | 'last' | 'menu') {
     open = true
     await tick()
+    if (start === 'menu') {
+      menu?.focus()
+      return
+    }
     const all = items()
-    all[focusLast ? all.length - 1 : 0]?.focus()
+    all[start === 'last' ? all.length - 1 : 0]?.focus()
   }
 
   function close(refocus = false) {
@@ -31,10 +38,16 @@
     if (refocus) button?.focus()
   }
 
+  // A click with detail 0 is Enter or Space on the button: the keyboard.
+  function onButtonClick(event: MouseEvent) {
+    if (open) close()
+    else show(event.detail === 0 ? 'first' : 'menu')
+  }
+
   function onButtonKeydown(event: KeyboardEvent) {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      show(event.key === 'ArrowUp')
+      show(event.key === 'ArrowUp' ? 'last' : 'first')
     }
   }
 
@@ -44,7 +57,9 @@
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       const step = event.key === 'ArrowDown' ? 1 : -1
-      all[(i + step + all.length) % all.length]?.focus()
+      // From the menu itself (opened with the mouse): the first or last item.
+      const from = i === -1 ? (step === 1 ? -1 : 0) : i
+      all[(from + step + all.length) % all.length]?.focus()
     } else if (event.key === 'Home' || event.key === 'End') {
       event.preventDefault()
       all[event.key === 'Home' ? 0 : all.length - 1]?.focus()
@@ -72,7 +87,7 @@
     aria-expanded={open}
     aria-label="User menu: {userInitials(name)} {name}"
     title={name}
-    on:click={() => (open ? close() : show())}
+    on:click={onButtonClick}
     on:keydown={onButtonKeydown}
   >
     <span class="avatar" aria-hidden="true">{userInitials(name)}</span>
@@ -82,7 +97,14 @@
     </svg>
   </button>
   {#if open}
-    <ul class="menu" role="menu" aria-label="User menu" bind:this={menu} on:keydown={onMenuKeydown}>
+    <ul
+      class="menu"
+      role="menu"
+      aria-label="User menu"
+      tabindex="-1"
+      bind:this={menu}
+      on:keydown={onMenuKeydown}
+    >
       <li role="none">
         <a role="menuitem" tabindex="-1" href="#/profile" on:click={() => close()}>My profile</a>
       </li>
@@ -192,9 +214,15 @@
     text-decoration: none;
     cursor: pointer;
   }
+  .menu:focus {
+    outline: none;
+  }
+  /* Not :focus: an item focused after a mouse click must not look chosen. */
   .menu [role='menuitem']:hover,
-  .menu [role='menuitem']:focus {
+  .menu [role='menuitem']:focus-visible {
     background: var(--bg-hover);
+  }
+  .menu [role='menuitem']:focus {
     outline: none;
   }
   .menu [role='menuitem']:focus-visible {

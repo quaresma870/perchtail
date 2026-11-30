@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
   import { isSeparator, placeInWindow, type MenuEntry } from '../context-menu'
+  import { lastInputWasPointer } from '../input-modality'
 
   /** The one right-click menu (#287), drawn from a list worked out in
    * lib/context-menu.ts. It opens at (x, y), stays inside the window and
@@ -19,6 +20,9 @@
   const dispatch = createEventDispatcher<{ select: string; close: void }>()
 
   let menu: HTMLUListElement
+  // Opened with the keyboard (or moved with it since): the focused item is
+  // highlighted. Opened with a right-click, only the item under the pointer.
+  let keyboard = !lastInputWasPointer()
   let left = x
   let top = y
   let closed = false
@@ -75,6 +79,7 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
+    keyboard = true
     const all = items()
     const i = all.indexOf(document.activeElement as HTMLElement)
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -103,6 +108,7 @@
   class="context-menu"
   role="menu"
   aria-label={label}
+  class:keyboard
   style="left: {left}px; top: {top}px"
   bind:this={menu}
   on:keydown={onKeydown}
@@ -154,12 +160,16 @@
     cursor: pointer;
     white-space: nowrap;
   }
+  /* The first item, focused when a right-click opens the menu, must not
+     look chosen: the focused item is highlighted only with the keyboard. */
   .context-menu button:hover,
-  .context-menu button:focus {
+  .context-menu.keyboard button:focus {
     background: var(--bg-hover);
+  }
+  .context-menu button:focus {
     outline: none;
   }
-  .context-menu button:focus-visible {
+  .context-menu.keyboard button:focus {
     outline: 2px solid var(--accent-border);
     outline-offset: -2px;
   }

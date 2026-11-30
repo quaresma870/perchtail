@@ -129,6 +129,9 @@ test('help: the search finds a section and opens it, the focus staying in the fi
   await search.press('Enter')
   await expect(page.getByRole('heading', { level: 1, name: first.trim() })).toBeVisible()
   await expect(search).toBeFocused()
+  // A choice closes the list, and its count with it.
+  await expect(results).toHaveCount(0)
+  await expect(page.getByRole('status')).toHaveText('')
 
   // A click on a result opens it too.
   await search.fill('NEW_CREDENTIAL_ENCRYPTION_KEY prompt')
@@ -137,6 +140,53 @@ test('help: the search finds a section and opens it, the focus staying in the fi
   await rotate.click()
   await expect(page).toHaveURL(/#\/help\/credential-key-rotation\/running-it$/)
   await expect(page.getByRole('heading', { level: 1, name: 'Running it' })).toBeVisible()
+  await expect(results).toHaveCount(0)
+})
+
+test('help: the search results close like a drop-down list and open again with the focus', async ({ page }) => {
+  await page.goto('/#/help')
+  await expect(page.getByRole('heading', { level: 1, name: 'User guide' })).toBeVisible()
+  const search = page.getByRole('searchbox', { name: 'Search help' })
+  const results = page.getByRole('list', { name: 'Search results' })
+  const status = page.getByRole('status')
+  await search.fill('two-factor')
+  await expect(results.getByRole('link').first()).toBeVisible()
+  await expect(status).toContainText('found')
+
+  // Escape in the box closes the list; the text and the focus stay.
+  await search.press('Escape')
+  await expect(results).toHaveCount(0)
+  await expect(status).toHaveText('')
+  await expect(search).toHaveValue('two-factor')
+  await expect(search).toBeFocused()
+  // A click in the box opens it again.
+  await search.click()
+  await expect(results).toBeVisible()
+  await expect(status).toContainText('found')
+
+  // Escape on a result closes the list and gives the focus back to the box.
+  await results.getByRole('link').first().focus()
+  await page.keyboard.press('Escape')
+  await expect(results).toHaveCount(0)
+  await expect(search).toBeFocused()
+
+  // A click outside the box and the list closes it.
+  await search.click()
+  await expect(results).toBeVisible()
+  await page.locator('article.help-article').click({ position: { x: 5, y: 5 } })
+  await expect(results).toHaveCount(0)
+  await expect(page).toHaveURL(/#\/help\/user-guide$/)
+  // The focus coming back to the box opens it again.
+  await search.focus()
+  await expect(results).toBeVisible()
+
+  // An empty box closes it, and the focus doesn't open it without text.
+  await search.fill('')
+  await expect(results).toHaveCount(0)
+  await search.blur()
+  await search.focus()
+  await expect(results).toHaveCount(0)
+  await expect(status).toHaveText('')
 })
 
 test('help: below 800 px the contents sit above the page and fold away', async ({ page }) => {
@@ -153,16 +203,31 @@ test('help: below 800 px the contents sit above the page and fold away', async (
   await expect(contents(page)).toBeHidden()
 })
 
-test('help: at 1460 px the Help page uses the width there is', async ({ page }) => {
+test('help: the article uses all the width there is and the search box has its own', async ({ page }) => {
   await page.setViewportSize({ width: 1460, height: 900 })
   await page.goto('/#/help/configuration/system-settings')
   await expect(page.getByRole('heading', { level: 1, name: 'System settings' })).toBeVisible()
-  const article = await page.locator('article.help-article').boundingBox()
-  expect(article?.width ?? 0).toBeGreaterThan(1000)
-  const search = await page.getByRole('search').boundingBox()
-  expect(Math.round(search?.width ?? 0)).toBe(Math.round(article?.width ?? -1))
+  const width = async (selector: string) => (await page.locator(selector).boundingBox())?.width ?? 0
+  expect(await width('article.help-article')).toBeGreaterThan(1000)
+  // min(36rem, 100%): 576 px.
+  expect(Math.abs((await width('.help-search')) - 576)).toBeLessThanOrEqual(2)
   // Long paths and links in the text still break: no sideways scroll for
   // the page (a table too wide scrolls inside itself).
+  expect(await noSidewaysScroll(page, '.help-main')).toBe(true)
+  // The results drop down at the box's width.
+  await page.getByRole('searchbox', { name: 'Search help' }).fill('two-factor')
+  const list = page.getByRole('list', { name: 'Search results' })
+  await expect(list).toBeVisible()
+  expect(Math.abs((await width('.results')) - (await width('.help-search')))).toBeLessThanOrEqual(1)
+
+  await page.setViewportSize({ width: 2560, height: 1440 })
+  expect(await width('article.help-article')).toBeGreaterThan(2000)
+
+  // On a narrow screen the box fits the window.
+  await page.setViewportSize({ width: 400, height: 800 })
+  const box = await page.locator('.help-search').boundingBox()
+  expect((box?.x ?? 0) + (box?.width ?? 999)).toBeLessThanOrEqual(400)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(400)
   expect(await noSidewaysScroll(page, '.help-main')).toBe(true)
 })
 

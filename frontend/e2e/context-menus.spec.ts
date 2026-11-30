@@ -36,6 +36,10 @@ async function openFile(page: Page, name: string) {
 const editorLine = (page: Page, n: number) => page.locator('.cm-line', { hasText: lineText(n) })
 const menu = (page: Page) => page.getByRole('menu')
 const item = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true })
+// An item with no highlight has no background of its own.
+const NO_HIGHLIGHT = 'rgba(0, 0, 0, 0)'
+const background = (page: Page, name: string) =>
+  item(page, name).evaluate((el) => getComputedStyle(el).backgroundColor)
 
 // Selects line `n` whole (Go to line selects the line it goes to).
 async function selectLine(page: Page, n: number) {
@@ -57,6 +61,10 @@ test('a right-click on a line opens its menu; Copy with line numbers copies the 
   await editorLine(page, 2).click({ button: 'right' })
   await expect(menu(page)).toBeVisible()
   await expect(item(page, 'Copy')).toBeFocused()
+  // Opened with the mouse: the focused first item doesn't look chosen once
+  // the pointer, which the menu opens under, is elsewhere.
+  await page.mouse.move(5, 5)
+  expect(await background(page, 'Copy')).toBe(NO_HIGHLIGHT)
   for (const name of ['Copy with line numbers', 'Find all of selection', 'Highlight selection', 'Toggle bookmark', 'Go to line…', 'Copy link to line']) {
     await expect(item(page, name)).toBeVisible()
   }
@@ -120,8 +128,12 @@ test('Shift+F10 opens the line menu from the keyboard; arrows move, Escape close
   await page.keyboard.press('Shift+F10')
   await expect(menu(page)).toBeVisible()
   await expect(item(page, 'Copy')).toBeFocused()
+  // Opened with the keyboard: the focused item is highlighted.
+  expect(await background(page, 'Copy')).not.toBe(NO_HIGHLIGHT)
   await page.keyboard.press('ArrowDown')
   await expect(item(page, 'Copy with line numbers')).toBeFocused()
+  expect(await background(page, 'Copy with line numbers')).not.toBe(NO_HIGHLIGHT)
+  expect(await background(page, 'Copy')).toBe(NO_HIGHLIGHT)
   await page.keyboard.press('End')
   await expect(item(page, 'Copy link to line')).toBeFocused()
   await page.keyboard.press('ArrowDown')
