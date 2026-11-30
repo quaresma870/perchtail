@@ -46,7 +46,7 @@ from app.collectors.base import SourceError, SourceNotFoundError, SourceUnreacha
 from app.collectors.errors import translate_smb, translate_winrm, translated
 from app.collectors.registry import CONNECTORS
 from app.crypto import encrypt_credential
-from app.db import get_session
+from app.db import end_transaction, get_session
 from app.logging_config import get_logger
 from app.models import (
     Customer,
@@ -987,6 +987,7 @@ def index_names_now(
 @router.post("/{source_id}/check", response_model=ConnectionCheckResult)
 def check_connection(
     source: Source = Depends(require_capability(Capability.manage_source, get_current_active_user)),
+    session: Session = Depends(get_session),
 ):
     """On-demand reachability check — lists the source's base path through
     its connector. Replaces the pre-pivot "run-now"/"last run" concept from
@@ -1010,6 +1011,8 @@ def check_connection(
     # answer names the folder that fails rather than just "failed". The
     # result is also the source's status for everyone (#276).
     roots = source_roots.roots_of(source) or [{"label": None, "path": source.base_path}]
+    # The check may take as long as the source does: not on a connection.
+    end_transaction(session)
     failed = source_status.check(source, connector)
     source_status.record_check(source.id, failed)
     if failed:
@@ -1279,6 +1282,8 @@ def pick_folder(
     any configured base path. A connection that can't be made is answered
     with the same neutral error whatever the reason (CONNECTION_FAILED)."""
     source = _picker_source(session, user, payload)
+    # Listing the host may take as long as it does: not on a connection.
+    end_transaction(session)
     try:
         path, parent, kind, entries = _pick(source, payload.path)
     except HTTPException:
@@ -1355,73 +1360,116 @@ def update_credentials(
             detail="A credential needs a password or a private_key",
         )
     _reject_encrypted_private_key(credential)
+    user_id = user.id
     results: list[BulkCredentialResult] = []
     for source_id in dict.fromkeys(payload.source_ids):
-        source = session.get(Source, source_id)
-        if source is None or not can_manage_existing_source(session, user, source):
-            # Same rule as editing it one by one. A source the role can't
-            # change is answered like one that doesn't exist, without its
-            # name, since the role may not even see it; the refusal is
-            # audited.
-            if source is not None:
-                record_access_denied(
-                    session,
-                    user,
-                    attempted="POST /sources/credentials",
-                    target_type="source",
-                    target_id=source_id,
-                    reason=f"missing_capability:{Capability.manage_source}",
-                )
+        # Saved source by source: each one, with its audit entry, goes in
+        # before the next is tested, so no connection is held while a source
+        # is reached, and one that fails doesn't undo the others.
+        attempt = _BulkCredentialAttempt(source_id)
+        try:
             results.append(
-                BulkCredentialResult(
-                    source_id=source_id, name=None, status="skipped", detail=BULK_NOT_FOUND
-                )
+                _update_one_credential(session, user, attempt, credential, payload.test_first)
             )
-            continue
-        if source.is_system or source.protocol not in _CREDENTIAL_PROTOCOLS:
+            end_transaction(session)
+        except Exception as exc:
+            # Only what this source left pending is undone. Its result says
+            # it failed, without the exception's message.
+            session.rollback()
+            logger.warning(
+                "sources.credential_update_failed",
+                source_id=source_id,
+                user_id=user_id,
+                error_type=type(exc).__name__,
+            )
             results.append(
                 BulkCredentialResult(
                     source_id=source_id,
-                    name=source.name,
-                    status="skipped",
-                    detail="This source doesn't use a credential",
+                    name=attempt.name,
+                    status="failed",
+                    detail=BULK_CREDENTIAL_NOT_SAVED,
                 )
             )
-            continue
-        encrypted = encrypt_credential(credential)
-        if payload.test_first:
-            trial = source_roots.with_base_path(source, source.base_path)
-            trial.roots = source.roots
-            trial.credential_ref = encrypted
-            # Not the real source: a wrong new credential mustn't mark the
-            # source failing (connectors record status by id).
-            trial.id = None
-            connector = _CONNECTORS.get(source.protocol)
-            failures = source_status.check(trial, connector) if connector else []
-            reaching = [exc for _root, exc in failures if source_status.is_connectivity_error(exc)]
-            if reaching:
-                results.append(
-                    BulkCredentialResult(
-                        source_id=source_id,
-                        name=source.name,
-                        status="failed",
-                        detail=source_status.failure_message(reaching[0]),
-                    )
-                )
-                continue
-        source.credential_ref = encrypted
-        source.credential_updated_at = utcnow()
-        session.add(source)
-        record_audit_event(
-            session,
-            user_id=user.id,
-            action="source.credential_update",
-            target_type="source",
-            target_id=source.id,
-            metadata={"via": "bulk", "tested": payload.test_first},
-        )
-        results.append(
-            BulkCredentialResult(source_id=source_id, name=source.name, status="updated")
-        )
-    session.commit()
     return results
+
+
+BULK_CREDENTIAL_NOT_SAVED = "The new credential couldn't be saved on this source"
+
+
+class _BulkCredentialAttempt:
+    """What a bulk credential update knows of one source so far, kept for
+    its result if saving it fails."""
+
+    def __init__(self, source_id: int):
+        self.source_id = source_id
+        self.name: str | None = None
+
+
+def _update_one_credential(
+    session: Session,
+    user: User,
+    attempt: _BulkCredentialAttempt,
+    credential: dict,
+    test_first: bool,
+) -> BulkCredentialResult:
+    """One source of POST /sources/credentials, left pending in `session`
+    for the caller to commit."""
+    source_id = attempt.source_id
+    source = session.get(Source, source_id)
+    if source is None or not can_manage_existing_source(session, user, source):
+        # Same rule as editing it one by one. A source the role can't change
+        # is answered like one that doesn't exist, without its name, since
+        # the role may not even see it; the refusal is audited.
+        if source is not None:
+            record_access_denied(
+                session,
+                user,
+                attempted="POST /sources/credentials",
+                target_type="source",
+                target_id=source_id,
+                reason=f"missing_capability:{Capability.manage_source}",
+            )
+        return BulkCredentialResult(
+            source_id=source_id, name=None, status="skipped", detail=BULK_NOT_FOUND
+        )
+    attempt.name = source.name
+    if source.is_system or source.protocol not in _CREDENTIAL_PROTOCOLS:
+        return BulkCredentialResult(
+            source_id=source_id,
+            name=source.name,
+            status="skipped",
+            detail="This source doesn't use a credential",
+        )
+    encrypted = encrypt_credential(credential)
+    if test_first:
+        trial = source_roots.with_base_path(source, source.base_path)
+        trial.roots = source.roots
+        trial.credential_ref = encrypted
+        # Not the real source: a wrong new credential mustn't mark the
+        # source failing (connectors record status by id).
+        trial.id = None
+        connector = _CONNECTORS.get(source.protocol)
+        # The connection goes back to the pool before the trial reaches the
+        # source.
+        end_transaction(session)
+        failures = source_status.check(trial, connector) if connector else []
+        reaching = [exc for _root, exc in failures if source_status.is_connectivity_error(exc)]
+        if reaching:
+            return BulkCredentialResult(
+                source_id=source_id,
+                name=source.name,
+                status="failed",
+                detail=source_status.failure_message(reaching[0]),
+            )
+    source.credential_ref = encrypted
+    source.credential_updated_at = utcnow()
+    session.add(source)
+    record_audit_event(
+        session,
+        user_id=user.id,
+        action="source.credential_update",
+        target_type="source",
+        target_id=source.id,
+        metadata={"via": "bulk", "tested": test_first},
+    )
+    return BulkCredentialResult(source_id=source_id, name=source.name, status="updated")

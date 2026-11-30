@@ -45,6 +45,7 @@ from app.agent_registry import (
 )
 from app.audit import record_audit_event
 from app.config import get_settings
+from app.db import end_transaction
 from app.logging_config import get_logger
 from app.models import AgentUpgradeRun, Protocol, Source
 from app.timeutils import utcnow
@@ -424,6 +425,9 @@ def start_upgrades(
             started[source_id] = Started(source_id, "busy", str(exc), None)
             continue
         begun.append((source_id, run.id, run.command_id))
+    # The agents may take up to ACCEPT_TIMEOUT_SECONDS to answer: not on a
+    # connection (begin_run's refresh opened a transaction).
+    end_transaction(session)
     if len(begun) > 1:
         with ThreadPoolExecutor(max_workers=min(len(begun), SEND_PARALLEL)) as pool:
             answers = list(pool.map(lambda b: send_upgrade(b[0], b[2]), begun))

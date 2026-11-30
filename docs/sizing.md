@@ -161,12 +161,12 @@ What each setting drives: Tail interval, Follow polls per followed tab; Refresh 
 Ceilings that more hardware doesn't lift:
 
 - **One writer at a time**: writes queue and fail after 30 s waiting for the lock. To be measured: the write rate where this shows in p95.
-- **Bounded thread and connection pools**: slow source calls hold both. To be measured: what sets the breaking point.
+- **Bounded thread and connection pools**: a slow source call holds a server thread, but not a database connection: connections are only taken while the database is worked on, and given back before a source is read and before an answer is sent. When every connection is still busy after 10 seconds, the request gets 503 `database_busy` with `Retry-After`, not a 500.
 - **Connector limits** are deliberate back-pressure: the 17th concurrent source operation gets 503 with `Retry-After`; downloads and ZIPs take at most 15 of the 16, and 3 of a source's 4.
 - **No horizontal scaling**: past the large profile, split users and sources over separate instances.
 
 <!-- private -->
-SQLite in WAL mode lets reads run during a write; sign-ins, audited opens and downloads, and file-name index passes compete for the lock. The API's endpoints are synchronous and run in the server's thread pool, and database access goes through a bounded connection pool; the breaking point may come from the thread pool, the connection pool, the connector limits or CPU. With the defaults at most 16 source operations run at once, and the 17th open gets its 503 instead of waiting for a slot; the reserved slots mean listings, opens and Tail polls always have one. One instance per data directory (a second one refuses to start), and the scheduler and agent connections live in that process.
+SQLite in WAL mode lets reads run during a write; sign-ins, audited opens and downloads, and file-name index passes compete for the lock. The API's endpoints are synchronous and run in the server's thread pool. Database access goes through a connection pool of `DATABASE_POOL_SIZE` (10) plus `DATABASE_MAX_OVERFLOW` (20), on SQLite as on PostgreSQL; a request ends its transaction before it calls a connector or an agent and before it sends its answer, so a slow source holds a thread and a connector slot, never a connection, and a request that finds no connection free within 10 seconds gets 503 `database_busy` with `Retry-After: 5` (logged as `database.pool_exhausted`). With the defaults at most 16 source operations run at once, and the 17th open gets its 503 instead of waiting for a slot; the reserved slots mean listings, opens and Tail polls always have one. One instance per data directory (a second one refuses to start), and the scheduler and agent connections live in that process.
 <!-- /private -->
 
 ## Repeating the measurements

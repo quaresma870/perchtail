@@ -114,7 +114,7 @@ Changing a source's host, port, base path or folders makes its rules apply to wh
 <!-- private -->
 - The list shows each source's customer and folder, protocol, status, credential age and number of rules; click a column header to sort.
 - A new source opens on its own page when it's saved.
-- **Update credentials**: each source keeps its own encrypted copy. The popup says how many sources were updated, failed and skipped, with the reason for each one not updated: a source without a credential (push agent, local) is skipped, and so is one on which your role lacks `manage_source`, shown only by its number as "Not found" and recorded in the audit log as `access.denied`.
+- **Update credentials**: each source keeps its own encrypted copy and is saved on its own, so one that fails doesn't undo the others. The popup says how many sources were updated, failed and skipped, with the reason for each one not updated: a source without a credential (push agent, local) is skipped, and so is one on which your role lacks `manage_source`, shown only by its number as "Not found" and recorded in the audit log as `access.denied`.
 - A disabled source keeps its configuration, but it leaves the Viewer and open tabs from it close. Because of the 409 code, the viewer offers no **Try again**, and a tab following a file from it stops Tail.
 <!-- /private -->
 

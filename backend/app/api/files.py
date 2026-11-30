@@ -17,7 +17,7 @@ from app.api.auth import get_current_active_user
 from app.audit import record_audit_event
 from app.auth.models import Capability, User
 from app.auth.rbac import visible_source_ids
-from app.db import get_session
+from app.db import end_transaction, get_session
 from app.models import Rule, Source
 from app.name_index_store import InvalidPattern, compile_matcher, search_entries
 from app.rules import is_visible, rules_case_insensitive
@@ -110,7 +110,10 @@ def search_files(
             "hits": len(hits),
         },
     )
-    session.commit()
+    # Committed without expiring `sources`, so building the answer below
+    # doesn't load each of them again on a connection held until the
+    # response is sent.
+    end_transaction(session)
 
     return FileSearchResult(
         hits=hits,

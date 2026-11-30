@@ -81,7 +81,7 @@ from app.collectors.ranged import RemoteFileChangedError, ranged_file
 from app.collectors.registry import CONNECTORS
 from app.config import get_settings
 from app.crypto import follow_head_key
-from app.db import get_session
+from app.db import end_transaction, get_session
 from app.limits import Limits, Slot, current_limits, get_limiter
 from app.logging_config import get_logger
 from app.models import Protocol, Rule, RuleType, Source
@@ -807,11 +807,14 @@ def browse(
     connector slot (#344): 503 with Retry-After when none is free."""
     _require_safe_path(source, path)
     limit = _listing_max_entries(session)
+    audit_listing = (
+        bool(path) and not refresh and system_settings.get_bool(session, "audit_folder_listings")
+    )
     with get_limiter().connector(current_limits(session), source.id):
         entries, truncated, cut_by = _browse(
             source, path, refresh, all_members, user, session, limit
         )
-    if path and not refresh and system_settings.get_bool(session, "audit_folder_listings"):
+    if audit_listing:
         # A folder below the root (or inside an archive) that was listed:
         # what someone looked through, not only what they opened. The
         # "Audit folder listings" System setting, on by default. Like the
@@ -827,7 +830,7 @@ def browse(
             target_id=source.id,
             metadata=metadata,
         )
-        session.commit()
+        end_transaction(session)
     _set_listing_headers(response, truncated, limit, cut_by)
     return entries
 
@@ -854,8 +857,10 @@ def _browse(
             target_type="source",
             target_id=source.id,
         )
-        session.commit()
     rules = _rules_for(session, source.id)
+    # Committed (source.open) and the connection back in the pool before
+    # the source is listed, which may take as long as the source does.
+    end_transaction(session)
     connector = _connector(source)
 
     split = _split_archive_path(path)
@@ -1408,7 +1413,7 @@ def _audit_refusal(
         target_id=source.id,
         metadata={"path": path, "reason": reason, **extra},
     )
-    session.commit()
+    end_transaction(session)
     # Audited here, so the central access.denied handler (app/api/errors.py)
     # doesn't write it again.
     context = request_context.current()
@@ -1613,13 +1618,16 @@ def open_file(
     rules = _rules_for(session, source.id)
     redaction = redaction_rules_for(session, source)
     agent_rules = agent_redaction_rules(session, source) if redaction is not None else None
+    limits = current_limits(session)
+    # The read may take as long as the source does: not on a connection.
+    end_transaction(session)
     with fetch_control.controlling(user.id, source.id, request_id):
         served_path, filename, key, redacted = _resolve_content_audited(
             source,
             path,
             member,
             rules,
-            current_limits(session),
+            limits,
             user,
             session,
             "file.open_denied",
@@ -1636,7 +1644,8 @@ def open_file(
             target_id=source.id,
             metadata={**metadata, **_redaction_metadata(redacted)},
         )
-        session.commit()
+        # Its own short transaction, ended before the file is sent.
+        end_transaction(session)
         headers = {"X-Scratch-Key": key} if key else {}
         followable = member is None and not is_transparent_gzip(path.rsplit("/", 1)[-1])
         if redacted is not None:
@@ -1847,6 +1856,8 @@ def follow_file(
     connector = _connector(source)
     agent_rules = agent_redaction_rules(session, source) if redaction is not None else None
     limits = current_limits(session)
+    # The read may take as long as the source does: not on a connection.
+    end_transaction(session)
     if agent_rules is not None:
         with get_limiter().connector(limits, source.id):
             answer = _follow_on_agent(
@@ -2027,7 +2038,7 @@ def _audit_follow(
         target_id=source.id,
         metadata=metadata,
     )
-    session.commit()
+    end_transaction(session)
 
 
 def _follow_on_agent(
@@ -2891,6 +2902,8 @@ def _download_redacted(
 ) -> Response:
     """download_file when the download is redacted (#382, #249), on the
     agent with `agent_rules`."""
+    # The read may take as long as the source does: not on a connection.
+    end_transaction(session)
     transfer = get_limiter().transfer(limits, user.id)
     try:
         try:
@@ -2932,12 +2945,13 @@ def _download_redacted(
             target_id=source.id,
             metadata=metadata,
         )
-        session.commit()
+        name = _download_name(session, prepared.filename)
+        # Its own short transaction, ended before the file is sent.
+        end_transaction(session)
     except BaseException:
         close_file()
         finish()
         raise
-    name = _download_name(session, prepared.filename)
     headers = {REDACTED_DOWNLOAD_HEADER: "1"}
     if prepared.ready:
         return _FinishingFileResponse(
@@ -3012,6 +3026,8 @@ def download_file(
             session,
             agent_redaction_rules(session, source),
         )
+    # The read may take as long as the source does: not on a connection.
+    end_transaction(session)
     transfer = get_limiter().transfer(limits, user.id)
     try:
         served_path, filename, key, _ = _resolve_content_audited(
@@ -3041,7 +3057,8 @@ def download_file(
             target_id=source.id,
             metadata={"path": path, "member": member} if member else {"path": path},
         )
-        session.commit()
+        # Its own short transaction, ended before the file is sent.
+        end_transaction(session)
         with _local_file_gone(path, key is None):
             return _FinishingFileResponse(
                 served_path, filename=filename, on_finish=finish, media_type=DOWNLOAD_MEDIA_TYPE
@@ -3640,6 +3657,9 @@ def _download_folder_zip_redacted(
     (file.download_redaction_skipped), and the ZIP says so in
     X-PerchTail-Redacted and, with redaction_download_suffix on, in its
     name."""
+    # Listing and zipping take as long as the source does: not on a
+    # connection.
+    end_transaction(session)
     slots: list[Slot] = [get_limiter().transfer(limits, user.id)]
 
     def finish() -> None:
@@ -3684,7 +3704,10 @@ def _download_folder_zip_redacted(
             target_id=source.id,
             metadata=metadata,
         )
-        session.commit()
+        folder_name = path.rsplit("/", 1)[-1] if path else source.name
+        name = _download_name(session, f"{folder_name}.zip")
+        # Its own short transaction, ended before the ZIP is streamed.
+        end_transaction(session)
     except BaseException:
         finish()
         if tmp_dir is not None:
@@ -3714,12 +3737,11 @@ def _download_folder_zip_redacted(
             pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    folder_name = path.rsplit("/", 1)[-1] if path else source.name
     return _FinishingStreamingResponse(
         stream,
         media_type="application/zip",
         headers={
-            "Content-Disposition": _attachment(_download_name(session, f"{folder_name}.zip")),
+            "Content-Disposition": _attachment(name),
             REDACTED_DOWNLOAD_HEADER: "1",
         },
         on_finish=finish_stream,
@@ -3772,6 +3794,7 @@ def download_folder_zip(
     limits = current_limits(session)
     redaction = download_redaction_rules_for(session, source)
     if redaction is not None:
+        # _download_folder_zip_redacted ends the transaction before it lists.
         return _download_folder_zip_redacted(
             connector,
             source,
@@ -3783,6 +3806,9 @@ def download_folder_zip(
             session,
             agent_redaction_rules(session, source),
         )
+    # Listing and zipping take as long as the source does: not on a
+    # connection.
+    end_transaction(session)
     slots: list[Slot] = [get_limiter().transfer(limits, user.id)]
 
     def finish() -> None:
@@ -3822,7 +3848,8 @@ def download_folder_zip(
             target_id=source.id,
             metadata=metadata,
         )
-        session.commit()
+        # Its own short transaction, ended before the ZIP is streamed.
+        end_transaction(session)
     except BaseException:
         finish()
         if tmp_dir is not None:
