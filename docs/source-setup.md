@@ -44,7 +44,7 @@ See [Agent](#agent-push-agent-for-hosts-not-reachable-inbound) below and [agent-
 - Redaction on the host uses a port of the server's engine, checked against the same test vectors (`redaction/1`). Over SSH, SMB and WinRM the original crosses the network and is redacted on the server.
 - Long reads: while the agent reads far into a large archive before it can send anything, it reports progress every 10 seconds (`progress/1`), so the read isn't given up as unanswered; a read that hangs still fails after 30 seconds. When the server gives up on a read, the agent stops reading the file.
 - Links: the agent reports where each symlink or junction really leads and reads a file only when it is where the server checked its rules, with the same open file (`links/1`).
-- Upgrades: on request or by itself within an upgrade window; it installs a binary only when `SHA256SUMS` carries a valid Ed25519 signature from the release key built into it and the version is newer than its own.
+- Upgrades: on request or by itself within an upgrade window; it installs a binary only when `SHA256SUMS` carries a valid Ed25519 signature from one of the two release keys built into it (the release key or the reserve key, kept offline so the release key can be replaced) and the version is newer than its own.
 - Speed: it reads its own disk and streams the file over its one connection.
 <!-- /private -->
 

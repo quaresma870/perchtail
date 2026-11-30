@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -124,6 +126,9 @@ func (r *testRelease) files() map[string][]byte {
 
 type upgradeFixture struct {
 	release *testRelease
+	// reserve is the same release signed with the reserve key the agent
+	// trusts too.
+	reserve *testRelease
 	server  *fileServer
 	github  *fileServer
 	exe     string
@@ -134,7 +139,7 @@ type upgradeFixture struct {
 
 func newUpgradeFixture(t *testing.T) *upgradeFixture {
 	t.Helper()
-	f := &upgradeFixture{release: newTestRelease(t, testNewVersion)}
+	f := &upgradeFixture{release: newTestRelease(t, testNewVersion), reserve: newTestRelease(t, testNewVersion)}
 	f.server = newFileServer(t, "/agent/binaries/", testToken, f.release.files())
 	f.github = newFileServer(t, "/download/v"+testNewVersion+"/", "", f.release.files())
 	dir := t.TempDir()
@@ -148,6 +153,7 @@ func newUpgradeFixture(t *testing.T) *upgradeFixture {
 		goarch:        f.release.goarch,
 		allowed:       true,
 		signingKeyPEM: f.release.pubPEM,
+		reserveKeyPEM: f.reserve.pubPEM,
 		client:        http.DefaultClient,
 		maxBinary:     1 << 20,
 		executable:    func() (string, error) { return f.exe, nil },
@@ -173,6 +179,17 @@ func (f *upgradeFixture) perform(t *testing.T) ([]string, error) {
 		stages = append(stages, strings.TrimSpace(stage+" "+detail))
 	})
 	return stages, err
+}
+
+// captureLog sends the standard logger to a buffer for the rest of the
+// test.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return &buf
 }
 
 func readFile(t *testing.T, path string) string {
@@ -203,9 +220,16 @@ func leftovers(t *testing.T, exe string) []string {
 
 func TestUpgradeInstallsAVerifiedBinaryFromTheServer(t *testing.T) {
 	f := newUpgradeFixture(t)
+	logs := captureLog(t)
 	stages, err := f.perform(t)
 	if err != nil {
 		t.Fatalf("perform: %v", err)
+	}
+	if !strings.Contains(logs.String(), "verified with the primary release key") {
+		t.Fatalf("the log doesn't say which key verified the signature: %q", logs.String())
+	}
+	if strings.Contains(logs.String(), "PUBLIC KEY") {
+		t.Fatalf("the log prints a key: %q", logs.String())
 	}
 	if got := readFile(t, f.exe); got != string(f.release.binary) {
 		t.Fatalf("binary = %q, want the new one", got)
@@ -273,23 +297,52 @@ func TestUpgradeRefusesATamperedBinary(t *testing.T) {
 	assertUpgradeRefused(t, f, err, "doesn't match its SHA-256")
 }
 
+func TestUpgradeAcceptsTheReserveKeysSignature(t *testing.T) {
+	// A release signed with the reserve key, after the primary was
+	// replaced: the agent installs it.
+	f := newUpgradeFixture(t)
+	for _, srv := range []*fileServer{f.server, f.github} {
+		srv.setAll(f.reserve.files())
+	}
+	logs := captureLog(t)
+	if _, err := f.perform(t); err != nil {
+		t.Fatalf("perform: %v", err)
+	}
+	if got := readFile(t, f.exe); got != string(f.reserve.binary) {
+		t.Fatalf("binary = %q, want the new one", got)
+	}
+	if !strings.Contains(logs.String(), "verified with the reserve release key") {
+		t.Fatalf("the log doesn't say the reserve key verified the signature: %q", logs.String())
+	}
+}
+
 func TestUpgradeRefusesTamperedSums(t *testing.T) {
 	// SHA256SUMS rewritten for a malicious binary, keeping the release's
-	// signature: the signature no longer verifies.
-	f := newUpgradeFixture(t)
-	evil := []byte("evil binary")
-	sum := sha256.Sum256(evil)
-	tampered := []byte(hex.EncodeToString(sum[:]) + "  " + f.release.name + "\n")
-	for _, srv := range []*fileServer{f.server, f.github} {
-		srv.set(sumsFile, tampered)
-		srv.set(f.release.name, evil)
+	// signature, by either trusted key: the signature no longer verifies.
+	for _, key := range []string{"primary", "reserve"} {
+		t.Run(key, func(t *testing.T) {
+			f := newUpgradeFixture(t)
+			signed := f.release
+			if key == "reserve" {
+				signed = f.reserve
+			}
+			evil := []byte("evil binary")
+			sum := sha256.Sum256(evil)
+			tampered := []byte(hex.EncodeToString(sum[:]) + "  " + signed.name + "\n")
+			for _, srv := range []*fileServer{f.server, f.github} {
+				srv.setAll(signed.files())
+				srv.set(sumsFile, tampered)
+				srv.set(signed.name, evil)
+			}
+			_, err := f.perform(t)
+			assertUpgradeRefused(t, f, err, "signature over SHA256SUMS doesn't verify")
+		})
 	}
-	_, err := f.perform(t)
-	assertUpgradeRefused(t, f, err, "signature over SHA256SUMS doesn't verify")
 }
 
 func TestUpgradeRefusesAnotherKeysSignature(t *testing.T) {
-	// A whole release signed by someone else's key.
+	// A whole release signed by a third key, neither the primary nor the
+	// reserve.
 	f := newUpgradeFixture(t)
 	other := newTestRelease(t, testNewVersion)
 	for _, srv := range []*fileServer{f.server, f.github} {
@@ -460,11 +513,53 @@ func TestPrecheck(t *testing.T) {
 	}
 }
 
-func TestTheCommittedSigningKeyIsEd25519(t *testing.T) {
-	// The repository ships the release key's public half; an empty or
-	// malformed key would make every agent refuse every upgrade.
-	if _, err := parseSigningKey(upgradeSigningKeyPEM); err != nil {
+func TestPrecheckReserveKey(t *testing.T) {
+	release := newTestRelease(t, testNewVersion)
+	reserve := newTestRelease(t, testNewVersion)
+	cases := []struct {
+		name    string
+		reserve []byte
+		want    string
+	}{
+		{"reserve key", reserve.pubPEM, ""},
+		{"build without a reserve key", nil, ""},
+		{"garbage reserve key", []byte("not pem"), "reserve key: the embedded release signing key is not a PEM public key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &upgrader{current: "0.7.0", allowed: true, signingKeyPEM: release.pubPEM, reserveKeyPEM: tc.reserve}
+			_, err := u.precheck("0.7.1")
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("precheck: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("precheck error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheCommittedSigningKeysAreEd25519AndDiffer(t *testing.T) {
+	// The repository ships the public halves of the primary and the reserve
+	// release keys; an empty or malformed key would make every agent refuse
+	// every upgrade, and a reserve equal to the primary would be no reserve.
+	primary, err := parseSigningKey(upgradeSigningKeyPEM)
+	if err != nil {
 		t.Fatalf("upgrade_signing_key.pub: %v", err)
+	}
+	reserve, err := parseSigningKey(upgradeReserveKeyPEM)
+	if err != nil {
+		t.Fatalf("upgrade_signing_key_reserve.pub: %v", err)
+	}
+	if primary.Equal(reserve) {
+		t.Fatal("the reserve key is the primary key")
+	}
+	keys, err := releaseKeys(upgradeSigningKeyPEM, upgradeReserveKeyPEM)
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("releaseKeys = %v, %v; want both keys", keys, err)
 	}
 }
 

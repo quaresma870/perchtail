@@ -32,8 +32,9 @@ import (
 //   - the binary comes from the PerchTail server's own copy of the release
 //     (/agent/binaries/ next to the agent's connect URL), or from the
 //     release on GitHub, never from a URL the server names;
-//   - SHA256SUMS must carry a valid Ed25519 signature from the release key
-//     embedded below, and the binary must match its line in it;
+//   - SHA256SUMS must carry a valid Ed25519 signature from one of the two
+//     release keys embedded below (the primary or the reserve), and the
+//     binary must match its line in it;
 //   - the version must be newer than the agent's own;
 //   - the host can refuse every upgrade (PERCHTAIL_REMOTE_UPGRADE=false).
 
@@ -45,6 +46,16 @@ import (
 //
 //go:embed upgrade_signing_key.pub
 var upgradeSigningKeyPEM []byte
+
+// upgradeReserveKeyPEM is the reserve release key's public half (PEM,
+// SubjectPublicKeyInfo), embedded from upgrade_signing_key_reserve.pub. Its
+// private half is kept offline only, never on GitHub or in CI; it signs a
+// release only if the primary key is lost or compromised, so agents already
+// installed can still upgrade from the portal. Empty in a build without it,
+// which then trusts the primary key alone. See CONTRIBUTING.md.
+//
+//go:embed upgrade_signing_key_reserve.pub
+var upgradeReserveKeyPEM []byte
 
 // githubReleaseBase is where a release's assets are on GitHub; %s is the
 // version, without the "v" of the tag.
@@ -87,6 +98,7 @@ type upgrader struct {
 	goos, goarch  string
 	allowed       bool
 	signingKeyPEM []byte
+	reserveKeyPEM []byte
 	sources       func(version string) []binarySource
 	client        *http.Client
 	maxBinary     int64
@@ -108,6 +120,7 @@ func newUpgrader(cfg Config) *upgrader {
 		goarch:        runtime.GOARCH,
 		allowed:       cfg.RemoteUpgrade,
 		signingKeyPEM: upgradeSigningKeyPEM,
+		reserveKeyPEM: upgradeReserveKeyPEM,
 		client:        &http.Client{Timeout: upgradeHTTPTimeout},
 		maxBinary:     maxBinaryBytes,
 		executable:    currentExecutable,
@@ -189,15 +202,44 @@ func parseSigningKey(pemBytes []byte) (ed25519.PublicKey, error) {
 	return edKey, nil
 }
 
-// verifySums checks the release key's signature over SHA256SUMS.
-func verifySums(sums, sig []byte, key ed25519.PublicKey) error {
+// releaseKey is one release key the agent trusts, with the name the log
+// gives it ("primary" or "reserve").
+type releaseKey struct {
+	name string
+	key  ed25519.PublicKey
+}
+
+// releaseKeys reads the embedded release keys: the primary, which an agent
+// needs to upgrade from the portal at all, and the reserve, when the build
+// has one. A key that is present but can't be read refuses the upgrade.
+func releaseKeys(primaryPEM, reservePEM []byte) ([]releaseKey, error) {
+	primary, err := parseSigningKey(primaryPEM)
+	if err != nil {
+		return nil, err
+	}
+	keys := []releaseKey{{name: "primary", key: primary}}
+	if len(bytes.TrimSpace(reservePEM)) == 0 {
+		return keys, nil
+	}
+	reserve, err := parseSigningKey(reservePEM)
+	if err != nil {
+		return nil, fmt.Errorf("reserve key: %w", err)
+	}
+	return append(keys, releaseKey{name: "reserve", key: reserve}), nil
+}
+
+// verifySums checks the signature over SHA256SUMS against each trusted
+// release key, and returns the name of the key it verified with.
+func verifySums(sums, sig []byte, keys []releaseKey) (string, error) {
 	if len(sig) != ed25519.SignatureSize {
-		return errors.New("SHA256SUMS.sig is not an Ed25519 signature")
+		return "", errors.New("SHA256SUMS.sig is not an Ed25519 signature")
 	}
-	if !ed25519.Verify(key, sums, sig) {
-		return errors.New("the signature over SHA256SUMS doesn't verify: it wasn't signed with the PerchTail release key")
+	for _, k := range keys {
+		if ed25519.Verify(k.key, sums, sig) {
+			return k.name, nil
+		}
 	}
-	return nil
+	return "", errors.New("the signature over SHA256SUMS doesn't verify: it wasn't signed with a PerchTail release key")
 }
 
 // expectedHash is name's SHA-256 from SHA256SUMS (sha256sum's format).
@@ -237,7 +279,7 @@ func (u *upgrader) precheck(requested string) (string, error) {
 	if !u.allowed {
 		return "", fmt.Errorf("this host doesn't allow upgrades from the portal (%s=false)", remoteUpgradeEnv)
 	}
-	if _, err := parseSigningKey(u.signingKeyPEM); err != nil {
+	if _, err := releaseKeys(u.signingKeyPEM, u.reserveKeyPEM); err != nil {
 		return "", err
 	}
 	target, ok := canonicalVersion(requested)
@@ -340,7 +382,7 @@ func (u *upgrader) downloadBinary(ctx context.Context, src binarySource, name, d
 // fetchVerified downloads the release's SHA256SUMS and its signature from
 // src, verifies the signature, then downloads this platform's binary into
 // dir and checks it against its line. It returns the new binary's path.
-func (u *upgrader) fetchVerified(ctx context.Context, src binarySource, target, dir string, key ed25519.PublicKey) (string, error) {
+func (u *upgrader) fetchVerified(ctx context.Context, src binarySource, target, dir string, keys []releaseKey) (string, error) {
 	sums, err := u.getSmall(ctx, src, sumsFile, maxSumsBytes)
 	if err != nil {
 		return "", err
@@ -349,9 +391,11 @@ func (u *upgrader) fetchVerified(ctx context.Context, src binarySource, target, 
 	if err != nil {
 		return "", err
 	}
-	if err := verifySums(sums, sig, key); err != nil {
+	keyName, err := verifySums(sums, sig, keys)
+	if err != nil {
 		return "", err
 	}
+	log.Printf("agent: upgrade: SHA256SUMS from %s verified with the %s release key", src.label, keyName)
 	name := binaryName(target, u.goos, u.goarch)
 	want, err := expectedHash(sums, name)
 	if err != nil {
@@ -447,7 +491,7 @@ func syncDir(dir string) {
 // failed restart puts it back. On success it doesn't return (exec), or
 // returns nil after asking Run to exit (Windows).
 func (u *upgrader) perform(ctx context.Context, target string, progress func(stage, detail string)) error {
-	key, err := parseSigningKey(u.signingKeyPEM)
+	keys, err := releaseKeys(u.signingKeyPEM, u.reserveKeyPEM)
 	if err != nil {
 		return err
 	}
@@ -459,7 +503,7 @@ func (u *upgrader) perform(ctx context.Context, target string, progress func(sta
 	var failures []string
 	for _, src := range u.sources(target) {
 		progress("downloading", "from "+src.label)
-		path, err := u.fetchVerified(ctx, src, target, filepath.Dir(exe), key)
+		path, err := u.fetchVerified(ctx, src, target, filepath.Dir(exe), keys)
 		if err == nil {
 			newPath = path
 			break

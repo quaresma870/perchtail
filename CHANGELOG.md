@@ -84,6 +84,7 @@ release ships (0.x releases may include breaking changes between minors).
 - **Every API answer is `Cache-Control: no-store`**, not only file content and the password-recovery pages, unless the answer sets its own. The web interface's static files keep their caching.
 - Signing out also sends `Clear-Site-Data: "cache"`, so the browser drops what it kept of PerchTail's pages.
 - A download is always sent as `application/octet-stream`, whatever the file's name, so a browser never shows or runs a downloaded `.html` or `.svg` file in PerchTail's origin.
+- Push agents also trust a reserve release key, kept offline, so the signing key can be replaced without upgrading every agent by hand.
 
 ### Documentation
 - [docs/hardening.md](docs/hardening.md#timeouts-for-downloads) explains why a folder ZIP can send nothing for a while (it copies each file from the source into scratch before zipping it) and gives the reverse proxy's timeout for the download paths, 600 seconds suggested, for nginx, ingress-nginx, Apache, Caddy and Traefik; [docs/troubleshooting.md](docs/troubleshooting.md#a-large-zip-is-cut-short-behind-the-proxy) has the symptoms of a ZIP cut short by the proxy.
