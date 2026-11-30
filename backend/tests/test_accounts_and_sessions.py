@@ -174,8 +174,8 @@ def test_mfa_for_local_accounts_is_on_by_default_and_warned_about_when_off(sessi
     assert "mfa_local_accounts_off" not in codes
     turned_off = client.patch("/system-settings", json={"require_mfa_local_accounts": False})
     assert turned_off.status_code == 200
-    codes = {w["code"] for w in client.get("/system-settings/warnings").json()}
-    assert "mfa_local_accounts_off" in codes
+    helps = {w["code"]: w["help"] for w in client.get("/system-settings/warnings").json()}
+    assert helps["mfa_local_accounts_off"] == "configuration/settings--sign-in-security"
 
 
 def _alembic(data_dir: Path, *args: str) -> None:

@@ -116,6 +116,18 @@ export const SETTINGS_ICON_PATHS = {
     'M6 21v-2a4 4 0 0 1 4 -4h4',
     'M15 19l2 2l4 -4',
   ],
+  // The Help item of the user menu and the Help buttons.
+  'help-circle': [
+    'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0',
+    'M12 16v.01',
+    'M12 13a2 2 0 0 0 .914 -3.782a1.98 1.98 0 0 0 -2.414 .483',
+  ],
+  // Critical setup warnings (lib/system-warnings.ts).
+  'shield-exclamation': [
+    'M15.04 19.745c-.942 .551 -1.964 .976 -3.04 1.255a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3a12 12 0 0 1 .195 6.015',
+    'M19 16v3',
+    'M19 22v.01',
+  ],
 } as const
 
 export type SettingsIconName = keyof typeof SETTINGS_ICON_PATHS

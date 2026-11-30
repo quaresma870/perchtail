@@ -88,6 +88,8 @@ def test_the_warnings_endpoint_reports_a_weak_key(session, monkeypatch):
     # Neither the length nor the estimated bits reach a delegated admin.
     assert not any(char.isdigit() for char in warnings[0]["message"])
     assert "bytes" not in str(warnings) and "bits" not in str(warnings)
+    assert warnings[0]["help"] == "credential-key-rotation/running-it"
+    assert "docs/" not in warnings[0]["advice"]
 
     monkeypatch.setattr(
         "app.api.system_settings.get_settings",

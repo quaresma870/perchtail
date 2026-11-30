@@ -3,9 +3,12 @@
   import { push } from 'svelte-spa-router'
   import { api, ApiError } from '../lib/api'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
+  import SystemWarningBanner from '../lib/components/SystemWarningBanner.svelte'
+  import { loadWarningsFor } from '../lib/system-warnings'
   import { GLOBAL_CAPABILITY_SHORT_LABELS } from '../lib/capabilities'
   import { confirmAction } from '../lib/confirm'
-  import type { Role } from '../lib/types'
+  import type { Role, SystemWarning } from '../lib/types'
 
   let roles: Role[] = []
   let loading = true
@@ -48,16 +51,28 @@
     }
   }
 
-  onMount(load)
+  let warnings: SystemWarning[] = []
+
+  onMount(async () => {
+    load()
+    warnings = await loadWarningsFor('roles')
+  })
 </script>
 
 <SettingsLayout>
 
 <div class="page">
   <div class="header">
-    <h1>Roles</h1>
+    <div class="settings-title"><h1>Roles</h1><SettingsHelpButton /></div>
     <button class="btn btn-primary" on:click={() => push('/settings/roles/new')}>+ New role</button>
   </div>
+  {#if warnings.length > 0}
+    <div class="system-warnings">
+      {#each warnings as warning (warning.code)}
+        <SystemWarningBanner {warning} page="roles" />
+      {/each}
+    </div>
+  {/if}
 
   {#if loading}
     <p class="hint">Loading…</p>

@@ -4,6 +4,7 @@
   import FolderManagerRow from '../lib/components/FolderManagerRow.svelte'
   import Modal from '../lib/components/Modal.svelte'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import { confirmAction } from '../lib/confirm'
   import { nestFoldersFlat, nestFoldersTree } from '../lib/folder-tree'
   import type { Customer, Folder, Source } from '../lib/types'
@@ -210,7 +211,7 @@
 
 <div class="page">
   <div class="header">
-    <h1>Folders</h1>
+    <div class="settings-title"><h1>Folders</h1><SettingsHelpButton /></div>
     {#if !loading && customers.length > 0}
       <button class="btn btn-primary" on:click={() => open({ kind: 'create', name: '', parentId: null })}
         >+ New folder</button

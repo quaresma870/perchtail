@@ -14,6 +14,7 @@
     type InheritedRule,
   } from '../lib/redaction-rules'
   import {
+    LOCAL_SOURCE_HELP,
     basePathHint,
     basePathPlaceholder,
     canPickFolder,
@@ -31,17 +32,8 @@
     Source,
     SourceRoot,
   } from '../lib/types'
-  import {
-    PROTOCOL_CHOICE_GUIDE,
-    WINRM_ALTERNATIVES_TEXT,
-    WINRM_DEPRECATED_TEXT,
-    WINRM_MIGRATION_GUIDE,
-  } from '../lib/winrm-deprecation'
-
-  // The WinRM part of the source setup guide, which explains the read-only
-  // JEA endpoint.
-  const WINRM_SETUP_GUIDE =
-    'https://github.com/quaresma870/perchtail/blob/main/docs/source-setup.md#winrm-windows-fallback-when-smb-isnt-open'
+  import { WINRM_ALTERNATIVES_TEXT, WINRM_DEPRECATED_TEXT, WINRM_HELP } from '../lib/winrm-deprecation'
+  import HelpLink from '../lib/components/HelpLink.svelte'
 
   export let params: { id?: string } = {}
   /** In a popup over the sources (#302): no settings navigation or page
@@ -598,18 +590,15 @@
       </label>
       {#if isNew}
         <p class="hint small">
-          <a href={PROTOCOL_CHOICE_GUIDE} target="_blank" rel="noopener noreferrer"
-            >Which protocol to choose</a
-          >: the push agent when you can install it on the host, SSH or SMB when you can't.
+          The push agent when you can install it on the host, SSH or SMB when you can't.
+          <HelpLink id={WINRM_HELP.protocolChoice.help} label="Which protocol to choose" />
         </p>
       {/if}
       {#if protocol === 'winrm'}
         <p class="warning small" role="status" data-testid="winrm-deprecated-warning">
           <strong>{WINRM_DEPRECATED_TEXT}</strong>
           {WINRM_ALTERNATIVES_TEXT}
-          <a href={WINRM_MIGRATION_GUIDE} target="_blank" rel="noopener noreferrer"
-            >How to move a WinRM source</a
-          >.
+          <HelpLink id={WINRM_HELP.migration.help} label="How to move a WinRM source" />
         </p>
       {/if}
 
@@ -691,10 +680,8 @@
           <p class="warning small" data-testid="winrm-no-jea-warning">
             Without a JEA endpoint the account must be able to open a remote shell, which in
             practice means an administrator on the server, and it can then do anything an
-            administrator can. Prefer the read-only JEA endpoint:
-            <a href={WINRM_SETUP_GUIDE} target="_blank" rel="noopener noreferrer"
-              >how to set it up</a
-            >.
+            administrator can. Prefer the read-only JEA endpoint.
+            <HelpLink id={WINRM_HELP.setup.help} label="How to set it up" />
           </p>
         {/if}
       {/if}
@@ -787,7 +774,12 @@
           {/if}
         {/each}
         {#if basePathHint(protocol)}
-          <p class="hint small">{basePathHint(protocol)}</p>
+          <p class="hint small">
+            {basePathHint(protocol)}
+            {#if protocol === 'local'}
+              <HelpLink id={LOCAL_SOURCE_HELP.help} label="Local sources" />
+            {/if}
+          </p>
         {/if}
         {#if protocol !== 'agent' && roots.length < Math.max(rootsLimit, hadRootsCount)}
           <button type="button" class="btn btn-ghost add-root" on:click={addRoot}>

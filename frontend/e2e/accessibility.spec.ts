@@ -479,6 +479,80 @@ test('accessibility: Settings -> Access review', async ({ page }) => {
   await expectNoSeriousViolations(page)
 })
 
+// In-app help: the page as a super admin (with search results showing), as a
+// user without capabilities, and the help panel over a Settings page.
+test('accessibility: Help', async ({ page }) => {
+  await page.goto('/#/help/admin-guide/temporary-access')
+  await expect(page.getByRole('heading', { level: 1, name: 'Roles and capabilities' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Help contents' })).toBeVisible()
+  await expectNoSeriousViolations(page)
+  await page.getByRole('searchbox', { name: 'Search help' }).fill('archive')
+  await expect(page.getByRole('list', { name: 'Search results' })).toBeVisible()
+  await expectNoSeriousViolations(page)
+})
+
+test('accessibility: Help, user without capabilities', async ({ page, browser }) => {
+  const stamp = Date.now()
+  const roles: { id: number; name: string }[] = await (await page.request.get('/roles')).json()
+  const username = `e2e-a11y-help-${stamp}`
+  const created = await page.request.post('/users', {
+    data: {
+      username,
+      password: 'Lantern-Orbit-temp-58!',
+      role_id: roles.find((role) => role.name === 'No Access')?.id,
+    },
+  })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const user = (await created.json()) as { id: number }
+  const context = await browser.newContext({ storageState: { cookies: [], origins: [] } })
+  try {
+    const userPage = await context.newPage()
+    await userPage.goto('/#/login')
+    await userPage.getByLabel('Username').fill(username)
+    await userPage.getByLabel('Password').fill('Lantern-Orbit-temp-58!')
+    await userPage.getByRole('button', { name: 'Sign in' }).click()
+    await userPage.getByLabel('Current (temporary) password').fill('Lantern-Orbit-temp-58!')
+    await userPage.getByLabel('New password').fill('Tagus-River-new-73!')
+    await userPage.getByRole('button', { name: 'Save' }).click()
+    await expect(userPage).toHaveURL(/#\/viewer$/)
+    await userPage.goto('/#/help')
+    await expect(userPage.getByRole('heading', { level: 1, name: 'User guide' })).toBeVisible()
+    await expectNoSeriousViolations(userPage)
+    await userPage.goto('/#/help/admin-guide/users')
+    await expect(userPage.getByText("This help section isn't available.")).toBeVisible()
+    await expectNoSeriousViolations(userPage)
+  } finally {
+    await context.close()
+    await page.request.delete(`/users/${user.id}`)
+  }
+})
+
+test('accessibility: help panel', async ({ page }) => {
+  await page.goto('/#/settings/groups')
+  await settled(page, 'Groups')
+  await page.getByRole('button', { name: 'Help', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: 'Roles and capabilities' })
+  await expect(panel).toBeVisible()
+  await expect(panel.getByRole('link', { name: 'Open in Help' })).toBeVisible()
+  await expectNoSeriousViolations(page)
+})
+
+// The MFA warning is on: require_mfa_local_accounts is off on the e2e server.
+test('accessibility: Settings page with a setup warning', async ({ page }) => {
+  await page.goto('/#/settings/sign-in-security')
+  await settled(page, 'Sign-in security')
+  const warning = page.getByTestId('system-warning-mfa_local_accounts_off')
+  await expect(warning).toBeVisible()
+  // A static region named for what it is, not a live alert region.
+  await expect(page.getByRole('region', { name: 'Warning', exact: true })).toHaveAttribute(
+    'data-testid',
+    'system-warning-mfa_local_accounts_off',
+  )
+  await expect(warning).not.toHaveAttribute('role', 'alert')
+  await expect(page.getByRole('button', { name: 'Go to the setting' })).toBeVisible()
+  await expectNoSeriousViolations(page)
+})
+
 test('accessibility: Alerts', async ({ page }) => {
   await page.request.patch('/system-settings', { data: { alerts_enabled: true } })
   try {

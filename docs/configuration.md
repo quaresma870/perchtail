@@ -374,31 +374,6 @@ On the **Settings → Audit log** page, below the viewer, for whoever manages sy
 - `audit_folder_listings`: without it, the sources opened and the files opened or downloaded are still recorded.
 <!-- /private -->
 
-### Redaction
-
-On **Settings → Redaction**, super admins only (anyone else, `manage_system_settings` included, is refused). Rules, and what each source turns off or adds, are set there and in each source's editor: [redaction.md](redaction.md). Redaction applies to the viewer, Tail, downloads and alerts: an alert's query runs on redacted lines, so a replaced value can't match, and only redacted lines reach its webhook.
-
-On a push-agent source, an agent of this version redacts on its own host with the same rules, so the original content never reaches PerchTail. If it can't run a custom rule, the request fails with the rule's name. While downloads are redacted, an archive inside an archive can't be downloaded from an agent (its files still open one by one). An agent older than 0.7 has its content requests refused until it is upgraded ([agent-service.md](agent-service.md#what-the-agent-tells-the-server)).
-
-A redacted download carries `X-PerchTail-Redacted: 1`. A single file, a `.gz` (downloaded decompressed) or an archive member is redacted whole; UTF-16 stays UTF-16. A whole `.zip` or `.tar.gz` is rebuilt in the same format without the members the rules hide, every file redacted. A folder ZIP holds every file redacted and starts at once. What can't be redacted is left out and listed with the reason in `REDACTION-SKIPPED.txt`: encrypted zip members, symbolic links in a `.zip`, members compressed with a method PerchTail can't read (such as Deflate64), archives inside an archive, UTF-32 files, files in a compression format PerchTail doesn't decompress, files over `MAX_DECOMPRESSED_MB` decompressed, and unreadable compressed files. A single UTF-32 file, an unreadable archive or an unreadable `.gz` member is refused instead. `MAX_FETCH_MB` counts bytes fetched, not the redacted size.
-
-While redaction applies, content in a compression format PerchTail doesn't decompress (bzip2, xz, zstd, 7z, rar, and gzip or zip in a file not named `.gz`, `.zip`, `.tar.gz` or `.tgz`, such as a gzipped `app.log.1`) isn't shown or sent: opening, following or downloading it answers 409 `redaction_unsupported_format`, audited (`file.open_denied` or `file.download_denied`, `"reason": "redaction_unsupported_format"`). The format is told by the content's first bytes, not the name, also inside `.gz` files and archive members; in an archive or folder ZIP it goes to `REDACTION-SKIPPED.txt`. With redaction off, nothing of this changes.
-
-Encoding is decided by the first bytes and checked again on every line. From a line that looks UTF-16, content is redacted as possibly UTF-16 (more, never less). From a line that looks UTF-32, the rest is refused: the viewer, Tail and a single download show `[redacted: unsupported encoding]` in its place, audited with where it started (`redaction_refused`, `redaction_refused_offset`, or `file.download_redaction_skipped`); in an archive or folder ZIP the file goes to `REDACTION-SKIPPED.txt`, and a `.gz` member downloaded alone is refused (409, `redaction_unsupported_encoding`). Values inside compressed data embedded in a plain text file aren't found.
-
-<!-- private -->
-- Alerts: calls queued before redaction was turned on are redacted as they are sent.
-- Agent: the file, the archive member or the decompressed `.gz` file is read and redacted there, an archive is listed and its members read there, and the server only rebuilds the archive or the ZIP from what arrived redacted. The server only uses an answer that says it was redacted with the rules it sent. A failing custom rule doesn't fall back to the server. An agent older than 0.7 can't redact on its host, and the server reads none of its files anyway, because it doesn't say where links lead (`links/1`).
-- Downloads: redacted as sent, last line included. An archive inside an archive downloaded as a member is rebuilt too. Hidden members are left out without a trace; a `.gz` inside is decompressed, redacted and compressed again under the same name; folders, a `.tar.gz` file's links and devices aren't kept. A folder ZIP treats its `.gz` files and archives the same way, each fetched and redacted (an archive rebuilt) only when its turn comes, which is why it starts at once. Applies also to the content of a `.gz` file. A `.gz` file inside an archive opens in the viewer decompressed and redacted, like a `.gz` file, within `MAX_DECOMPRESSED_MB`; one that can't be read is refused.
-- Encodings: the first bytes say plain text, UTF-16, or text that may be UTF-16; content can change encoding part way. A line of plain text looks UTF-16 with four characters in a row with a NUL byte each; a line of a UTF-16 file with plain ASCII text in it also switches. From there to the end of what is read, content is redacted as bytes and as both UTF-16 readings, and shown as bytes. UTF-32: what came before it is shown; `redaction_refused` and `redaction_refused_offset` are in `file.open` and `file.follow`, a `file.download_redaction_skipped` entry for a download. An alert doesn't read past the file's last read until it changes, as for a UTF-32 file. Each Tail poll and alert pass checks the lines it reads again. Binary content can look UTF-16 or UTF-32 to these checks: it is then redacted more, or refused, never sent less redacted. Content compressed part way through a plain text file (a gzip or xz stream after text lines) is redacted as bytes.
-<!-- /private -->
-
-| Key | On screen | Default | Accepted values | Effect |
-|---|---|---|---|---|
-| `redaction_enabled` | **Redact file content** | off | on, off | Redacts file content with the enabled rules, for everyone, super admins included. On with no enabled rule changes nothing. |
-| `redaction_downloads` | **Redact downloads too** | on | on, off | While redaction is on, whether downloads (files, folder ZIPs, archives and members) are redacted too. Off: original content; the viewer, Tail and alerts stay redacted. |
-| `redaction_download_suffix` | **Say so in the file name** | on | on, off | Whether a redacted download's name says so (`app.redacted.log`). Only while downloads are redacted. |
-
 ### Settings → Sign-in security
 
 #### Two-factor authentication card
@@ -434,7 +409,7 @@ Turning **Allow temporary access** off while temporary access is running opens *
 - The request turning it off takes the active temporary grants to revoke (`revoke_temporary_grant_ids`: all, some or none; none when left out), revoked in the same transaction as the change. An id that isn't an active temporary grant (unknown, or already ended) is skipped. The ones not picked keep giving access until they end and can still be revoked. The list is refused (HTTP 422) in any request that doesn't turn the setting off. Turning it on changes nothing else. **Turn off** sends the ticked ones as `revoke_temporary_grant_ids`.
 <!-- /private -->
 
-While **Require MFA for local accounts** is off, the system settings pages show "Two-factor authentication isn't required of every local account." at the top.
+While **Require MFA for local accounts** is off, **Settings → Sign-in security** shows "Two-factor authentication isn't required of every local account." at the top.
 
 #### Password recovery card
 
@@ -473,6 +448,31 @@ Applies to local accounts whenever a password is set (own change, first sign-in,
 | Key | On screen | Default | Accepted values | Effect |
 |---|---|---|---|---|
 | `password_context_words` | **Words passwords can't contain** | none | up to 50 words of 3 to 64 characters, one per line | A new password containing one of them, in any case, is refused wherever the policy applies (your organization's name, for example). A password containing "perchtail" is always refused. |
+
+## Settings → Redaction
+
+On **Settings → Redaction**, super admins only (anyone else, `manage_system_settings` included, is refused). Rules, and what each source turns off or adds, are set there and in each source's editor: [redaction.md](redaction.md). Redaction applies to the viewer, Tail, downloads and alerts: an alert's query runs on redacted lines, so a replaced value can't match, and only redacted lines reach its webhook.
+
+On a push-agent source, an agent of this version redacts on its own host with the same rules, so the original content never reaches PerchTail. If it can't run a custom rule, the request fails with the rule's name. While downloads are redacted, an archive inside an archive can't be downloaded from an agent (its files still open one by one). An agent older than 0.7 has its content requests refused until it is upgraded ([agent-service.md](agent-service.md#what-the-agent-tells-the-server)).
+
+A redacted download carries `X-PerchTail-Redacted: 1`. A single file, a `.gz` (downloaded decompressed) or an archive member is redacted whole; UTF-16 stays UTF-16. A whole `.zip` or `.tar.gz` is rebuilt in the same format without the members the rules hide, every file redacted. A folder ZIP holds every file redacted and starts at once. What can't be redacted is left out and listed with the reason in `REDACTION-SKIPPED.txt`: encrypted zip members, symbolic links in a `.zip`, members compressed with a method PerchTail can't read (such as Deflate64), archives inside an archive, UTF-32 files, files in a compression format PerchTail doesn't decompress, files over `MAX_DECOMPRESSED_MB` decompressed, and unreadable compressed files. A single UTF-32 file, an unreadable archive or an unreadable `.gz` member is refused instead. `MAX_FETCH_MB` counts bytes fetched, not the redacted size.
+
+While redaction applies, content in a compression format PerchTail doesn't decompress (bzip2, xz, zstd, 7z, rar, and gzip or zip in a file not named `.gz`, `.zip`, `.tar.gz` or `.tgz`, such as a gzipped `app.log.1`) isn't shown or sent: opening, following or downloading it answers 409 `redaction_unsupported_format`, audited (`file.open_denied` or `file.download_denied`, `"reason": "redaction_unsupported_format"`). The format is told by the content's first bytes, not the name, also inside `.gz` files and archive members; in an archive or folder ZIP it goes to `REDACTION-SKIPPED.txt`. With redaction off, nothing of this changes.
+
+Encoding is decided by the first bytes and checked again on every line. From a line that looks UTF-16, content is redacted as possibly UTF-16 (more, never less). From a line that looks UTF-32, the rest is refused: the viewer, Tail and a single download show `[redacted: unsupported encoding]` in its place, audited with where it started (`redaction_refused`, `redaction_refused_offset`, or `file.download_redaction_skipped`); in an archive or folder ZIP the file goes to `REDACTION-SKIPPED.txt`, and a `.gz` member downloaded alone is refused (409, `redaction_unsupported_encoding`). Values inside compressed data embedded in a plain text file aren't found.
+
+<!-- private -->
+- Alerts: calls queued before redaction was turned on are redacted as they are sent.
+- Agent: the file, the archive member or the decompressed `.gz` file is read and redacted there, an archive is listed and its members read there, and the server only rebuilds the archive or the ZIP from what arrived redacted. The server only uses an answer that says it was redacted with the rules it sent. A failing custom rule doesn't fall back to the server. An agent older than 0.7 can't redact on its host, and the server reads none of its files anyway, because it doesn't say where links lead (`links/1`).
+- Downloads: redacted as sent, last line included. An archive inside an archive downloaded as a member is rebuilt too. Hidden members are left out without a trace; a `.gz` inside is decompressed, redacted and compressed again under the same name; folders, a `.tar.gz` file's links and devices aren't kept. A folder ZIP treats its `.gz` files and archives the same way, each fetched and redacted (an archive rebuilt) only when its turn comes, which is why it starts at once. Applies also to the content of a `.gz` file. A `.gz` file inside an archive opens in the viewer decompressed and redacted, like a `.gz` file, within `MAX_DECOMPRESSED_MB`; one that can't be read is refused.
+- Encodings: the first bytes say plain text, UTF-16, or text that may be UTF-16; content can change encoding part way. A line of plain text looks UTF-16 with four characters in a row with a NUL byte each; a line of a UTF-16 file with plain ASCII text in it also switches. From there to the end of what is read, content is redacted as bytes and as both UTF-16 readings, and shown as bytes. UTF-32: what came before it is shown; `redaction_refused` and `redaction_refused_offset` are in `file.open` and `file.follow`, a `file.download_redaction_skipped` entry for a download. An alert doesn't read past the file's last read until it changes, as for a UTF-32 file. Each Tail poll and alert pass checks the lines it reads again. Binary content can look UTF-16 or UTF-32 to these checks: it is then redacted more, or refused, never sent less redacted. Content compressed part way through a plain text file (a gzip or xz stream after text lines) is redacted as bytes.
+<!-- /private -->
+
+| Key | On screen | Default | Accepted values | Effect |
+|---|---|---|---|---|
+| `redaction_enabled` | **Redact file content** | off | on, off | Redacts file content with the enabled rules, for everyone, super admins included. On with no enabled rule changes nothing. |
+| `redaction_downloads` | **Redact downloads too** | on | on, off | While redaction is on, whether downloads (files, folder ZIPs, archives and members) are redacted too. Off: original content; the viewer, Tail and alerts stay redacted. |
+| `redaction_download_suffix` | **Say so in the file name** | on | on, off | Whether a redacted download's name says so (`app.redacted.log`). Only while downloads are redacted. |
 
 ## Settings → Agents
 

@@ -6,6 +6,7 @@
   import { api, ApiError } from '../lib/api'
   import { currentUser } from '../lib/auth'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import TemporaryAccessDialog from '../lib/components/TemporaryAccessDialog.svelte'
   import { CAPABILITY_HINTS, CAPABILITY_LABELS, SCOPE_TYPE_LABELS } from '../lib/capabilities'
   import { confirmAction } from '../lib/confirm'
@@ -79,7 +80,7 @@
 <SettingsLayout>
   <div class="page">
     <div class="header">
-      <h1>Temporary access</h1>
+      <div class="settings-title"><h1>Temporary access</h1><SettingsHelpButton /></div>
       {#if !loading && enabled}
         <button class="btn btn-primary" on:click={() => (granting = true)}>+ Grant temporary access</button>
       {/if}

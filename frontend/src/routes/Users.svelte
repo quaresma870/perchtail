@@ -5,6 +5,7 @@
   import PasswordRules from '../lib/components/PasswordRules.svelte'
   import { confirmAction } from '../lib/confirm'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import SortableHeader from '../lib/components/SortableHeader.svelte'
   import UserAccessDialog from '../lib/components/UserAccessDialog.svelte'
   import {
@@ -15,7 +16,9 @@
     sortRows,
     type SortState,
   } from '../lib/table-view'
-  import type { AppUser, Role } from '../lib/types'
+  import SystemWarningBanner from '../lib/components/SystemWarningBanner.svelte'
+  import { loadWarningsFor } from '../lib/system-warnings'
+  import type { AppUser, Role, SystemWarning } from '../lib/types'
 
   let users: AppUser[] = []
   let roles: Role[] = []
@@ -257,18 +260,30 @@
   const sortBy = (key: string) => (view = { ...view, sort: nextSort(view.sort, key) })
   const clearFilters = () => (view = { ...view, text: '', roleId: '', status: '', provider: '' })
 
-  onMount(load)
+  let warnings: SystemWarning[] = []
+
+  onMount(async () => {
+    load()
+    warnings = await loadWarningsFor('users')
+  })
 </script>
 
 <SettingsLayout>
 
 <div class="page">
   <div class="page-head">
-    <h1>Users</h1>
+    <div class="settings-title"><h1>Users</h1><SettingsHelpButton /></div>
     {#if !loading}
       <button class="btn btn-primary" on:click={openNewUser}>+ New user</button>
     {/if}
   </div>
+  {#if warnings.length > 0}
+    <div class="system-warnings flush">
+      {#each warnings as warning (warning.code)}
+        <SystemWarningBanner {warning} page="users" />
+      {/each}
+    </div>
+  {/if}
 
   {#if loading}
     <p class="hint">Loading…</p>

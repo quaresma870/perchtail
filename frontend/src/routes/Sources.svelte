@@ -5,7 +5,10 @@
   import { currentUser, hasCapability } from '../lib/auth'
   import Modal from '../lib/components/Modal.svelte'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import SortableHeader from '../lib/components/SortableHeader.svelte'
+  import SystemWarningBanner from '../lib/components/SystemWarningBanner.svelte'
+  import { loadWarningsFor } from '../lib/system-warnings'
   import {
     loadViewState,
     matchesText,
@@ -24,7 +27,7 @@
     parseUtc,
   } from '../lib/credential-age'
   import { systemSettings } from '../lib/settings'
-  import type { Customer, Protocol, Source } from '../lib/types'
+  import type { Customer, Protocol, Source, SystemWarning } from '../lib/types'
   import { isDeprecatedProtocol } from '../lib/winrm-deprecation'
 
   let sources: Source[] = []
@@ -260,14 +263,19 @@
     }
   }
 
-  onMount(() => load())
+  let warnings: SystemWarning[] = []
+
+  onMount(async () => {
+    load()
+    warnings = await loadWarningsFor('sources')
+  })
 </script>
 
 <SettingsLayout>
 
 <div class="page">
   <div class="header">
-    <h1>Sources</h1>
+    <div class="settings-title"><h1>Sources</h1><SettingsHelpButton /></div>
     {#if canManage}
       <div class="header-actions">
         <button
@@ -284,6 +292,13 @@
       </div>
     {/if}
   </div>
+  {#if warnings.length > 0}
+    <div class="system-warnings">
+      {#each warnings as warning (warning.code)}
+        <SystemWarningBanner {warning} page="sources" />
+      {/each}
+    </div>
+  {/if}
 
   {#if loading}
     <p class="hint">Loading…</p>

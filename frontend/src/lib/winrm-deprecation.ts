@@ -2,16 +2,21 @@ import type { Protocol } from './types'
 
 // WinRM is deprecated in PerchTail 1.0: it keeps working through 1.x and is
 // removed in a later major release. The source editor warns when it is
-// chosen and the sources list labels WinRM sources; Settings shows a banner
-// while any exist (/system-settings/warnings, `winrm_deprecated`).
+// chosen and the sources list labels WinRM sources; Settings -> Sources shows
+// a warning while any exist (/system-settings/warnings, `winrm_deprecated`,
+// lib/system-warnings.ts).
 
-/** The migration guide in the source setup docs. */
-export const WINRM_MIGRATION_GUIDE =
-  'https://github.com/quaresma870/perchtail/blob/main/docs/source-setup.md#moving-a-winrm-source'
-
-/** The protocol guide, which compares every way of reaching a host. */
-export const PROTOCOL_CHOICE_GUIDE =
-  'https://github.com/quaresma870/perchtail/blob/main/docs/source-setup.md#choosing-how-to-reach-a-host'
+// Help section ids (the in-app help, lib/help.ts), each written as a
+// `help` field with a quoted literal, in the format lib/settings-nav.ts
+// documents, which backend/tests/test_help_links.py reads and checks.
+export const WINRM_HELP = {
+  /** How to move a WinRM source, in the source setup guide. */
+  migration: { help: 'source-setup/moving-a-winrm-source' },
+  /** The protocol guide, which compares every way of reaching a host. */
+  protocolChoice: { help: 'source-setup/choosing-how-to-reach-a-host' },
+  /** The WinRM part of the guide, which explains the read-only JEA endpoint. */
+  setup: { help: 'source-setup/winrm-windows-fallback-when-smb-isnt-open' },
+} as const
 
 export const WINRM_DEPRECATED_TEXT =
   'WinRM is deprecated and will be removed in a future major release.'

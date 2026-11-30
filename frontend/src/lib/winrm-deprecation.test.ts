@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   isDeprecatedProtocol,
-  PROTOCOL_CHOICE_GUIDE,
   WINRM_ALTERNATIVES_TEXT,
   WINRM_DEPRECATED_TEXT,
-  WINRM_MIGRATION_GUIDE,
+  WINRM_HELP,
 } from './winrm-deprecation'
 
 describe('WinRM deprecation', () => {
@@ -24,8 +23,12 @@ describe('WinRM deprecation', () => {
     expect(WINRM_ALTERNATIVES_TEXT).toContain('OpenSSH')
   })
 
-  it('links to the sections of the source setup guide', () => {
-    expect(WINRM_MIGRATION_GUIDE).toMatch(/docs\/source-setup\.md#moving-a-winrm-source$/)
-    expect(PROTOCOL_CHOICE_GUIDE).toMatch(/docs\/source-setup\.md#choosing-how-to-reach-a-host$/)
+  it('opens the sections of the source setup guide in the in-app help', () => {
+    expect(WINRM_HELP.migration.help).toBe('source-setup/moving-a-winrm-source')
+    expect(WINRM_HELP.protocolChoice.help).toBe('source-setup/choosing-how-to-reach-a-host')
+    expect(WINRM_HELP.setup.help).toBe('source-setup/winrm-windows-fallback-when-smb-isnt-open')
+    for (const { help } of Object.values(WINRM_HELP)) {
+      expect(help).not.toMatch(/github|docs\//)
+    }
   })
 })

@@ -3,6 +3,7 @@
   import { api, ApiError } from '../lib/api'
   import Modal from '../lib/components/Modal.svelte'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
+  import SettingsHelpButton from '../lib/components/SettingsHelpButton.svelte'
   import { confirmAction } from '../lib/confirm'
   import { canRemoveMapping, mappingRoleLabel } from '../lib/sso-mappings'
   import type { ConnectionCheckResult, GroupRoleMapping, Role, SSOProvider } from '../lib/types'
@@ -197,7 +198,7 @@
 <SettingsLayout>
 
 <div class="page">
-  <h1>SSO settings</h1>
+  <div class="settings-title"><h1>SSO settings</h1><SettingsHelpButton /></div>
   <p class="hint">
     One OIDC provider can be configured at a time (Azure AD/Entra ID, Okta, Google Workspace,
     Keycloak/Authentik — anything speaking standard OIDC). Local accounts keep working

@@ -283,6 +283,44 @@ def test_user_admin_also_sees_the_user_sections(client_for, user_admin, real_lib
         assert hidden not in ids
 
 
+def test_settings_admin_sees_the_settings_sections_of_configuration_only(
+    client_for, session, real_library
+):
+    admin = _user(session, capabilities=[GlobalCapability.manage_system_settings])
+    client = client_for(admin, real_library)
+    ids = _visible_ids(client)
+    assert {"configuration/system-settings", "configuration/settings--agents"} <= ids
+    configuration = {i for i in ids if i == "configuration" or i.startswith("configuration/")}
+    assert configuration == {"configuration/system-settings", "configuration/settings--agents"}
+    # The Help buttons of the system settings pages open deeper headings of
+    # that section, and the MFA setup warning too.
+    for deeper in (
+        "configuration/settings--sign-in-security",
+        "configuration/settings--explorer-and-limits",
+    ):
+        assert client.get(f"/help/sections/{deeper}").status_code == 200, deeper
+    for hidden in (
+        "configuration",
+        "configuration/postgresql",
+        "configuration/logging",
+        "configuration/settings--redaction",
+        "configuration/redaction",
+    ):
+        assert client.get(f"/help/sections/{hidden}").status_code == 404, hidden
+    # Settings → Redaction is for super admins only: it isn't part of the
+    # system settings section, by its page nor by search.
+    settings = client.get("/help/sections/configuration/system-settings").json()
+    assert 'id="redaction"' not in settings["html"]
+    assert "REDACTION-SKIPPED" not in settings["html"]
+    found = client.get("/help/search", params={"q": "REDACTION-SKIPPED"}).json()["results"]
+    assert not [r for r in found if r["id"].startswith("configuration")]
+    # Without the capability, still nothing of the configuration.
+    other = _user(session, capabilities=[GlobalCapability.manage_users])
+    other_client = client_for(other, real_library)
+    assert other_client.get("/help/sections/configuration/system-settings").status_code == 404
+    assert other_client.get("/help/sections/configuration/settings--agents").status_code == 404
+
+
 def test_super_admin_sees_everything(client_for, super_admin, real_library):
     client = client_for(super_admin, real_library)
     ids = _visible_ids(client)

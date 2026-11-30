@@ -104,7 +104,19 @@ HELP_DOCUMENTS: dict[str, DocumentAudience] = {
     "hardening": DocumentAudience(SECURITY, (SUPER_ADMIN,)),
     "credential-key-rotation": DocumentAudience(SECURITY, (SUPER_ADMIN,)),
     "verifying-releases": DocumentAudience(SECURITY, (SUPER_ADMIN,)),
-    "configuration": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
+    "configuration": DocumentAudience(
+        OPERATION,
+        (SUPER_ADMIN,),
+        {
+            # The settings pages' sections (`### Settings → …` under System
+            # settings, and Settings → Agents), which the Help buttons of
+            # those pages and the MFA setup warning open, for whoever manages
+            # system settings; the environment variables and Settings →
+            # Redaction (a section of its own) stay super admin.
+            "configuration/system-settings": _SYSTEM_SETTINGS,
+            "configuration/settings--agents": _SYSTEM_SETTINGS,
+        },
+    ),
     "install-from-source": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
     "upgrade": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
     "backup-and-restore": DocumentAudience(OPERATION, (SUPER_ADMIN,)),

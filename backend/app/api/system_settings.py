@@ -13,7 +13,7 @@ from app.auth import password_reset
 from app.auth.models import GlobalCapability, TemporaryGrant, User
 from app.auth.rbac import forbidden, record_temporary_revoked, require_global_capability
 from app.config import get_settings
-from app.db import TLS_ADVICE, database_tls_not_verified, get_session
+from app.db import database_tls_not_verified, get_session
 from app.models import Protocol, Source
 from app.source_roots import HARD_MAX_ROOTS, max_roots
 from app.timeutils import utcnow
@@ -299,6 +299,35 @@ class SystemWarning(BaseModel):
     code: str
     message: str
     advice: str
+    # The in-app help section that explains the fix (GET /help/sections/...),
+    # opened by the warning's button; never a link to the public docs.
+    help: str | None = None
+
+
+# Each warning's help section (`<doc>` or `<doc>/<anchor>`), sent as its
+# `help`: tests/test_help_links.py checks that each one exists in the help
+# index for a super admin.
+WARNING_HELP: dict[str, str] = {
+    "weak_credential_encryption_key": "credential-key-rotation/running-it",
+    "database_tls_not_verified": "configuration/postgresql",
+    "mfa_local_accounts_off": "configuration/settings--sign-in-security",
+    "winrm_deprecated": "source-setup/moving-a-winrm-source",
+}
+
+# Shorter than the startup log's hints (key_strength.WEAK_KEY_ADVICE,
+# db.TLS_ADVICE): no file names, the warning's help section has the steps.
+WEAK_KEY_WARNING_ADVICE = (
+    "Generate a new key and change to it with python -m app.rotate_credential_key:"
+    " replacing the value alone makes the stored credentials unreadable."
+)
+TLS_WARNING_ADVICE = (
+    "Add sslmode=verify-full and sslrootcert=<the CA's certificate> to DATABASE_URL,"
+    " then remove DATABASE_REQUIRE_VERIFIED_TLS=false."
+)
+
+
+def _warning(code: str, message: str, advice: str) -> SystemWarning:
+    return SystemWarning(code=code, message=message, advice=advice, help=WARNING_HELP.get(code))
 
 
 @router.get("/warnings", response_model=list[SystemWarning])
@@ -306,21 +335,21 @@ def list_system_warnings(
     user: User = Depends(require_manage), session: Session = Depends(get_session)
 ):
     """Problems with how this instance is set up that only its operator can
-    fix, shown at the top of each system settings page (Settings -> Source
-    defaults, Sign-in security, Explorer and limits, Alerts, Backups and
-    updates, Monitoring): a weak CREDENTIAL_ENCRYPTION_KEY, a database
-    connection that doesn't verify the server's certificate, WinRM sources
-    (deprecated)."""
+    fix, shown at the top of the Settings pages the web interface picks
+    (frontend/src/lib/system-warnings.ts): a weak CREDENTIAL_ENCRYPTION_KEY,
+    a database connection that doesn't verify the server's certificate,
+    two-factor authentication not required of local accounts, WinRM sources
+    (deprecated). Each names the help section that explains the fix."""
     warnings: list[SystemWarning] = []
     # No length or estimated bits here: manage_system_settings can be
     # delegated, and those numbers narrow the search for the root secret.
     # They are in the startup log, which is the operator's.
     if key_strength.is_weak(get_settings().credential_encryption_key):
         warnings.append(
-            SystemWarning(
-                code="weak_credential_encryption_key",
-                message="CREDENTIAL_ENCRYPTION_KEY is weaker than recommended.",
-                advice=key_strength.WEAK_KEY_ADVICE,
+            _warning(
+                "weak_credential_encryption_key",
+                "CREDENTIAL_ENCRYPTION_KEY is weaker than recommended.",
+                WEAK_KEY_WARNING_ADVICE,
             )
         )
     # PostgreSQL reached without a verified certificate, which only
@@ -328,18 +357,18 @@ def list_system_warnings(
     # sslmode here: they are in the startup log.
     if database_tls_not_verified():
         warnings.append(
-            SystemWarning(
-                code="database_tls_not_verified",
-                message="The connection to the database doesn't verify its TLS certificate.",
-                advice=TLS_ADVICE,
+            _warning(
+                "database_tls_not_verified",
+                "The connection to the database doesn't verify its TLS certificate.",
+                TLS_WARNING_ADVICE,
             )
         )
     if not system_settings.get_bool(session, "require_mfa_local_accounts"):
         warnings.append(
-            SystemWarning(
-                code="mfa_local_accounts_off",
-                message="Two-factor authentication isn't required of every local account.",
-                advice="A super admin can require it under Settings → Sign-in security."
+            _warning(
+                "mfa_local_accounts_off",
+                "Two-factor authentication isn't required of every local account.",
+                "A super admin can require it under Settings → Sign-in security."
                 " Administrators always need it; SSO accounts use their identity provider's.",
             )
         )
@@ -352,12 +381,10 @@ def list_system_warnings(
     if winrm_sources:
         noun = "source uses" if winrm_sources == 1 else "sources use"
         warnings.append(
-            SystemWarning(
-                code="winrm_deprecated",
-                message=f"{winrm_sources} {noun} WinRM, which is deprecated.",
-                advice="WinRM keeps working in PerchTail 1.x and will be removed in a later major"
-                " release. Move these sources to the push agent, SMB or OpenSSH: see"
-                ' "Moving a WinRM source" in docs/source-setup.md.',
+            _warning(
+                "winrm_deprecated",
+                f"{winrm_sources} {noun} WinRM, which is deprecated.",
+                "It keeps working in 1.x; move these sources to the push agent, SMB or OpenSSH.",
             )
         )
     return warnings

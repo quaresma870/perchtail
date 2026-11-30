@@ -462,7 +462,7 @@ The warning is in the log and at the top of the system settings pages (for examp
 
 ### Redaction
 
-Redaction is new in 0.7.0 and off by default. Once a super admin turns it on (**Settings → Redaction**), it applies to every user, also to downloads while **Redact downloads too** is on (the default), and 0.7+ agents redact on their host ([redaction.md](redaction.md), [configuration.md](configuration.md#redaction)).
+Redaction is new in 0.7.0 and off by default. Once a super admin turns it on (**Settings → Redaction**), it applies to every user, also to downloads while **Redact downloads too** is on (the default), and 0.7+ agents redact on their host ([redaction.md](redaction.md), [configuration.md](configuration.md#settings--redaction)).
 
 <!-- private -->
 So the upgrade changes nothing until it is turned on. Every user includes super admins; agents redact on their host on push-agent sources.

@@ -1,9 +1,10 @@
 <script lang="ts">
   import { createEventDispatcher, tick } from 'svelte'
   import { userInitials } from '../user-initials'
+  import SettingsIcon from './SettingsIcon.svelte'
 
   /** The top bar's user menu (#298): initials, name and a chevron, opening
-   * My profile and Log out. Menu-button pattern: Enter/Space/ArrowDown open
+   * My profile, Help and Log out. Menu-button pattern: Enter/Space/ArrowDown open
    * it on the first item, arrows move, Escape closes and refocuses the
    * button, Tab or a click outside closes it. */
   export let name: string
@@ -84,6 +85,11 @@
     <ul class="menu" role="menu" aria-label="User menu" bind:this={menu} on:keydown={onMenuKeydown}>
       <li role="none">
         <a role="menuitem" tabindex="-1" href="#/profile" on:click={() => close()}>My profile</a>
+      </li>
+      <li role="none">
+        <a role="menuitem" tabindex="-1" href="#/help" on:click={() => close()}
+          ><SettingsIcon name="help-circle" />Help</a
+        >
       </li>
       <li role="none" class="divider"></li>
       <li role="none">
@@ -171,7 +177,9 @@
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   }
   .menu [role='menuitem'] {
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
     width: 100%;
     padding: 0.45rem 0.65rem;
     border: 0;
