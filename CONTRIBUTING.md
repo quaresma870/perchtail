@@ -203,7 +203,7 @@ A fix for a released version that can't wait for the next one goes on a `hotfix/
 
 ### Agent release signing key
 
-Push agents upgraded from the portal (#319) install a binary only if `SHA256SUMS` carries a valid Ed25519 signature from the release key, whose public half is built into the agent. The release workflow fails without the private key, and when it doesn't match the public key in the source. The maintainer's public key is already committed as `agent/internal/agent/upgrade_signing_key.pub`; the steps below set up a key pair from scratch, and are the same for a rotation:
+Push agents upgraded from the portal (#319) install a binary only if `SHA256SUMS` carries a valid Ed25519 signature from the release key, whose public half is built into the agent. The release workflow fails without the private key, and when it doesn't match the public key in the source. The maintainer's public key is already committed as `agent/internal/agent/upgrade_signing_key.pub`; the steps below are for a first setup only; to rotate the key, use the reserve key (see "Reserve key" below):
 
 1. On a trusted machine, generate the key pair and derive the public key:
 
@@ -212,11 +212,20 @@ Push agents upgraded from the portal (#319) install a binary only if `SHA256SUMS
    openssl pkey -in agent-signing.pem -pubout -out upgrade_signing_key.pub
    ```
 
-2. Replace `agent/internal/agent/upgrade_signing_key.pub` with the new `upgrade_signing_key.pub` (the public key, `-----BEGIN PUBLIC KEY-----`) and merge it through a PR like any other change. Agents built from then on verify upgrades with the new key.
+2. Replace `agent/internal/agent/upgrade_signing_key.pub` with the new `upgrade_signing_key.pub` (the public key, `-----BEGIN PUBLIC KEY-----`) and merge it through a PR like any other change. Agents built from then on trust this key.
 3. Create an environment named `release` (Settings → Environments), limit its deployment branches to `dev`, `main` and `hotfix/*`, and add the environment secret `AGENT_SIGNING_KEY` there with the whole content of `agent-signing.pem`, the private key (`-----BEGIN PRIVATE KEY-----` lines included). An environment secret, not a repository secret: only the release workflow's `agent` job names that environment, so a workflow pushed on another branch can't read the key.
-4. Keep `agent-signing.pem` offline (an encrypted backup, a password manager), and never commit it. Losing it means new agents need a new public key and the agents already installed can't verify upgrades signed with another one: they would have to be upgraded by hand once.
+4. Keep `agent-signing.pem` offline (an encrypted backup, a password manager), and never commit it.
 
-Rotating the key works the same way, and has the same cost: agents built with the old public key refuse releases signed with the new one, so each of them is upgraded by hand once.
+#### Reserve key
+
+Agents also trust a second, reserve key, whose public half is `agent/internal/agent/upgrade_signing_key_reserve.pub`: an upgrade is installed when the signature over `SHA256SUMS` verifies with either key, and the agent's log says which (`primary` or `reserve`). The reserve's private key is generated the same way (`openssl genpkey -algorithm ed25519`), kept offline only (an encrypted backup, apart from the release key's) and never put on GitHub, in an environment secret or in CI until the rotation below. It exists so that losing or retiring the release key doesn't mean upgrading every agent by hand.
+
+To rotate the release key (lost, compromised or retired):
+
+1. Put the reserve's private key in the `release` environment's `AGENT_SIGNING_KEY` secret, and the reserve's public key in `agent/internal/agent/upgrade_signing_key.pub` (the release workflow checks the two match). Releases from then on are signed with the former reserve, which every installed agent already trusts, so they upgrade from the portal with no manual step.
+2. Generate a new key pair to be the next reserve, keep its private key offline, and put its public key in `agent/internal/agent/upgrade_signing_key_reserve.pub` in the same pull request (the agent's tests refuse a reserve equal to the release key). The next release embeds it, and agents upgraded to it trust the new reserve.
+
+With the reserve, a rotation needs no manual step on any agent: they all upgrade from the portal. Only a rotation without it, once both private keys are lost, means generating a new pair with the steps above and upgrading every agent by hand once, as installed agents trust neither new key; the same goes for an agent built before the reserve existed if the release key is lost.
 <!-- /private -->
 
 ## Security-sensitive areas
