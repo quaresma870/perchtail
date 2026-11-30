@@ -11,6 +11,18 @@
     showHelpInPanel,
     type HelpSection,
   } from '../help'
+  import {
+    clampHelpPanelWidth,
+    clearHelpPanelWidth,
+    helpPanelWidth,
+    KEY_STEP_PX,
+    loadHelpPanelWidth,
+    maxHelpPanelWidth,
+    minHelpPanelWidth,
+    remPx,
+    RESIZABLE_FROM_PX,
+    saveHelpPanelWidth,
+  } from '../help-panel-width'
 
   // The help panel on the right (lib/help.ts, openHelp): one section of the
   // in-app help, over the page. Mounted once in App.svelte. Built on a modal
@@ -94,6 +106,69 @@
     showHelpInPanel(id)
   }
 
+  // Its width (lib/help-panel-width.ts): the default from the CSS, or the
+  // one dragged or set with the keys, remembered in this browser and kept
+  // within this window's limits. Below RESIZABLE_FROM_PX the panel takes the
+  // whole window and has no handle.
+  let innerWidth = typeof window === 'undefined' ? 1024 : window.innerWidth
+  let stored: number | null = loadHelpPanelWidth()
+  let dragging = false
+  $: rem = remPx()
+  $: resizable = innerWidth >= RESIZABLE_FROM_PX
+  $: widthPx = helpPanelWidth(stored, innerWidth, rem)
+  $: minPx = minHelpPanelWidth(rem)
+  $: maxPx = maxHelpPanelWidth(innerWidth, rem)
+
+  function setWidth(px: number) {
+    stored = clampHelpPanelWidth(px, innerWidth, rem)
+  }
+
+  function startDrag(event: PointerEvent) {
+    if (event.button !== 0) return
+    // Not a click on the dialog: nothing else may close it or move the focus.
+    event.preventDefault()
+    event.stopPropagation()
+    dragging = true
+    const startX = event.clientX
+    const startWidth = dialog.getBoundingClientRect().width
+    const handle = event.currentTarget as HTMLElement
+    handle.setPointerCapture(event.pointerId)
+    // The panel is on the right: dragging the handle left widens it.
+    const move = (e: PointerEvent) => setWidth(startWidth + (startX - e.clientX))
+    const stop = () => {
+      dragging = false
+      handle.removeEventListener('pointermove', move)
+      handle.removeEventListener('pointerup', stop)
+      handle.removeEventListener('pointercancel', stop)
+      if (stored !== null) saveHelpPanelWidth(stored)
+    }
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('pointerup', stop)
+    handle.addEventListener('pointercancel', stop)
+  }
+
+  function resizeByKey(event: KeyboardEvent) {
+    const next =
+      event.key === 'ArrowLeft'
+        ? widthPx + KEY_STEP_PX
+        : event.key === 'ArrowRight'
+          ? widthPx - KEY_STEP_PX
+          : event.key === 'Home'
+            ? minPx
+            : event.key === 'End'
+              ? maxPx
+              : null
+    if (next === null) return
+    event.preventDefault()
+    setWidth(next)
+    if (stored !== null) saveHelpPanelWidth(stored)
+  }
+
+  function resetWidth() {
+    stored = null
+    clearHelpPanelWidth()
+  }
+
   // Anything else that changes the route (the browser's Back button, say)
   // leaves the page: the panel goes with it.
   let lastHash = $currentHash
@@ -103,14 +178,35 @@
   }
 </script>
 
+<svelte:window bind:innerWidth />
+
 <dialog
   class="help-drawer"
+  class:dragging
   bind:this={dialog}
   aria-modal="true"
   aria-labelledby={titleId}
+  style={resizable && stored !== null ? `width: ${widthPx}px` : undefined}
   on:cancel={onCancel}
 >
   {#if state}
+  {#if resizable}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+    <div
+      class="resize-handle"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize help panel"
+      aria-valuemin={minPx}
+      aria-valuemax={maxPx}
+      aria-valuenow={widthPx}
+      title="Drag to resize"
+      tabindex="0"
+      on:pointerdown={startDrag}
+      on:keydown={resizeByKey}
+      on:dblclick={resetWidth}
+    ></div>
+  {/if}
   <div class="drawer-head">
     <h2 id={titleId} tabindex="-1" bind:this={section}>
       {loaded ? loaded.title : missing || failed ? 'Help' : 'Loading help…'}
@@ -151,7 +247,9 @@
   .help-drawer {
     position: fixed;
     inset: 0 0 0 auto;
-    width: min(34rem, 100vw);
+    /* The default width (lib/help-panel-width.ts, defaultHelpPanelWidth);
+       a width dragged with the handle is set inline. */
+    width: clamp(36rem, 50vw, 60rem);
     max-width: 100vw;
     height: 100vh;
     height: 100dvh;
@@ -170,6 +268,37 @@
   }
   .help-drawer::backdrop {
     background: rgba(5, 7, 12, 0.55);
+  }
+  .help-drawer.dragging {
+    user-select: none;
+  }
+  /* On the panel's left edge, as the Find all panel's is on its top. */
+  .resize-handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 8px;
+    cursor: col-resize;
+    z-index: 2;
+    touch-action: none;
+  }
+  .resize-handle:hover,
+  .resize-handle:focus-visible,
+  .help-drawer.dragging .resize-handle {
+    background: linear-gradient(
+      90deg,
+      transparent 2px,
+      var(--accent-border) 2px,
+      var(--accent-border) 4px,
+      transparent 4px
+    );
+    outline: none;
+  }
+  @media (max-width: 799.98px) {
+    .help-drawer {
+      width: 100vw;
+    }
   }
   .drawer-head {
     display: flex;

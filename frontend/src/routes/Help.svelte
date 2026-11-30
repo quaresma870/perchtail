@@ -382,8 +382,10 @@
     overflow: auto;
     padding: 1.25rem 2rem 2.5rem;
   }
+  /* The article and the search use the width there is (the tables of the
+     configuration guide need it), up to 90rem on very wide screens. */
   .help-search {
-    max-width: 52rem;
+    max-width: 90rem;
     margin-bottom: 1rem;
   }
   .help-search input {
@@ -433,7 +435,7 @@
     font-size: 0.82rem;
   }
   .help-article {
-    max-width: 52rem;
+    max-width: 90rem;
   }
   .help-doc {
     margin: 0;

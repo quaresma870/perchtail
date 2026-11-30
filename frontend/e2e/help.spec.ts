@@ -153,6 +153,142 @@ test('help: below 800 px the contents sit above the page and fold away', async (
   await expect(contents(page)).toBeHidden()
 })
 
+test('help: at 1460 px the Help page uses the width there is', async ({ page }) => {
+  await page.setViewportSize({ width: 1460, height: 900 })
+  await page.goto('/#/help/configuration/system-settings')
+  await expect(page.getByRole('heading', { level: 1, name: 'System settings' })).toBeVisible()
+  const article = await page.locator('article.help-article').boundingBox()
+  expect(article?.width ?? 0).toBeGreaterThan(1000)
+  const search = await page.getByRole('search').boundingBox()
+  expect(Math.round(search?.width ?? 0)).toBe(Math.round(article?.width ?? -1))
+  // Long paths and links in the text still break: no sideways scroll for
+  // the page (a table too wide scrolls inside itself).
+  expect(await noSidewaysScroll(page, '.help-main')).toBe(true)
+})
+
+/** Whether `selector` has no horizontal scroll. */
+const noSidewaysScroll = (page: Page, selector: string) =>
+  page.locator(selector).evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+
+const WIDTH_KEY = 'perchtail.helpPanelWidth'
+
+async function openSignInSecurityHelp(page: Page) {
+  await page.goto('/#/settings/sign-in-security')
+  await expect(page.getByRole('heading', { level: 1, name: 'Sign-in security' })).toBeVisible()
+  const help = page.getByRole('button', { name: 'Help', exact: true })
+  await help.click()
+  const panel = page.locator('dialog.help-drawer')
+  await expect(panel).toBeVisible()
+  return { help, panel }
+}
+
+/** A width remembered in this browser before the app starts (it is read
+ * once, when the panel is mounted). */
+async function rememberWidth(page: Page, value: string) {
+  await page.addInitScript(
+    ([key, width]) => {
+      try {
+        localStorage.setItem(key, width)
+      } catch {
+        // Not on the app's origin yet.
+      }
+    },
+    [WIDTH_KEY, value],
+  )
+}
+
+const panelWidth = async (page: Page) =>
+  Math.round((await page.locator('dialog.help-drawer').boundingBox())?.width ?? 0)
+
+test('help: the panel opens at its default width, resizes with the keys, remembers it and resets on a double click', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1460, height: 900 })
+  const { help, panel } = await openSignInSecurityHelp(page)
+  const handle = panel.getByRole('separator', { name: 'Resize help panel' })
+  // clamp(36rem, 50vw, 60rem) at 1460 px.
+  await expect(handle).toHaveAttribute('aria-valuenow', '730')
+  await expect(handle).toHaveAttribute('aria-valuemin', '448')
+  await expect(handle).toHaveAttribute('aria-valuemax', '1314')
+  await expect(handle).toHaveAttribute('aria-orientation', 'vertical')
+  expect(await panelWidth(page)).toBe(730)
+
+  // Left widens, Right narrows, 32 px a press; Home and End go to the limits.
+  await handle.focus()
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowRight')
+  await expect(handle).toHaveAttribute('aria-valuenow', '762')
+  expect(await panelWidth(page)).toBe(762)
+  await page.keyboard.press('Home')
+  await expect(handle).toHaveAttribute('aria-valuenow', '448')
+  await expect(panel.locator('.help-html table').first()).toBeVisible()
+  expect(await noSidewaysScroll(page, 'dialog.help-drawer .drawer-body')).toBe(true)
+  await page.keyboard.press('End')
+  await expect(handle).toHaveAttribute('aria-valuenow', '1314')
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowLeft')
+  await expect(handle).toHaveAttribute('aria-valuenow', '768')
+  expect(await page.evaluate((key) => localStorage.getItem(key), WIDTH_KEY)).toBe('768')
+
+  // Escape still closes it from the handle, the focus goes back, and the
+  // width is there when it opens again.
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+  await expect(help).toBeFocused()
+  await help.click()
+  await expect(panel).toBeVisible()
+  await expect(handle).toHaveAttribute('aria-valuenow', '768')
+  expect(await panelWidth(page)).toBe(768)
+
+  // A double click on the handle goes back to the default and forgets it.
+  await handle.dblclick()
+  await expect(handle).toHaveAttribute('aria-valuenow', '730')
+  expect(await panelWidth(page)).toBe(730)
+  expect(await page.evaluate((key) => localStorage.getItem(key), WIDTH_KEY)).toBeNull()
+  await expect(panel).toBeVisible()
+})
+
+test('help: dragging the handle widens the panel without closing it', async ({ page }) => {
+  await page.setViewportSize({ width: 1460, height: 900 })
+  const { panel } = await openSignInSecurityHelp(page)
+  const handle = panel.getByRole('separator', { name: 'Resize help panel' })
+  const box = await handle.boundingBox()
+  if (!box) throw new Error('no handle')
+  const y = box.y + box.height / 2
+  await page.mouse.move(box.x + box.width / 2, y)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 - 150, y, { steps: 5 })
+  await page.mouse.up()
+  await expect(panel).toBeVisible()
+  expect(Math.abs((await panelWidth(page)) - 880)).toBeLessThanOrEqual(2)
+  expect(Number(await page.evaluate((key) => localStorage.getItem(key), WIDTH_KEY))).toBe(
+    await panelWidth(page),
+  )
+})
+
+test('help: a remembered width that no longer fits is limited to the window, and kept', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 800 })
+  await rememberWidth(page, '1300')
+  const { panel } = await openSignInSecurityHelp(page)
+  await expect(panel.getByRole('separator', { name: 'Resize help panel' })).toHaveAttribute(
+    'aria-valuenow',
+    '900',
+  )
+  expect(await panelWidth(page)).toBe(900)
+  expect(await page.evaluate((key) => localStorage.getItem(key), WIDTH_KEY)).toBe('1300')
+})
+
+test('help: below 800 px the panel takes the window and has no handle', async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 900 })
+  await rememberWidth(page, '600')
+  const { panel } = await openSignInSecurityHelp(page)
+  expect(await panelWidth(page)).toBe(700)
+  await expect(panel.getByRole('separator')).toHaveCount(0)
+})
+
 test('help: the Help button of Settings -> Groups opens the panel, Open in Help opens the page in a new tab', async ({
   page,
 }) => {

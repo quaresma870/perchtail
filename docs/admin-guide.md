@@ -50,7 +50,7 @@ Related guides: [User guide](user-guide.md), [Configuration](configuration.md), 
 
 A super admin sees every page. [Configuration](configuration.md#system-settings) describes each setting.
 
-Each page has a **Help** button next to its title: it opens the page's part of these guides in a panel on the right (a link to another part opens it in the panel, **Open in Help** opens the Help page of the user menu in a new browser tab, **Close** or Escape closes it). The panel never leaves the page, so a form being filled in stays as it is. A page whose part of the guides your role doesn't cover has no button.
+Each page has a **Help** button next to its title: it opens the page's part of these guides in a panel on the right (a link to another part opens it in the panel, **Open in Help** opens the Help page of the user menu in a new browser tab, **Close** or Escape closes it). The panel never leaves the page, so a form being filled in stays as it is. Drag its left edge to make it wider or narrower (or focus the edge and use the arrow keys, Home and End); the width is remembered in this browser, and a double click on the edge goes back to the default. On a window narrower than 800 pixels the panel takes the whole window. A page whose part of the guides your role doesn't cover has no button.
 
 Problems only the operator can fix are shown at the top of some pages to those with **Manage system settings (feature toggles)**, each with a button. The system settings pages are **Source defaults**, **Sign-in security**, **Explorer and limits**, **Alerts**, **Backups and updates** and **Monitoring**.
 
