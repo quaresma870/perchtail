@@ -534,6 +534,7 @@ test('accessibility: help panel', async ({ page }) => {
   const panel = page.getByRole('dialog', { name: 'Roles and capabilities' })
   await expect(panel).toBeVisible()
   await expect(panel.getByRole('link', { name: 'Open in Help' })).toBeVisible()
+  await expect(panel.getByRole('separator', { name: 'Resize help panel' })).toBeVisible()
   await expectNoSeriousViolations(page)
 })
 
