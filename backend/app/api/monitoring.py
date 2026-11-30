@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlmodel import Session, col, func, select
 
 from app import request_context, system_settings
@@ -330,6 +331,11 @@ def compute_health(session: Session) -> DetailedHealth:
         start = utcnow()
         session.execute(text("SELECT 1"))
         db_latency_ms = (utcnow() - start).total_seconds() * 1000
+    except PoolTimeoutError:
+        # A full connection pool isn't a database that is down: answered 503
+        # database_busy by the general handler (app/api/errors.py), as on
+        # every other route.
+        raise
     except Exception:
         logger.exception("monitoring.health.db_check_failed")
         db_reachable = False

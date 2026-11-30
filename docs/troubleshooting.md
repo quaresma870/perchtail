@@ -330,6 +330,8 @@ Limits: **Settings → Explorer and limits → Limits**: **Listings and download
 - `limits.busy` carries the `scope`. Raise a limit if users see these messages often and the server and the sources have room.
 <!-- /private -->
 
+Any request, sign-in included, can also get 503 with `Retry-After: 5` and the error code `database_busy` ("The server is busy. Try again in a few seconds.") when no database connection came free within 10 seconds. The log has `database.pool_exhausted`. Neither a slow source nor a slow download (a file, a folder ZIP, an agent's new binary) holds a connection, so this means more requests than the pool carries at once: raise `DATABASE_POOL_SIZE` and `DATABASE_MAX_OVERFLOW` ([configuration.md](configuration.md)), on PostgreSQL within the server's `max_connections`.
+
 ### A large ZIP is cut short behind the proxy
 
 A folder ZIP or large download ends early and won't open (missing end-of-central-directory record): while PerchTail copies a large file into scratch it sends nothing, and the proxy's read timeout closes the response (nginx: `upstream timed out ... while reading upstream`). If PerchTail failed instead, its log has `archive.zip_stream_failed`.

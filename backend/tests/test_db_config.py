@@ -143,6 +143,7 @@ def test_postgresql_engine_options_and_pool():
     options = engine_options(settings.database_url, settings)
     assert options["pool_pre_ping"] is True
     assert options["pool_recycle"] == 1800
+    assert options["pool_timeout"] == db.POOL_TIMEOUT_SECONDS == 10
     assert options["connect_args"] == {
         "application_name": "perchtail",
         "connect_timeout": 10,
@@ -174,11 +175,39 @@ def test_a_pool_without_connections_is_refused():
         Settings(database_url=PG_URL, database_pool_size=0)
 
 
-def test_sqlite_engine_options_are_unchanged(tmp_path):
+def test_sqlite_gets_the_same_pool_as_postgresql(tmp_path):
+    # The same pool on both engines, sized by the same settings, instead of
+    # SQLAlchemy's default 5 + 10 with a 30-second wait.
     url = f"sqlite:///{tmp_path / 'perchtail.db'}"
     assert engine_options(url, Settings(database_url=url)) == {
-        "connect_args": {"check_same_thread": False, "timeout": db.SQLITE_BUSY_TIMEOUT_SECONDS}
+        "connect_args": {"check_same_thread": False, "timeout": db.SQLITE_BUSY_TIMEOUT_SECONDS},
+        "pool_size": 10,
+        "max_overflow": 20,
+        "pool_timeout": 10,
     }
+    engine = create_engine(url, **engine_options(url, Settings(database_url=url)))
+    try:
+        assert engine.pool.size() == 10
+        assert engine.pool._max_overflow == 20
+        assert engine.pool._timeout == 10
+    finally:
+        engine.dispose()
+
+
+def test_sqlite_pool_sizes_come_from_the_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_POOL_SIZE", "3")
+    monkeypatch.setenv("DATABASE_MAX_OVERFLOW", "0")
+    url = f"sqlite:///{tmp_path / 'perchtail.db'}"
+    options = engine_options(url, Settings(database_url=url))
+    assert (options["pool_size"], options["max_overflow"]) == (3, 0)
+
+
+@pytest.mark.parametrize("url", ["sqlite://", "sqlite:///:memory:"])
+def test_an_in_memory_sqlite_database_keeps_its_own_pool(url):
+    # SQLAlchemy's pool for an in-memory database takes no size.
+    options = engine_options(url, Settings(database_url=url))
+    assert set(options) == {"connect_args"}
+    create_engine(url, **options).dispose()
 
 
 @pytest.mark.parametrize(

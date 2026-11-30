@@ -38,17 +38,37 @@ POSTGRESQL_KEEPALIVES = {
 }
 # libpq's sslmode values that check the server's certificate.
 VERIFIED_SSLMODES = frozenset({"verify-ca", "verify-full"})
+# How long a request waits for a free pooled connection, on either engine,
+# before it gives up (answered 503 database_busy, app/api/errors.py).
+# Connections are only held while the database is worked on, never while a
+# source is read (end_transaction), so a long wait means the pool is truly
+# full.
+POOL_TIMEOUT_SECONDS = 10
+
+
+def _sqlite_in_memory(url: str) -> bool:
+    path = url.split("://", 1)[-1].removeprefix("/")
+    return path in ("", ":memory:") or "mode=memory" in url
 
 
 def engine_options(url: str, settings: Settings | None = None) -> dict[str, Any]:
     """create_engine's keyword arguments for this URL, shared by the app's
     engine and the migrations (migrations/env.py), which only replace the
-    pool."""
+    pool. Both engines get the same pool (DATABASE_POOL_SIZE,
+    DATABASE_MAX_OVERFLOW, POOL_TIMEOUT_SECONDS); an in-memory SQLite
+    database keeps SQLAlchemy's own pool, which has no size."""
     settings = settings or get_settings()
     if url.startswith("sqlite"):
-        return {
+        options: dict[str, Any] = {
             "connect_args": {"check_same_thread": False, "timeout": SQLITE_BUSY_TIMEOUT_SECONDS}
         }
+        if not _sqlite_in_memory(url):
+            options.update(
+                pool_size=settings.database_pool_size,
+                max_overflow=settings.database_max_overflow,
+                pool_timeout=POOL_TIMEOUT_SECONDS,
+            )
+        return options
     if is_postgresql_url(url):
         return {
             # application_name shows PerchTail in pg_stat_activity; the URL's
@@ -64,6 +84,7 @@ def engine_options(url: str, settings: Settings | None = None) -> dict[str, Any]
             "pool_recycle": POSTGRESQL_POOL_RECYCLE_SECONDS,
             "pool_size": settings.database_pool_size,
             "max_overflow": settings.database_max_overflow,
+            "pool_timeout": POOL_TIMEOUT_SECONDS,
         }
     return {}
 
@@ -271,3 +292,28 @@ def init_db() -> None:
 def get_session():
     with Session(engine) as session:
         yield session
+
+
+def end_transaction(session: Session) -> None:
+    """Ends the session's transaction, if one is open, so its connection
+    goes back to the pool before work that doesn't need the database: a
+    connector or an agent reading a source, or a response being sent. A
+    request's connection would otherwise stay out of the pool for as long
+    as the source takes, and enough slow reads leave every other request,
+    sign-in included, waiting for one.
+
+    It commits: whatever was written goes in (also what a query already
+    flushed, which a rollback would lose), and with nothing written the
+    COMMIT only ends the read transaction, as a rollback would. What the
+    session loaded is kept as it is, not expired, so reading it afterwards
+    doesn't go back to the database and take a connection again; only
+    something it never loaded (a relationship not read yet) would. The next
+    query opens a new, short transaction."""
+    if not session.in_transaction():
+        return
+    expire = session.expire_on_commit
+    session.expire_on_commit = False
+    try:
+        session.commit()
+    finally:
+        session.expire_on_commit = expire

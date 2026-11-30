@@ -53,6 +53,7 @@ from app.audit import record_audit_event
 from app.auth.models import Capability, GlobalCapability, User
 from app.auth.rbac import resolve_capability, visible_source_ids
 from app.crypto import decrypt_secret, encrypt_secret, follow_head_key
+from app.db import end_transaction
 from app.logging_config import get_logger
 from app.models import (
     Alert,
@@ -599,8 +600,10 @@ def check_alert(session: Session, alert: Alert, stats: PassStats | None = None) 
                 known.append(state)
         # Never hold SQLite's write lock across remote reads: a connector
         # records the source's status from this same thread, and would wait
-        # on this session's lock until the busy timeout.
-        session.commit()
+        # on this session's lock until the busy timeout. Nor a connection:
+        # committed without expiring what was loaded, so the reads below
+        # don't load it again on one.
+        end_transaction(session)
         if not _reads_from(alert, source):
             continue
         started = time.monotonic()
@@ -645,7 +648,8 @@ def check_alert(session: Session, alert: Alert, stats: PassStats | None = None) 
                 _clear_unreadable(key)
             state.checked_at = now
             session.add(state)
-        session.commit()
+        # The next source's reads mustn't load this one's objects again.
+        end_transaction(session)
     return hits
 
 

@@ -19,7 +19,7 @@ from app import agent_registry as registry_module
 from app.agent_registry import AgentRegistry, get_agent_registry
 from app.agent_upgrades import agent_connected, binary_path, on_agent_message
 from app.audit import record_audit_event
-from app.db import get_session
+from app.db import end_transaction, get_session
 from app.logging_config import get_logger
 from app.models import Protocol, Source
 from app.timeutils import utcnow
@@ -290,7 +290,12 @@ def agent_binary(name: str, request: Request, session: Session = Depends(get_ses
     version, nothing else. Only with an enabled agent source's token. The
     agent checks the signature and the hash itself, so the files are
     served as they are."""
-    if _agent_source(session, _bearer(request.headers.get("authorization", ""))) is None:
+    authorized = _agent_source(session, _bearer(request.headers.get("authorization", "")))
+    # The connection goes back to the pool before the file is sent: the
+    # request's session is only closed once the response is over, and an
+    # agent on a slow link would hold it for the whole transfer.
+    end_transaction(session)
+    if authorized is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authorized")
     path = binary_path(name)
     if path is None:

@@ -13,6 +13,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DataError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -293,6 +294,34 @@ def _out_of_range(request: Request) -> JSONResponse:
     )
 
 
+DATABASE_BUSY = "database_busy"
+# Seconds the client is asked to wait before trying again.
+DATABASE_BUSY_RETRY_AFTER = 5
+
+
+async def database_busy(request: Request, exc: PoolTimeoutError) -> JSONResponse:
+    """No database connection came free within the pool's timeout
+    (app/db.py, POOL_TIMEOUT_SECONDS): the server is overloaded, not broken,
+    so 503 with Retry-After instead of a 500. Logged with the route, never
+    the request's body or parameters."""
+    route = request.scope.get("route")
+    logger.warning(
+        "database.pool_exhausted",
+        method=request.method,
+        path=getattr(route, "path", None) or request.url.path,
+    )
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": {
+                "message": "The server is busy. Try again in a few seconds.",
+                "error_code": DATABASE_BUSY,
+            }
+        },
+        headers={"Retry-After": str(DATABASE_BUSY_RETRY_AFTER)},
+    )
+
+
 def log_validation_failure(request: Request, exc: RequestValidationError) -> None:
     """One line per request refused as invalid (422): the method, the path,
     the user when the session was already resolved, and where each problem
@@ -331,3 +360,4 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(OverflowError, integer_out_of_range)
     app.add_exception_handler(RequestValidationError, validation_failed)
     app.add_exception_handler(DataError, database_value_out_of_range)
+    app.add_exception_handler(PoolTimeoutError, database_busy)
