@@ -196,6 +196,7 @@ def search_entries(
     after_id: int,
     limit: int,
     visible: Callable[[int, str], bool] | None = None,
+    prepare: Callable[[set[int]], None] | None = None,
 ) -> tuple[list[tuple[int, int, str, int, float | None]], int | None]:
     """Matching entries (id, source_id, path, size, mtime) with an id above
     `after_id`, at most `limit`, in id order, and the id to continue after
@@ -204,7 +205,10 @@ def search_entries(
     many match -- only on how many come back per call. `visible(source_id,
     path)` drops rows the source's rules hide now; it's checked here, inside
     the paging, so the returned cursor never points past a hidden row (which
-    would tell the caller one matched)."""
+    would tell the caller one matched). `prepare(source_ids)` is called once
+    per batch, before `visible`, with the sources of the batch's matching
+    rows, so the caller can load what `visible` needs for all of them in one
+    query rather than one per source."""
     if source_ids is not None and not source_ids:
         return [], None
     batch = max(limit * 4, 500)
@@ -213,10 +217,11 @@ def search_entries(
     found: list[tuple[int, int, str, int, float | None]] = []
     while True:
         rows = session.execute(query, params).all()
-        for row in rows:
-            if (matcher is None or matcher.matches(row[2])) and (
-                visible is None or visible(row[1], row[2])
-            ):
+        candidates = [row for row in rows if matcher is None or matcher.matches(row[2])]
+        if prepare is not None and candidates:
+            prepare({row[1] for row in candidates})
+        for row in candidates:
+            if visible is None or visible(row[1], row[2]):
                 found.append(tuple(row))
                 # One past the page: a cursor only when another match follows.
                 if len(found) > limit:

@@ -77,25 +77,46 @@ def search_files(
     if index_enabled and source_ids:
         # The index is as of its last pass; the rules are checked now, so a
         # file a rule hides since then is neither shown nor counted.
-        by_id = {s.id: s for s in sources}
+        case_insensitive = {s.id: rules_case_insensitive(s) for s in sources}
         rules: dict[int, list[Rule]] = {}
+
+        def prepare(batch_source_ids: set[int]) -> None:
+            # The rules of every source in a batch in one query, rather than
+            # a query per source: with many sources, one per source was most
+            # of a search's work.
+            missing = sorted(batch_source_ids - rules.keys())
+            if not missing:
+                return
+            for source_id in missing:
+                rules[source_id] = []
+            for rule in session.exec(select(Rule).where(Rule.source_id.in_(missing))).all():
+                rules[rule.source_id].append(rule)
 
         def visible(source_id: int, path: str) -> bool:
             if source_id not in rules:
-                rules[source_id] = list(
-                    session.exec(select(Rule).where(Rule.source_id == source_id)).all()
-                )
-            return is_visible(
-                path,
-                rules[source_id],
-                case_insensitive=rules_case_insensitive(by_id[source_id]),
-            )
+                prepare({source_id})
+            return is_visible(path, rules[source_id], case_insensitive=case_insensitive[source_id])
 
-        rows, next_after = search_entries(session, matcher, source_ids, after, limit, visible)
+        rows, next_after = search_entries(
+            session, matcher, source_ids, after, limit, visible, prepare
+        )
         hits = [
             FileHit(source_id=sid, path=path, size=size, mtime=mtime)
             for _id, sid, path, size, mtime in rows
         ]
+
+    # Read before the commit, which expires every Source: read after it,
+    # each one would be loaded again with a query of its own.
+    indexed = [
+        IndexedSource(
+            source_id=s.id,
+            name_index_enabled=s.name_index_enabled,
+            name_indexed_at=s.name_indexed_at,
+            name_index_files=s.name_index_files,
+            name_index_message=s.name_index_message,
+        )
+        for s in sources
+    ]
 
     # What was looked for, by whom (#300): the query, not the results. Each
     # page is its own search, so a paged one is one entry per page fetched.
@@ -119,14 +140,5 @@ def search_files(
         hits=hits,
         next_after=next_after,
         index_enabled=index_enabled,
-        sources=[
-            IndexedSource(
-                source_id=s.id,
-                name_index_enabled=s.name_index_enabled,
-                name_indexed_at=s.name_indexed_at,
-                name_index_files=s.name_index_files,
-                name_index_message=s.name_index_message,
-            )
-            for s in sources
-        ],
+        sources=indexed,
     )

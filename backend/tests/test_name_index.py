@@ -16,7 +16,7 @@ from app.name_index_store import InvalidPattern, compile_matcher, search_entries
 from app.timeutils import utcnow
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlmodel import select
 
 
@@ -308,6 +308,67 @@ def test_search_only_returns_files_of_sources_the_user_can_view(session, tmp_pat
     admin = _user(session, super_admin=True)
     body = client_for(admin).get("/files", params={"q": "app"}).json()
     assert {h["source_id"] for h in body["hits"]} == {mine.id, other.id}
+
+
+def _statements_of_a_search(session, client, params) -> int:
+    seen = []
+
+    def count(*_args):
+        seen.append(1)
+
+    bind = session.get_bind()
+    event.listen(bind, "before_cursor_execute", count)
+    try:
+        assert client.get("/files", params=params).status_code == 200
+    finally:
+        event.remove(bind, "before_cursor_execute", count)
+    return len(seen)
+
+
+SEARCHES = (
+    {"q": "log"},
+    {"q": "secret"},
+    {"q": "*.log"},
+    {"q": r"service\.log$", "regex": "true"},
+)
+
+
+def test_a_search_takes_as_many_statements_with_many_sources_as_with_few(
+    session, tmp_path, client_for
+):
+    # Neither the rules nor the sources of the answer are read one source at
+    # a time: with a hundred sources, that was most of a search's work.
+    def search_over(count):
+        sources = [_source(session, tmp_path) for _ in range(count)]
+        session.add(
+            Rule(
+                source_id=sources[0].id,
+                order=1,
+                type=RuleType.exclude,
+                pattern="**/secret.log",
+                pattern_kind=PatternKind.glob,
+            )
+        )
+        session.commit()
+        for source in sources:
+            _entry(session, source.id, "app/secret.log")
+            _entry(session, source.id, "app/service.log")
+        user = _user(session)
+        for source in sources:
+            _grant(session, user, source)
+        client = client_for(user)
+        # The first audit row of a run also reads the chain's state once.
+        client.get("/files", params={"q": "warm-up"})
+        statements = [_statements_of_a_search(session, client, p) for p in SEARCHES]
+        body = client.get("/files", params={"q": "secret"}).json()
+        # The rules still apply, source by source.
+        assert {h["source_id"] for h in body["hits"]} == {s.id for s in sources[1:]}
+        assert len(body["sources"]) == count
+        return statements
+
+    few = search_over(3)
+    many = search_over(30)
+    assert many == few
 
 
 def test_search_refuses_an_invalid_regex_and_says_when_the_index_is_off(
