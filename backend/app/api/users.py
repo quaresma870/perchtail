@@ -1,16 +1,16 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app import access_report, password_policy, profile
 from app.api.auth import (
-    SESSION_COOKIE_NAME,
     get_current_active_user,
     password_policy_error,
     profile_error,
+    session_cookie,
 )
 from app.api.groups import (
     GRANT_NOT_FOUND,
@@ -153,15 +153,17 @@ class RevokedSessions(BaseModel):
 
 @router.post("/sessions/revoke-all", response_model=RevokedSessions)
 def revoke_every_session(
+    request: Request,
     user: User = Depends(get_current_active_user),
-    session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
     session: Session = Depends(get_session),
 ):
     """Super admins only: ends every session of every account but the
     caller's own, audited as session.revoke with `reason: admin_all` and how
-    many ended."""
+    many ended. The caller's cookie is read under the name it really has
+    (`__Host-` prefixed when cookies are Secure)."""
     if not user.role.is_super_admin:
         raise forbidden("Not permitted", reason="not_super_admin", user=user)
+    session_token = session_cookie(request)
     keep = hash_token(session_token) if session_token else None
     rows = session.exec(select(AuthSession)).all()
     revoked = 0
