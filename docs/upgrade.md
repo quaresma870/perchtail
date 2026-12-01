@@ -68,7 +68,7 @@ These steps are the entrypoint's, `backend/docker-entrypoint.sh`: as root it giv
 
 ## Upgrading on Kubernetes
 
-With the Helm chart: make a `pre-upgrade` backup with `kubectl exec`, then `helm upgrade` from a checkout of the new release with your own values file. The steps are in [kubernetes.md](kubernetes.md#upgrading), and rolling back in [kubernetes.md](kubernetes.md#rolling-back-an-upgrade).
+With the Helm chart: make a `pre-upgrade` backup with `kubectl exec`, then `helm upgrade` to the new chart version (from the OCI registry, the release asset or a checkout) with your own values file. The steps are in [kubernetes.md](kubernetes.md#upgrading), and rolling back in [kubernetes.md](kubernetes.md#rolling-back-an-upgrade).
 
 ## Upgrading an install from source
 
@@ -106,7 +106,7 @@ The unit's `ExecStartPre` lines run `python -m app.data_layout`, then `python -m
 ## Database migrations
 
 - **PerchTail doesn't migrate by itself**: the Docker entrypoint and the systemd unit run `alembic upgrade head` first. Started another way, run it yourself.
-- **One process per `DATA_DIR`**: the migration refuses to run while PerchTail runs (`startup.instance_lock_held`). Stop PerchTail first.
+- **One process per `DATA_DIR`**: the migration refuses to run while PerchTail runs (`startup.instance_lock_held`); on PostgreSQL it also takes the database's own lock, so it refuses while any PerchTail uses that database. Stop PerchTail first.
 - **An older version refuses a database a newer one migrated** (`startup.database_newer_than_app`), changing nothing: run the newer version, or [roll back](#rolling-back).
 - **An interrupted upgrade is fixed by running it again**; a half-done table rebuild is finished without losing rows ("An interrupted rebuild of table ... was finished"). "Table ... is missing" stops it. If it still fails, roll back and report the error.
 - **Migrations can drop tables, rewrite rows or rebuild a table** (slow on large tables, with free disk needed for a second copy): read the `### Upgrading` notes.
@@ -293,7 +293,7 @@ Don't use `alembic downgrade`: data an upgrade dropped can't come back. Restore 
 
 1. Stop PerchTail.
 2. Put the previous version back: the previous image tag in `docker-compose.yml`, or the previous tag checked out and installed.
-3. Restore the `pre-upgrade` backup ([backup-and-restore.md](backup-and-restore.md#rolling-back-an-upgrade)).
+3. Restore the `pre-upgrade` backup ([backup-and-restore.md](backup-and-restore.md#rolling-back-an-upgrade)). On PostgreSQL, re-create the database empty first, then restore the pre-upgrade backup with the previous version.
 4. Start PerchTail.
 
 Changes since the upgrade are lost, but kept in the `before-restore` copy next to `DATA_DIR`. On Kubernetes, see [kubernetes.md](kubernetes.md#rolling-back-an-upgrade). To a release before 0.7.0: stop PerchTail, put the copy of `DATA_DIR` back and start the previous version. Agents never downgrade themselves: reinstall an older one by hand.
@@ -306,7 +306,7 @@ Migrations aren't undone with their data. What is lost: sources, rules, users, a
 
 - **Sessions unused for an hour end** (**End unused sessions after**, Settings → Sign-in security, 60 minutes on every install). 0 keeps the old behaviour.
 - **MFA for every local account** stays off on upgraded installs; the settings pages remind you until a super admin turns it on.
-- **A weak `CREDENTIAL_ENCRYPTION_KEY` stops PerchTail** (`CREDENTIAL_KEY_REFUSE_WEAK` defaults to `true`). If 0.7 warned about it (`startup.weak_credential_encryption_key` in the log, or "CREDENTIAL_ENCRYPTION_KEY is weaker than recommended." on the settings pages), rotate it with `python -m app.rotate_credential_key` before upgrading ([credential-key-rotation.md](credential-key-rotation.md), commands in [troubleshooting.md](troubleshooting.md#perchtail-doesnt-start-weak-credential-key)), or set `CREDENTIAL_KEY_REFUSE_WEAK=false` meanwhile.
+- **A weak `CREDENTIAL_ENCRYPTION_KEY` stops PerchTail** (`CREDENTIAL_KEY_REFUSE_WEAK` defaults to `true`). If 0.7 warned about it (`startup.weak_credential_encryption_key` in the log, or "CREDENTIAL_ENCRYPTION_KEY is weaker than recommended." on the settings pages), rotate it with `python -m app.rotate_credential_key` before upgrading ([credential-key-rotation.md](credential-key-rotation.md), commands in [troubleshooting.md](troubleshooting.md#perchtail-doesnt-start-weak-credential-key)), or set `CREDENTIAL_KEY_REFUSE_WEAK=false` meanwhile. If your `.env` still sets `CREDENTIAL_KEY_REFUSE_WEAK=false`, remove the line once the key is strong.
 - **Alert webhooks need `https://`** when created or changed. Existing `http://` ones keep sending, flagged in the alerts list and logged `alert.webhook_insecure`: move them to `https://` (a TLS proxy for HTTP-only receivers).
 - **A `.zip` with more than 50,000 entries can't be read** ("This archive can't be read…"): split it, and [upgrade agents](#upgrading-push-agents) too.
 - **At most 100 alerts per account**; one with more keeps them but can't add another.
@@ -314,6 +314,11 @@ Migrations aren't undone with their data. What is lost: sources, rules, users, a
 - **Everyone signs in again once**: with `SESSION_COOKIE_SECURE=true` the cookies are renamed `__Host-perchtail_session` and `__Host-perchtail_sso_state`. An SSO sign-in spanning the upgrade fails once (`sso.callback.state_cookie_mismatch`). Update proxy or monitoring rules that name the cookie.
 - **Every API answer is `Cache-Control: no-store`**; static files are unchanged.
 - **A YAML import setting `search_indexing_enabled` is refused**: remove the key ([bulk-import.md](bulk-import.md#format)).
+- **Downloads and folder ZIPs never take a source's last connector slot**: with **At once on one source** at 4 (the default), a fourth download or folder ZIP at the same time from one source is answered 503 "This source is busy", keeping the last slot for listings, opens and Tail.
+- **WinRM is deprecated**: WinRM sources keep working through 1.x and will be removed in a later major release; [move them](source-setup.md#moving-a-winrm-source) to the push agent, SMB or OpenSSH.
+- **Temporary access starts off on every install**, upgraded or new, until a super admin turns on **Allow temporary access** (Settings → Sign-in security).
+- **SQLite now uses a connection pool too**, sized by `DATABASE_POOL_SIZE` (10) and `DATABASE_MAX_OVERFLOW` (20), as PostgreSQL does ([configuration.md](configuration.md)).
+- **PostgreSQL** is now supported; to move an existing SQLite installation, see [Moving from SQLite to PostgreSQL](#moving-from-sqlite-to-postgresql).
 
 <!-- private -->
 - Sessions: a session left unused for longer is no longer valid and its user signs in again; 0 keeps sessions until they expire.

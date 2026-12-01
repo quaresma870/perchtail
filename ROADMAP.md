@@ -50,7 +50,7 @@ Mostly validation and hardening of what 0.7.x shipped. Merged so far:
 - The load-test kit in `loadtest/` and the sizing guide in [docs/sizing.md](docs/sizing.md) (#277), whose figures are still to be measured.
 - Security controls in CI and releases: OWASP ZAP, OpenSSF Scorecard, and a signed image with provenance and an SBOM.
 - Security documentation: every way to authenticate, input limits and the keys and algorithms in [docs/security-model.md](docs/security-model.md), and TLS, rate limiting and logs in [docs/hardening.md](docs/hardening.md).
-- WinRM deprecated: it keeps working through 1.x, with a warning in the source editor, a label in the sources list and a banner on the system settings pages, and [docs/source-setup.md](docs/source-setup.md#choosing-how-to-reach-a-host) explains how to choose between the push agent, SSH, SMB and local disk and how to move a WinRM source.
+- WinRM deprecated: it keeps working through 1.x, with a warning in the source editor, a label in the sources list and a count of WinRM sources on Settings → Sources, and [docs/source-setup.md](docs/source-setup.md#choosing-how-to-reach-a-host) explains how to choose between the push agent, SSH, SMB and local disk and how to move a WinRM source.
 
 ## After 1.0
 

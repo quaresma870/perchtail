@@ -1,6 +1,6 @@
 # Sizing guide
 
-Hardware for a number of users and sources, from load tests rather than estimates, each figure with the release it was measured on (none yet for 0.7.0). PerchTail is one process ([high-availability.md](high-availability.md)), so sizing means one machine: CPU, memory, and the database and scratch disks. Measurements use one instance with SQLite and the default limits unless a row says otherwise.
+Hardware for a number of users and sources, from load tests rather than estimates, each figure with the release it was measured on (none yet). PerchTail is one process ([high-availability.md](high-availability.md)), so sizing means one machine: CPU, memory, and the database and scratch disks. Measurements use one instance with SQLite and the default limits unless a row says otherwise.
 
 <!-- private -->
 Every number here was measured with the load-test kit in [`loadtest/`](../loadtest/README.md), on the release named next to it; re-run the kit to check a figure for another release or other hardware. Default limits means `MAX_FETCH_MB`, `SCRATCH_MAX_GB` and the three concurrency limits.
@@ -10,14 +10,14 @@ Every number here was measured with the load-test kit in [`loadtest/`](../loadte
 
 | Profile | Users (concurrent) | Sources | Push agents | CPU | RAM | Scratch disk | Database disk | Measured on |
 |---|---|---|---|---|---|---|---|---|
-| Small | up to 10 | about 50 (SSH, SMB, local) | about 12 | to be measured | to be measured | to be measured | to be measured | to be measured |
-| Medium | up to 50 | about 250 | about 45 | to be measured | to be measured | to be measured | to be measured | to be measured |
-| Large | up to 200 | about 1000 | about 160 | to be measured | to be measured | to be measured | to be measured | to be measured |
+| Small | up to 10 | about 50 (25 SSH, 10 SMB, 2 local, 5 WinRM and the 12 push agents) | about 12 | to be measured | to be measured | to be measured | to be measured | to be measured |
+| Medium | up to 50 | about 250 (120 SSH, 50 SMB, 5 local, 25 WinRM and the 45 push agents) | about 45 | to be measured | to be measured | to be measured | to be measured | to be measured |
+| Large | up to 200 | about 1000 (500 SSH, 200 SMB, 10 local, 100 WinRM and the 160 push agents) | about 160 | to be measured | to be measured | to be measured | to be measured | to be measured |
 
 A deployment far from these mixes (much bigger files, many more followers, distant sources) should adjust using the sections below. WinRM (deprecated in 1.0) isn't measured and costs far more per read: allow more headroom, or [move those sources](source-setup.md#moving-a-winrm-source).
 
 <!-- private -->
-The exact mix of each profile (sources per protocol, file sizes, how long people read, follow and download) is in `loadtest/profiles/small.json`, `medium.json` and `large.json`. The figures are taken with no WinRM sources (`"winrm": 0` in a profile's `sources`), though the kit can still seed and measure them. A WinRM read costs far more time, and CPU on both ends, than the same read over the push agent, SSH or SMB, since PowerShell sends the file as base64 text inside WS-Management responses.
+The exact mix of each profile (sources per protocol, file sizes, how long people read, follow and download) is in `loadtest/profiles/small.json`, `medium.json` and `large.json`. The profiles as shipped seed WinRM sources too (5, 25 and 100); set `"winrm": 0` in a profile's `sources` to measure without them. A WinRM read costs far more time, and CPU on both ends, than the same read over the push agent, SSH or SMB, since PowerShell sends the file as base64 text inside WS-Management responses.
 <!-- /private -->
 
 ## Measured results
@@ -52,13 +52,13 @@ Those are the `mixed-limits-2x` and `ramp-limits-2x` phases, next to the default
 
 ### Files that grow while they are read
 
-Each profile checks files written to while they are opened, downloaded and followed: integrity (no line missing, repeated or cut off, across rotations; must be zero errors), the write rate where Follow falls behind (about 4 MB/s per file with a 2 s interval, whatever the hardware), and a busy day-long log, including clean 413 refusals above `MAX_FETCH_MB`.
+Each profile checks files written to while they are opened, downloaded and followed: integrity (no line missing, repeated or cut off, across rotations; must be zero errors), the write rate where Follow falls behind (at most about 4 MB/s per file with a 2 s interval: a ceiling set by the viewer, not a measurement), and a busy day-long log, including clean 413 refusals above `MAX_FETCH_MB`.
 
 <!-- private -->
 Logs are usually being written while people open, download and follow them. Results go here per profile, from the summary's growing-file tables. Three phases:
 
 - `growing_files`: files of 50 MB that grow at 256 KB/s and rotate every 5 minutes, opened whole, downloaded, downloaded as a folder ZIP and followed, on every protocol. Besides latency per protocol and operation, every answer is checked line by line: the file from its first line, nothing missing, repeated or cut off, never shorter than the server announced, and Follow carrying on exactly where it stopped. A viewer that shows a log with lines missing is wrong, however fast it is.
-- `growing_heavy`: files written at 1, 5 and 10 MB/s each, followed at the viewer's pace. The result is the write rate from which Follow stops keeping up (its delay behind the writer keeps growing instead of staying level), with the server's CPU, memory and scratch at each rate. The viewer reads at most 8 × 1 MB per tick; a shorter interval raises the ceiling, at the cost of more requests.
+- `growing_heavy`: files written at 1, 5 and 10 MB/s each, followed at the viewer's pace. The result is the write rate from which Follow stops keeping up (its delay behind the writer keeps growing instead of staying level), with the server's CPU, memory and scratch at each rate. The viewer reads at most 8 × 1 MB per tick (about 4 MB/s with a 2 s interval, a ceiling rather than a measurement); a shorter interval raises the ceiling, at the cost of more requests.
 - `daily_log`: one log that grows to 3 GB over a day compressed into an hour, quiet at night and busy in office hours with peaks of several MB/s, like a busy web server's access log. Follow runs all day, and the file is opened and downloaded whole now and then: below `MAX_FETCH_MB` that must work with every line intact, and above it the server refuses while Follow carries on. The result is Follow's delay per hour, above all at the peaks, and the server's CPU, memory and scratch through the day.
 <!-- /private -->
 
@@ -100,7 +100,7 @@ To be measured: resident memory idle and under concurrent opens, follows and tra
 
 ### Scratch disk
 
-Every open or download from a remote source (SSH, SMB, WinRM, push agent) is fetched whole into scratch. Local sources serve plain files in place. Plan for the files opened within a few minutes of each other times their size: ten people opening a 500 MB log at once need 5 GB. Decompressed `.gz` files and members count at their decompressed size; Follow uses no scratch.
+Every download from a remote source (SSH, SMB, WinRM, push agent), and every open of a file up to **Open from the end above** (50 MB by default), is fetched whole into scratch; a larger file opens at its end without scratch unless the user loads it whole. Local sources serve plain files in place. Ten people downloading a 500 MB log at once need 5 GB. Decompressed `.gz` files and members count at their decompressed size; Follow uses no scratch.
 
 At its busiest, scratch holds one file per open below **Open from the end above** (`open_from_end_mb`, 50 MB; larger files open at their end without scratch), one per download in progress, and per folder ZIP its largest file (twice that when downloads are redacted). An open's copy stays until its tab closes or `SCRATCH_IDLE_SECONDS` (5 minutes); a download's only for the transfer.
 

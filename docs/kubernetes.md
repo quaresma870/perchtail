@@ -10,7 +10,7 @@ This page covers what the cluster needs, installing, verifying the chart, the ma
 
 - **One pod**, always (`Recreate` strategy; [high-availability.md](high-availability.md)).
 - **A data volume** (`ReadWriteOnce` PVC at `/data`): database, credential salt, pinned SSH host keys, logs and backups. Block storage only, never NFS or another `ReadWriteMany` share.
-- **Scratch** in a size-limited `emptyDir`; `SCRATCH_DIR` is `/scratch/files` (mode 0700), emptied at startup. `SCRATCH_MAX_GB` stays below the limit, so PerchTail refuses a fetch before the pod would be evicted.
+- **Scratch** in a size-limited `emptyDir`; `SCRATCH_DIR` is `/scratch/files` (mode 0700), emptied at startup. `SCRATCH_MAX_GB` stays below the limit, so PerchTail evicts old copies and refuses new fetches before scratch reaches it in normal use. It is not a hard ceiling: copies made at the same time can pass it by up to `MAX_FETCH_MB` times the concurrency limit, and a pod whose scratch passes the `emptyDir` limit is evicted. Lower `MAX_FETCH_MB` or the concurrency limits, or raise `scratch.sizeLimitGi`, to leave that room.
 - **A ClusterIP Service** on port 80, optionally an Ingress and a NetworkPolicy.
 - **The Docker Compose restrictions**: uid/gid 10001, non-root, read-only root filesystem, no privilege escalation, no capabilities, `RuntimeDefault` seccomp, `/tmp` in memory, no service account token.
 - **Probes without a token** (`/healthz`, `/readyz`), with up to five minutes for the first start's migrations. No Helm hooks.
@@ -57,14 +57,14 @@ env:
 ```
 
 ```bash
-helm install perchtail oci://ghcr.io/quaresma870/charts/perchtail --version 1.0.0 -n perchtail -f perchtail-values.yaml
+helm install perchtail oci://ghcr.io/quaresma870/charts/perchtail --version <version> -n perchtail -f perchtail-values.yaml
 ```
 
-Always give `--version` (the chart's version is the release's, and installs its image); release candidates (`1.0.0-rc.1`) only when named. The chart is also the release asset `perchtail-<version>.tgz` (in the signed `SHA256SUMS`; for verified installs or without access to `ghcr.io`) and `charts/perchtail` at the release tag:
+Always give `--version` (the chart's version is the release's, and installs its image); release candidates (such as `1.0.0-rc.1`) only when named. The versions are on the [releases page](https://github.com/quaresma870/perchtail/releases), and `helm show chart oci://ghcr.io/quaresma870/charts/perchtail` prints the latest one's `version`. The chart is also the release asset `perchtail-<version>.tgz` (in the signed `SHA256SUMS`; for verified installs or without access to `ghcr.io`) and `charts/perchtail` at the release tag:
 
 ```bash
-helm install perchtail ./perchtail-1.0.0.tgz -n perchtail -f perchtail-values.yaml
-helm install perchtail charts/perchtail -n perchtail -f perchtail-values.yaml   # after git checkout v1.0.0
+helm install perchtail ./perchtail-<version>.tgz -n perchtail -f perchtail-values.yaml
+helm install perchtail charts/perchtail -n perchtail -f perchtail-values.yaml   # after git checkout v<version>
 ```
 
 <!-- private -->
@@ -97,11 +97,11 @@ gh attestation verify oci://ghcr.io/quaresma870/charts/perchtail:1.0.0 --repo qu
 or on the file, downloaded with `helm pull` (the same file as the release asset):
 
 ```bash
-helm pull oci://ghcr.io/quaresma870/charts/perchtail --version 1.0.0
-gh attestation verify perchtail-1.0.0.tgz --repo quaresma870/perchtail
+helm pull oci://ghcr.io/quaresma870/charts/perchtail --version <version>
+gh attestation verify perchtail-<version>.tgz --repo quaresma870/perchtail
 ```
 
-Install the file you verified with `helm install perchtail ./perchtail-1.0.0.tgz ...`.
+Install the file you verified with `helm install perchtail ./perchtail-<version>.tgz ...`.
 <!-- /private -->
 
 ## Main values
@@ -118,7 +118,7 @@ All values, with comments: [`values.yaml`](../charts/perchtail/values.yaml); `va
 | `scratch.sizeLimitGi`, `scratch.maxGb` | `6`, `5` | Scratch limit and `SCRATCH_MAX_GB` (must be below it); raise both for large files ([sizing.md](sizing.md)). |
 | `env` | none | Plain settings ([configuration.md](configuration.md)). The chart sets `PERCHTAIL_INSTALL=kubernetes` (Updates card shows `helm upgrade`); yours replaces it. |
 | `extraEnv`, `extraEnvFrom` | none | Full env entries and `envFrom` sources. |
-| `resources` | requests 250m CPU, 512Mi; limit 1Gi | A small installation ([sizing.md](sizing.md)). |
+| `resources` | requests 250m CPU, 512Mi; limit 1Gi | Starting values, not measured yet ([sizing.md](sizing.md)); raise them if the pod is OOM-killed. `/tmp` is in memory and counts against the memory limit. |
 | `ingress.*` | off | `className`, `annotations`, `hosts`, `tls`. |
 | `networkPolicy.*` | off | In: ingress controller namespace and `extraIngress`; out: open unless `egress` is given. |
 
@@ -292,11 +292,11 @@ A rollback is a restore because the previous version refuses a database the new 
 
 ## Upgrading
 
-Back up first (on PostgreSQL, with PostgreSQL's own tools instead, [PostgreSQL](#postgresql)), then upgrade with your values file:
+Back up first with `python -m app.backup` (on PostgreSQL, with PostgreSQL's own tools too, [PostgreSQL](#postgresql)), then upgrade with your values file to the new `<version>`:
 
 ```bash
 kubectl -n perchtail exec deploy/perchtail -- python -m app.backup create --reason pre-upgrade
-helm upgrade perchtail oci://ghcr.io/quaresma870/charts/perchtail --version 1.0.1 -n perchtail -f perchtail-values.yaml
+helm upgrade perchtail oci://ghcr.io/quaresma870/charts/perchtail --version <version> -n perchtail -f perchtail-values.yaml
 ```
 
 From the asset or a checkout, use `./perchtail-<version>.tgz` or `charts/perchtail` instead. **Settings → Backups and updates** shows these steps once a new version is out ([upgrade.md](upgrade.md#the-updates-card)). Prefer your values file to `--reuse-values`, which ignores the new chart's defaults. The new pod runs the migrations and the new release's image unless `image.tag` or `image.digest` says otherwise.

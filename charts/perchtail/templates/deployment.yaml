@@ -1,5 +1,5 @@
 {{- if ge (float64 .Values.scratch.maxGb) (float64 .Values.scratch.sizeLimitGi) -}}
-{{- fail "scratch.maxGb must be below scratch.sizeLimitGi, so PerchTail refuses fetches before the kubelet evicts the pod" -}}
+{{- fail "scratch.maxGb must be below scratch.sizeLimitGi, so PerchTail evicts old copies and refuses new fetches before scratch reaches the emptyDir limit in normal use (copies made at the same time can still pass it: see docs/kubernetes.md)" -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
