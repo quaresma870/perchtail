@@ -525,6 +525,68 @@ class SettingsTests(StateTestCase):
         )
 
 
+class AlertsApi(FakeApi):
+    """FakeApi with POST /alerts, refused (409) while alerts are off, as
+    PerchTail does from 1.0."""
+
+    def __init__(self, alerts_enabled: bool) -> None:
+        super().__init__()
+        self.settings["alerts_enabled"] = alerts_enabled
+
+    def post(self, path: str, body: dict, **_kw):
+        self._check("POST", path)
+        if path == "/alerts" and not self.settings["alerts_enabled"]:
+            raise common.ApiError("POST", path, 409, "Alerts are turned off.")
+        item = {"id": 100 + len(self.items[path]), **body}
+        self.items[path].append(item)
+        return dict(item)
+
+
+class AlertsSwitchTests(StateTestCase):
+    PROFILE = {"production": {"alerts": 2}}
+    SOURCES = [
+        {"id": 1, "name": "lt-ssh-001", "protocol": "ssh"},
+        {"id": 2, "name": "lt-ssh-002", "protocol": "ssh"},
+    ]
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["LOADTEST_ALERT_WEBHOOK_URL"] = "https://hooks.example.com/lt"
+
+    def apply_alerts(self, api: AlertsApi, profile: dict) -> dict:
+        with mock.patch("sys.stdout"):
+            return seed.ensure_alerts(api, seed.Ledger(), profile, self.SOURCES)
+
+    def test_alerts_are_turned_on_to_create_them_and_clean_turns_them_off(self) -> None:
+        api = AlertsApi(alerts_enabled=False)
+        self.assertEqual(self.apply_alerts(api, self.PROFILE), {"created": 2})
+        self.assertEqual([a["name"] for a in api.items["/alerts"]], ["lt-alert-01", "lt-alert-02"])
+        self.assertTrue(api.settings["alerts_enabled"])
+        self.assertEqual(common.read_state(common.SETTINGS_STATE), {"alerts_enabled": False})
+        with mock.patch("sys.stdout"):
+            seed.restore_settings(api)
+        self.assertFalse(api.settings["alerts_enabled"])
+        self.assertIsNone(common.read_state(common.SETTINGS_STATE))
+
+    def test_alerts_already_on_are_left_alone(self) -> None:
+        api = AlertsApi(alerts_enabled=True)
+        self.assertEqual(self.apply_alerts(api, self.PROFILE), {"created": 2})
+        self.assertNotIn(("PATCH", "/system-settings"), api.calls)
+        self.assertIsNone(common.read_state(common.SETTINGS_STATE))
+
+    def test_a_profile_without_alerts_doesnt_touch_the_setting(self) -> None:
+        api = AlertsApi(alerts_enabled=False)
+        self.assertEqual(self.apply_alerts(api, {"production": {}}), {"created": 0})
+        self.assertFalse(api.settings["alerts_enabled"])
+        self.assertNotIn(("PATCH", "/system-settings"), api.calls)
+
+    def test_no_webhook_means_no_alerts_and_no_change(self) -> None:
+        del os.environ["LOADTEST_ALERT_WEBHOOK_URL"]
+        api = AlertsApi(alerts_enabled=False)
+        self.assertEqual(self.apply_alerts(api, self.PROFILE)["created"], 0)
+        self.assertFalse(api.settings["alerts_enabled"])
+
+
 class SourceHostTests(StateTestCase):
     def test_sources_are_spread_over_the_hosts_round_robin(self) -> None:
         os.environ["LOADTEST_SSH_HOSTS"] = "ssh-a, ssh-b:2222"
@@ -937,6 +999,35 @@ class CollectorMemoryTests(unittest.TestCase):
             self.assertEqual(collect.k6_fields("lt-k6"), {})
         self.assertIn("k6_cpu_percent", collect.FIELDS)
         self.assertIn("k6_mem_bytes", collect.FIELDS)
+
+    def test_k6_gets_a_tighter_garbage_collector_unless_one_is_set(self) -> None:
+        with (
+            mock.patch.object(run, "state_dir", return_value=Path("/state")),
+            mock.patch.object(run, "allowed_hosts", return_value={"localhost"}),
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop("GOGC", None)
+            for mode in ("docker", "native"):
+                cmd, env = run.k6_command(
+                    mode,
+                    "http://localhost:8080",
+                    run.HERE / "profiles" / "tiny.json",
+                    "daily_log",
+                    Path("/results"),
+                )
+                self.assertEqual(env["GOGC"], "25")
+                if mode == "docker":
+                    # Passed by name, from the environment run.py gives docker.
+                    self.assertIn(["-e", "GOGC"], [cmd[i : i + 2] for i in range(len(cmd))])
+            os.environ["GOGC"] = "80"
+            _cmd, env = run.k6_command(
+                "native",
+                "http://localhost:8080",
+                run.HERE / "profiles" / "tiny.json",
+                "daily_log",
+                Path("/results"),
+            )
+            self.assertEqual(env["GOGC"], "80")
 
     def test_run_names_the_k6_container(self) -> None:
         name = run.k6_container_name("mixed index/off")
