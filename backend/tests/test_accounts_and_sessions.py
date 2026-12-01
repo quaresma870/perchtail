@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from app import password_policy, system_settings
-from app.api.auth import SESSION_COOKIE_NAME
+from app.api.auth import SESSION_COOKIE_NAME, session_cookie_name
 from app.api.auth import router as auth_router
 from app.api.errors import install as install_error_handlers
 from app.api.system_settings import router as system_settings_router
@@ -310,6 +310,43 @@ def test_a_super_admin_ends_every_other_session(session, api):
     assert [row.token_hash for row in session.exec(select(AuthSession)).all()] == [hash_token(own)]
     [entry] = _audits(session, "admin_all")
     assert entry.event_metadata["count"] == 2
+
+
+@pytest.mark.parametrize("secure", [True, False])
+def test_ending_every_other_session_keeps_the_callers_whatever_the_cookie_name(
+    session, monkeypatch, secure
+):
+    # With Secure cookies (the default) the session cookie is __Host-
+    # prefixed; the caller's own session must survive under either name.
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "true" if secure else "false")
+    get_settings.cache_clear()
+    try:
+        app = FastAPI()
+        app.include_router(auth_router)
+        app.include_router(users_router)
+        install_error_handlers(app)
+        app.dependency_overrides[get_session] = lambda: session
+        client = TestClient(app, base_url="https://testserver" if secure else "http://testserver")
+        for _ in range(3):
+            create_session(session, _user(session))
+        admin = _user(session, super_admin=True, mfa=True)
+        _, own = create_session(session, admin)
+        cookie = session_cookie_name()
+        assert cookie == ("__Host-" + SESSION_COOKIE_NAME if secure else SESSION_COOKIE_NAME)
+        client.cookies.set(cookie, own)
+        answer = client.post("/users/sessions/revoke-all")
+        assert answer.status_code == 200, answer.text
+        assert answer.json() == {"count": 3}
+        assert [row.token_hash for row in session.exec(select(AuthSession)).all()] == [
+            hash_token(own)
+        ]
+        [entry] = _audits(session, "admin_all")
+        assert entry.event_metadata["count"] == 3
+        me = client.get("/auth/me")
+        assert me.status_code == 200, me.text
+        assert me.json()["id"] == admin.id
+    finally:
+        get_settings.cache_clear()
 
 
 def test_only_a_super_admin_ends_every_session(session, api):
