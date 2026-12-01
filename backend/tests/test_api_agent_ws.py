@@ -8,7 +8,7 @@ from app.db import get_session
 from app.models import Protocol, Source
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 
 def _client(session) -> TestClient:
@@ -189,8 +189,13 @@ def _replaced_then_sends(session, send):
     old = client.websocket_connect("/agent/connect", headers=headers)
     old.__enter__()
     assert _wait_until(lambda: registry.is_connected(source.id))
+    old_server_side = registry._connections[source.id].websocket
     raised = None
     with client.websocket_connect("/agent/connect", headers=headers):
+        # Each TestClient socket runs on an event loop of its own, and a
+        # close sent from the new one's loop doesn't wake a read already
+        # waiting on the old one's: read only once the server closed it.
+        assert _wait_until(lambda: old_server_side.application_state == WebSocketState.DISCONNECTED)
         while old.receive()["type"] != "websocket.close":
             pass  # a keepalive ping, if one was sent before the close
         send(old)
@@ -468,6 +473,71 @@ def test_a_connected_agent_does_not_hold_a_database_connection(session):
         time.sleep(0.2)
         assert not session.in_transaction()
     assert _wait_until(lambda: not registry.is_connected(source_id))
+
+
+def test_the_handshake_reads_and_writes_the_database_off_the_event_loop(session, monkeypatch):
+    # Waiting for a pooled connection on the event loop would stop every
+    # request, WebSocket and agent keepalive until one came free.
+    import threading
+
+    from app.api import agent_ws
+
+    source = _agent_source(session, "s3cret")
+    registry = get_agent_registry()
+    threads = {}
+    original_lookup = agent_ws._agent_source
+    original_connected = agent_ws.agent_connected
+    original_register = registry.register
+
+    def lookup(*args, **kwargs):
+        threads["lookup"] = threading.get_ident()
+        return original_lookup(*args, **kwargs)
+
+    def connected(*args, **kwargs):
+        threads["record"] = threading.get_ident()
+        return original_connected(*args, **kwargs)
+
+    def register(*args, **kwargs):
+        threads["loop"] = threading.get_ident()
+        return original_register(*args, **kwargs)
+
+    monkeypatch.setattr(agent_ws, "_agent_source", lookup)
+    monkeypatch.setattr(agent_ws, "agent_connected", connected)
+    monkeypatch.setattr(registry, "register", register)
+    client = _client(session)
+    with client.websocket_connect("/agent/connect", headers={"authorization": "Bearer s3cret"}):
+        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: "record" in threads)
+    assert threads["lookup"] != threads["loop"]
+    assert threads["record"] != threads["loop"]
+
+
+def test_a_handshake_that_fails_to_record_leaves_nothing_registered(session, monkeypatch):
+    from app.api import agent_ws
+
+    source = _agent_source(session, "s3cret")
+    source_id = source.id
+    registry = get_agent_registry()
+    registered = []
+    original_register = registry.register
+
+    def register(*args, **kwargs):
+        registered.append(True)
+        return original_register(*args, **kwargs)
+
+    def no_connection(*args, **kwargs):
+        raise TimeoutError("no database connection in time")
+
+    monkeypatch.setattr(registry, "register", register)
+    monkeypatch.setattr(agent_ws, "_confirm_registration", no_connection)
+    client = _client(session)
+    with pytest.raises(TimeoutError):
+        with client.websocket_connect(
+            "/agent/connect", headers={"authorization": "Bearer s3cret"}
+        ) as ws:
+            ws.receive_json()
+    assert registered
+    assert not registry.is_connected(source_id)
 
 
 # --- the server closes the connection when the agent may no longer use it ---
