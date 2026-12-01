@@ -884,7 +884,22 @@ def build_folder_visibility_context(session: Session, user: User) -> FolderVisib
     )
 
 
-def folder_path_boundary(ctx: FolderVisibilityContext, source: Source) -> int | None:
+def _context_decision(ctx: FolderVisibilityContext, source: Source) -> AccessDecision:
+    if ctx.lookup is None or ctx.principals is None:
+        return NO_ACCESS
+    return resolve_user_access(
+        ctx.lookup,
+        ctx.principals,
+        source_id=source.id,
+        is_system=source.is_system,
+        folder_id=source.folder_id,
+        customer_id=source.customer_id,
+    )
+
+
+def folder_path_boundary(
+    ctx: FolderVisibilityContext, source: Source, decision: AccessDecision | None = None
+) -> int | None:
     """Returns the folder id at which a source's displayed folder ancestor
     chain (api/sources.py's `folder_path`) should stop walking upward, or
     None for "no boundary" (show the whole chain up to the top). A grant
@@ -902,21 +917,13 @@ def folder_path_boundary(ctx: FolderVisibilityContext, source: Source) -> int | 
     among them; else, with only source grants, the source's own folder.
     One principal's narrower grant never hides what another principal's
     broader grant shows. With nothing given on the source (it shouldn't be
-    shown at all), only its own folder."""
+    shown at all), only its own folder. `decision`, when given, is what
+    `resolve_source_access` already answered for this user and source, so
+    a caller that has it doesn't resolve it again."""
     if ctx.is_super_admin:
         return None
-    decision = (
-        resolve_user_access(
-            ctx.lookup,
-            ctx.principals,
-            source_id=source.id,
-            is_system=source.is_system,
-            folder_id=source.folder_id,
-            customer_id=source.customer_id,
-        )
-        if ctx.lookup is not None and ctx.principals is not None
-        else NO_ACCESS
-    )
+    if decision is None:
+        decision = _context_decision(ctx, source)
     if any(via.scope_type == ScopeType.customer for via in decision.via):
         return None
     granted_folders = {via.scope_id for via in decision.via if via.scope_type == ScopeType.folder}

@@ -11,6 +11,7 @@ from app.models import Customer, Folder, PatternKind, Protocol, Rule, RuleType, 
 from app.timeutils import utcnow
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import select
 
 
@@ -383,6 +384,79 @@ def test_rule_count_reflects_existing_rules(session, admin_client):
 
     response = admin_client.get("/sources")
     assert response.json()[0]["rule_count"] == 1
+
+
+def test_listing_sources_reads_the_database_the_same_number_of_times_however_many(
+    session, client_for
+):
+    """The list (GET /sources, polled by every open Viewer) costs a fixed
+    number of queries, not one per source: rule counts are read in one
+    query and what the user holds on each source is resolved once."""
+    customer = _make_customer(session)
+    folder = Folder(name="eu", customer_id=customer.id)
+    session.add(folder)
+    role = Role(name="viewers")
+    session.add(role)
+    session.commit()
+    session.add(
+        RoleGrant(
+            role_id=role.id,
+            scope_type=ScopeType.folder,
+            scope_id=folder.id,
+            capabilities=[Capability.view, Capability.download],
+        )
+    )
+    user = User(username="viewer@example.com", role_id=role.id)
+    session.add(user)
+    session.commit()
+
+    def add_sources(count: int, rules: int) -> None:
+        for _ in range(count):
+            source = Source(
+                name=f"app-{uuid.uuid4().hex[:8]}",
+                customer_id=customer.id,
+                folder_id=folder.id,
+                protocol=Protocol.ssh,
+                host="h",
+                base_path="/var/log",
+            )
+            session.add(source)
+            session.flush()
+            for order in range(rules):
+                session.add(
+                    Rule(
+                        source_id=source.id,
+                        order=order,
+                        type=RuleType.include,
+                        pattern="**/*.log",
+                        pattern_kind=PatternKind.glob,
+                    )
+                )
+        session.commit()
+
+    statements = []
+    event.listen(
+        session.get_bind(), "before_cursor_execute", lambda *args: statements.append(args[2])
+    )
+    client = client_for(user)
+
+    def list_statements() -> tuple[int, list[dict]]:
+        client.get("/sources")  # the first answer also loads the user's grants
+        statements.clear()
+        response = client.get("/sources")
+        assert response.status_code == 200
+        return len(statements), response.json()
+
+    add_sources(2, rules=1)
+    few, _ = list_statements()
+    add_sources(25, rules=2)
+    many, body = list_statements()
+
+    assert many == few
+    assert len(body) == 27
+    assert sorted(s["rule_count"] for s in body) == [1] * 2 + [2] * 25
+    assert {tuple(s["my_capabilities"]) for s in body} == {("view", "download")}
+    assert {tuple(e["name"] for e in s["folder_path"]) for s in body} == {("eu",)}
 
 
 def test_agent_connected_defaults_false_for_non_agent_source(session, admin_client):

@@ -10,6 +10,7 @@ from cryptography import x509
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete as sa_delete
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app import source_roots, source_status, system_settings
@@ -22,6 +23,7 @@ from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import AuditLog, Capability, GlobalCapability, ScopeType, User
 from app.auth.rbac import (
+    AccessDecision,
     FolderVisibilityContext,
     build_folder_visibility_context,
     concealed,
@@ -36,6 +38,7 @@ from app.auth.rbac import (
     require_capability,
     require_global_capability,
     resolve_capability,
+    resolve_source_access,
     visible_source_ids,
 )
 from app.collectors import local as local_collector
@@ -252,19 +255,63 @@ def _status_fields(source: Source) -> dict:
     }
 
 
+def _rule_counts(session: Session, source_ids: list[int]) -> dict[int, int]:
+    """How many rules each source has, in one query (a source without
+    rules is missing from the map)."""
+    if not source_ids:
+        return {}
+    rows = session.exec(
+        select(Rule.source_id, func.count())
+        .where(Rule.source_id.in_(source_ids))
+        .group_by(Rule.source_id)
+    ).all()
+    return {source_id: count for source_id, count in rows}
+
+
+def _to_public_list(
+    session: Session,
+    sources: list[Source],
+    folder_ctx: FolderVisibilityContext,
+    user: User,
+    decisions: dict[int, AccessDecision] | None = None,
+) -> list[SourcePublic]:
+    """Several sources at once: their rule counts are read in one query,
+    not one per source, and `decisions` (what the user holds on each
+    source, when the caller already resolved it) is reused, so listing
+    hundreds of sources stays cheap."""
+    counts = _rule_counts(session, [s.id for s in sources])
+    decisions = decisions or {}
+    return [
+        _to_public(
+            session,
+            s,
+            folder_ctx,
+            user,
+            rule_count=counts.get(s.id, 0),
+            decision=decisions.get(s.id),
+        )
+        for s in sources
+    ]
+
+
 def _to_public(
     session: Session,
     source: Source,
     folder_ctx: FolderVisibilityContext,
     user: User | None = None,
+    *,
+    rule_count: int | None = None,
+    decision: AccessDecision | None = None,
 ) -> SourcePublic:
-    rule_count = len(session.exec(select(Rule).where(Rule.source_id == source.id)).all())
-    boundary = folder_path_boundary(folder_ctx, source)
-    capabilities = (
-        [c for c in Capability if resolve_capability(session, user, source, c)]
-        if user is not None
-        else []
-    )
+    if rule_count is None:
+        rule_count = _rule_counts(session, [source.id]).get(source.id, 0)
+    # What the user holds on the source, resolved once (resolve_capability
+    # resolves the same for each capability), in Capability's order.
+    if decision is None and user is not None:
+        decision = resolve_source_access(session, user, source)
+    boundary = folder_path_boundary(folder_ctx, source, decision)
+    held = decision.capabilities if decision is not None else frozenset()
+    capabilities = [c for c in Capability if c in held]
     replaced = None
     if source.protocol == Protocol.agent and Capability.manage_source in capabilities:
         warning = get_agent_registry().connection_replaced(source.id)
@@ -581,17 +628,16 @@ def _require_manage_destination(
 def list_sources(
     user: User = Depends(get_current_active_user), session: Session = Depends(get_session)
 ):
-    ids = visible_source_ids(session, user)
-    query = select(Source)
-    if ids is not None:
-        if not ids:
-            return []
-        query = query.where(Source.id.in_(ids))
-    else:
-        query = query.order_by(Source.id)
-    sources = session.exec(query).all()
+    # The sources the user may view (all of them for a super admin, as
+    # visible_source_ids decides), each resolved once for the whole answer.
     folder_ctx = build_folder_visibility_context(session, user)
-    return [_to_public(session, s, folder_ctx, user) for s in sources]
+    query = select(Source).order_by(Source.id)
+    if not folder_ctx.is_super_admin:
+        query = query.where(Source.is_system.is_(False))
+    candidates = session.exec(query).all()
+    decisions = {s.id: resolve_source_access(session, user, s) for s in candidates}
+    sources = [s for s in candidates if Capability.view in decisions[s.id].capabilities]
+    return _to_public_list(session, sources, folder_ctx, user, decisions)
 
 
 @router.get("/recent", response_model=list[SourcePublic])
@@ -641,11 +687,8 @@ def list_recent_sources(
         s.id: s for s in session.exec(select(Source).where(Source.id.in_(ordered_ids))).all()
     }
     folder_ctx = build_folder_visibility_context(session, user)
-    return [
-        _to_public(session, sources_by_id[sid], folder_ctx, user)
-        for sid in ordered_ids
-        if sid in sources_by_id
-    ]
+    recent = [sources_by_id[sid] for sid in ordered_ids if sid in sources_by_id]
+    return _to_public_list(session, recent, folder_ctx, user)
 
 
 @router.get("/{source_id}", response_model=SourcePublic)
