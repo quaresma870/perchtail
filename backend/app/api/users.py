@@ -24,6 +24,7 @@ from app.api.groups import (
     require_not_peer_admin,
     validate_grant_scope,
 )
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.audit_labels import audit_labels
 from app.auth.models import (
@@ -57,7 +58,7 @@ from app.db import get_session
 from app.initial_admin_password import remove_initial_admin_password
 from app.models import Source
 
-router = APIRouter(prefix="/users", tags=["users"])
+router = APIRouter(prefix="/users", tags=["users"], route_class=ReleasingRoute)
 
 require_manage = require_global_capability(GlobalCapability.manage_users, get_current_active_user)
 

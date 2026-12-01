@@ -3,6 +3,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select
 
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.api.rules import parse_pattern_or_400
 from app.audit import record_audit_event
 from app.auth.models import Capability, GlobalCapability, User
@@ -68,7 +69,9 @@ def _apply_update(pattern: SeverityPattern, payload: SeverityPatternUpdate) -> N
 
 # --- Global default set -----------------------------------------------------
 
-global_router = APIRouter(prefix="/severity-patterns", tags=["severity-patterns"])
+global_router = APIRouter(
+    prefix="/severity-patterns", tags=["severity-patterns"], route_class=ReleasingRoute
+)
 
 
 @global_router.get("", response_model=list[SeverityPatternPublic])
@@ -160,7 +163,9 @@ def delete_global_pattern(
 # --- Per-source overrides ----------------------------------------------------
 
 source_router = APIRouter(
-    prefix="/sources/{source_id}/severity-patterns", tags=["severity-patterns"]
+    prefix="/sources/{source_id}/severity-patterns",
+    tags=["severity-patterns"],
+    route_class=ReleasingRoute,
 )
 
 

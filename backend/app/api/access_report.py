@@ -12,12 +12,13 @@ from sqlmodel import Session
 
 from app import access_report
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import GlobalCapability, User
 from app.auth.rbac import require_global_capability
 from app.db import get_session
 
-router = APIRouter(prefix="/access-report", tags=["access-report"])
+router = APIRouter(prefix="/access-report", tags=["access-report"], route_class=ReleasingRoute)
 
 require_view = require_global_capability(
     GlobalCapability.view_access_report, get_current_active_user

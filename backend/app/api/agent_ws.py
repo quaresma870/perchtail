@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnected
 from app import agent_registry as registry_module
 from app.agent_registry import AgentRegistry, get_agent_registry
 from app.agent_upgrades import agent_connected, binary_path, on_agent_message
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.db import end_transaction, get_session
 from app.logging_config import get_logger
@@ -26,7 +27,7 @@ from app.timeutils import utcnow
 
 logger = get_logger(__name__)
 
-router = APIRouter(tags=["agent"])
+router = APIRouter(tags=["agent"], route_class=ReleasingRoute)
 
 
 def _hash_token(token: str) -> str:

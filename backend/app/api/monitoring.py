@@ -18,11 +18,12 @@ from app.agent_registry import get_agent_registry
 from app.alerts import interval as alerts_interval
 from app.alerts import last_pass as alerts_last_pass
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import AuditChainState, GlobalCapability, User
 from app.auth.rbac import require_global_capability
 from app.config import get_settings
-from app.db import get_session, sqlite_file
+from app.db import ends_read_transaction, get_session, sqlite_file
 from app.health import uptime_seconds
 from app.jobs import job_name, job_records
 from app.limits import current_limits, get_limiter
@@ -39,9 +40,9 @@ from app.source_status import FAILING
 from app.timeutils import utcnow
 from app.version import APP_VERSION
 
-router = APIRouter(prefix="/monitoring", tags=["monitoring"])
+router = APIRouter(prefix="/monitoring", tags=["monitoring"], route_class=ReleasingRoute)
 # GET /metrics sits at the root, where Prometheus looks by default.
-metrics_router = APIRouter(tags=["monitoring"])
+metrics_router = APIRouter(tags=["monitoring"], route_class=ReleasingRoute)
 logger = get_logger(__name__)
 
 require_manage = require_global_capability(
@@ -100,6 +101,7 @@ def monitoring_token_status(
     return MonitoringTokenStatus(configured=row is not None)
 
 
+@ends_read_transaction
 def _require_monitoring_bearer_token(
     authorization: str | None = Header(default=None),
     session: Session = Depends(get_session),

@@ -32,6 +32,7 @@ from sqlmodel import Session, select
 
 from app.api.auth import get_current_active_user
 from app.api.roles import _validate_scope_exists
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.audit_labels import audit_labels
 from app.auth.models import (
@@ -62,7 +63,7 @@ from app.db import get_session
 from app.models import Source
 from app.timeutils import utcnow
 
-router = APIRouter(prefix="/groups", tags=["groups"])
+router = APIRouter(prefix="/groups", tags=["groups"], route_class=ReleasingRoute)
 
 require_manage_roles = require_global_capability(
     GlobalCapability.manage_roles, get_current_active_user

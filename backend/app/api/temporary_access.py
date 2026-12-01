@@ -40,6 +40,7 @@ from app.api.groups import (
     require_not_peer_admin,
     validate_grant_scope,
 )
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.audit_labels import scope_name
 from app.auth.models import (
@@ -70,7 +71,9 @@ from app.timeutils import utcnow
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/temporary-access", tags=["temporary-access"])
+router = APIRouter(
+    prefix="/temporary-access", tags=["temporary-access"], route_class=ReleasingRoute
+)
 
 require_manage_users = require_global_capability(
     GlobalCapability.manage_users, get_current_active_user

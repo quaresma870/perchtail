@@ -19,7 +19,6 @@ from urllib.parse import quote
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, StringConstraints
 from sqlmodel import Session, select
 from starlette.types import Receive, Scope, Send
@@ -28,6 +27,7 @@ from app import fetch_control, request_context, source_roots, system_settings
 from app.agent_registry import get_agent_registry
 from app.api.auth import get_current_active_user
 from app.api.errors import PathNotFound
+from app.api.routing import ReleasingRoute
 from app.archives import (
     SKIP_ENCRYPTED,
     SKIP_LINK,
@@ -81,7 +81,7 @@ from app.collectors.ranged import RemoteFileChangedError, ranged_file
 from app.collectors.registry import CONNECTORS
 from app.config import get_settings
 from app.crypto import follow_head_key
-from app.db import end_transaction, get_session
+from app.db import end_transaction, ends_read_transaction, get_session
 from app.limits import Limits, Slot, current_limits, get_limiter
 from app.logging_config import get_logger
 from app.models import Protocol, Rule, RuleType, Source
@@ -120,7 +120,7 @@ from app.scratch import get_scratch_store, make_scratch_dir
 _FILE_CONTENT_ROUTES = {"open", "follow", "download", "download-zip", "open-progress"}
 
 
-class _FileContentRoute(APIRoute):
+class _FileContentRoute(ReleasingRoute):
     def get_route_handler(self) -> Callable[[Request], Coroutine[object, object, Response]]:
         handler = super().get_route_handler()
         if self.path.rsplit("/", 1)[-1] not in _FILE_CONTENT_ROUTES:
@@ -147,6 +147,7 @@ def readable_source(capability: Capability):
     grants. Closing a tab still works, so its scratch is released."""
     allowed = require_capability(capability, get_current_active_user)
 
+    @ends_read_transaction
     def dependency(source: Source = Depends(allowed)) -> Source:
         if not source.enabled:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SOURCE_DISABLED)

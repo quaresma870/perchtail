@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 
 from app import alerts, backup, key_strength, password_policy, system_settings
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth import password_reset
 from app.auth.models import GlobalCapability, TemporaryGrant, User
@@ -18,7 +19,7 @@ from app.models import Protocol, Source
 from app.source_roots import HARD_MAX_ROOTS, max_roots
 from app.timeutils import utcnow
 
-router = APIRouter(prefix="/system-settings", tags=["system-settings"])
+router = APIRouter(prefix="/system-settings", tags=["system-settings"], route_class=ReleasingRoute)
 
 require_manage = require_global_capability(
     GlobalCapability.manage_system_settings, get_current_active_user

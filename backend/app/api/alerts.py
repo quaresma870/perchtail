@@ -20,6 +20,7 @@ from app.alerts import (
     webhook_url,
 )
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import Capability, GlobalCapability, User
 from app.auth.rbac import concealed, require_global_capability, visible_source_ids
@@ -34,7 +35,7 @@ require_manage_alerts = require_global_capability(
     GlobalCapability.manage_alerts, get_current_active_user
 )
 
-router = APIRouter(prefix="/alerts", tags=["alerts"])
+router = APIRouter(prefix="/alerts", tags=["alerts"], route_class=ReleasingRoute)
 
 _SCOPE_FIELDS = ("source_id", "folder_id", "customer_id")
 

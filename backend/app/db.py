@@ -1,11 +1,17 @@
+import functools
 import ipaddress
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import event
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import InstanceState
+from sqlalchemy.orm import Session as OrmSession
+from sqlalchemy.sql.elements import TextClause
 from sqlmodel import Session, SQLModel, create_engine
 
 from app import models  # noqa: F401  registers tables on SQLModel.metadata
@@ -317,3 +323,116 @@ def end_transaction(session: Session) -> None:
         session.commit()
     finally:
         session.expire_on_commit = expire
+
+
+# --- Releasing a request's connection between its steps --------------------
+#
+# A synchronous request runs in several steps on the thread pool (each sync
+# dependency, the endpoint, the response's validation), waiting for a thread
+# between them. A transaction left open by one step keeps its connection out
+# of the pool while the request waits for the next thread, and with more
+# requests in flight than threads, every thread ends up waiting for a
+# connection held by a request waiting for a thread, until the pool's wait
+# runs out (503 database_busy). So each sync step that only read ends its
+# transaction in its own thread before it returns (`ends_read_transaction`
+# for dependencies, `app/api/routing.py` for endpoints).
+
+# session.info key: the session sent a write to the database in its current
+# transaction (a flush, or an INSERT, UPDATE or DELETE statement).
+_WROTE = "perchtail_wrote"
+
+
+@event.listens_for(OrmSession, "after_flush")
+def _note_flush(session: OrmSession, _flush_context) -> None:
+    session.info[_WROTE] = True
+
+
+@event.listens_for(OrmSession, "do_orm_execute")
+def _note_statement(state) -> None:
+    if state.is_select:
+        return
+    statement = state.statement
+    if isinstance(statement, TextClause) and statement.text.lstrip()[:6].upper() == "SELECT":
+        return
+    # Anything else that isn't a plain SELECT is counted as a write.
+    state.session.info[_WROTE] = True
+
+
+@event.listens_for(OrmSession, "after_transaction_end")
+def _forget_writes(session: OrmSession, transaction) -> None:
+    if transaction.parent is None:
+        session.info.pop(_WROTE, None)
+
+
+def wrote_in_transaction(session: Session) -> bool:
+    """Whether the session has writes pending (new, changed or deleted
+    objects) or already sent in its current transaction."""
+    return bool(session.new or session.dirty or session.deleted or session.info.get(_WROTE))
+
+
+def end_read_transaction(session: Session, name: str) -> None:
+    """Ends the session's transaction, as `end_transaction`, when it wrote
+    nothing: its connection goes back to the pool and what it loaded is kept.
+    A transaction that wrote is left as it is, so this change commits
+    nothing: the step's caller commits it, or the session's close rolls it
+    back. `name` is the step's, for the DEBUG line saying so."""
+    if not session.in_transaction():
+        return
+    if wrote_in_transaction(session):
+        logger.debug("db.transaction_kept_open", step=name)
+        return
+    end_transaction(session)
+
+
+def sessions_of(values) -> list[Session]:
+    """The sessions among `values`: each Session, and the session each
+    loaded model (a User, a Source...) belongs to, once each."""
+    found: dict[int, Session] = {}
+    for value in values:
+        if isinstance(value, OrmSession):
+            found.setdefault(id(value), value)
+            continue
+        state = sa_inspect(value, raiseerr=False)
+        owner = getattr(state, "session", None) if isinstance(state, InstanceState) else None
+        if isinstance(owner, OrmSession):
+            found.setdefault(id(owner), owner)
+    return list(found.values())
+
+
+def run_step(call: Callable[..., Any], name: str, args: tuple, kwargs: dict) -> Any:
+    """Runs a synchronous dependency or endpoint, then ends the read
+    transaction of every session among its arguments; when it raises, rolls
+    them back first, as the session's close would, so no connection waits
+    with the exception for the next step."""
+    try:
+        result = call(*args, **kwargs)
+    except BaseException:
+        for session in sessions_of([*args, *kwargs.values()]):
+            session.rollback()
+        raise
+    for session in sessions_of([*args, *kwargs.values()]):
+        end_read_transaction(session, name)
+    return result
+
+
+# Marks a callable wrapped by `ends_read_transaction` (or by the route class
+# of app/api/routing.py), for tests/test_db_connection_steps.py.
+ENDS_READ_TRANSACTION = "__perchtail_ends_read_transaction__"
+
+
+def ends_read_transaction(call: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorator for a synchronous FastAPI dependency given a Session, or a
+    model loaded by one (a User whose relationships it reads): when it
+    returns, the read transaction of each such session ends in the
+    dependency's own thread (`end_read_transaction`); when it raises, they
+    are rolled back. FastAPI reads the signature through `__wrapped__`."""
+    if getattr(call, ENDS_READ_TRANSACTION, False):
+        return call
+    name = getattr(call, "__qualname__", repr(call))
+
+    @functools.wraps(call)
+    def wrapper(*args, **kwargs):
+        return run_step(call, name, args, kwargs)
+
+    setattr(wrapper, ENDS_READ_TRANSACTION, True)
+    return wrapper

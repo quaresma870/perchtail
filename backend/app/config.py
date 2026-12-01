@@ -130,8 +130,9 @@ class Settings(BaseSettings):
     # DATABASE_URL_FILE reads it from a file instead (a secret), never both.
     database_url: str = ""
     database_url_file: str = ""
-    # PostgreSQL only: connections kept open, and how many more a burst may
-    # open on top of them.
+    # The database pool, on SQLite (a file) and PostgreSQL alike
+    # (app/db.py, engine_options): connections kept open, and how many more
+    # a burst may open on top of them.
     database_pool_size: int = 10
     database_max_overflow: int = 20
     # PostgreSQL only: a database that isn't on this host (loopback or a

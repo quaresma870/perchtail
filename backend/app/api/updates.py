@@ -10,11 +10,12 @@ from sqlmodel import Session
 
 from app import update_check
 from app.api.auth import require_super_admin
+from app.api.routing import ReleasingRoute
 from app.auth.models import User
 from app.db import get_session
 from app.version import APP_VERSION
 
-router = APIRouter(prefix="/system/update", tags=["system"])
+router = APIRouter(prefix="/system/update", tags=["system"], route_class=ReleasingRoute)
 
 
 class UpdateStatus(BaseModel):
