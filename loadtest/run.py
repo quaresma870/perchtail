@@ -60,6 +60,12 @@ from common import (  # noqa: E402
 )
 
 K6_VERSION = "1.4.2"
+# k6's Go garbage collector, for the k6 process only. A whole read (open or
+# download of a growing file, a folder ZIP) is held in k6's memory, and Go's
+# default (100) lets the heap reach several times what is in use: 4 VUs
+# reading 128 MiB files at once peaked at 2.4 GiB with 100, 1.2 GiB with 25,
+# for the same bytes read. GOGC in the environment wins.
+K6_GOGC = "25"
 K6_DIGEST = "sha256:3656673de3f30424e8ebcfa46acd9558d83b6a43612d0f668ffeac953950c6c7"
 K6_IMAGE = f"grafana/k6:{K6_VERSION}@{K6_DIGEST}"
 PY = sys.executable
@@ -120,6 +126,7 @@ def k6_command(
         "LOADTEST_ALLOWED_HOSTS": ",".join(sorted(allowed_hosts())),
         "LOADTEST_PHASE": phase,
         "LOADTEST_STATE_URL": normalized_url(url),
+        "GOGC": os.environ.get("GOGC") or K6_GOGC,
     }
     if mode == "native":
         env.update(

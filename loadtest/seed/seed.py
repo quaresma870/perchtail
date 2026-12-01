@@ -730,6 +730,16 @@ def alert_names(profile: dict) -> list[str]:
     return [f"{name_prefix()}alert-{i:02d}" for i in range(1, count + 1)]
 
 
+def _alerts_on(client: Client) -> None:
+    """Alerts are off on a new install (`alerts_enabled`, from 1.0), and
+    creating one is then refused (409). They are turned on before the
+    kit's alerts are created; change_settings saves the instance's value
+    and `clean` puts it back."""
+    current = client.get("/system-settings")
+    if "alerts_enabled" in current and not current["alerts_enabled"]:
+        change_settings(client, {"alerts_enabled": True})
+
+
 def ensure_alerts(client: Client, ledger: Ledger, profile: dict, sources: list[dict]) -> dict:
     """production: alerts on different sources, each watching the source's
     current.log for a word that never appears, so every pass reads what
@@ -741,6 +751,7 @@ def ensure_alerts(client: Client, ledger: Ledger, profile: dict, sources: list[d
     if not webhook:
         print("no alerts: set LOADTEST_ALERT_WEBHOOK_URL to have them (see the README)")
         return {"created": 0, "skipped": "LOADTEST_ALERT_WEBHOOK_URL not set"}
+    _alerts_on(client)
     candidates = [s for s in sources if s["protocol"] != "agent" or s.get("running")]
     current = client.get("/alerts")
     for i, name in enumerate(names):
