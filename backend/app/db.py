@@ -1,13 +1,15 @@
 import functools
 import ipaddress
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import event
+from sqlalchemy import Select, event, func
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import select as sa_select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import InstanceState
 from sqlalchemy.orm import Session as OrmSession
@@ -323,6 +325,56 @@ def end_transaction(session: Session) -> None:
         session.commit()
     finally:
         session.expire_on_commit = expire
+
+
+# --- Reading many rows at once on SQLite ------------------------------------
+#
+# Python's sqlite3 module lets go of the interpreter lock (the GIL) around
+# each step of a statement, that is for every row, and takes it back after.
+# While other threads run Python, taking it back means waiting for another
+# thread to hand it over, so a thread reading 871 rows waits 871 times: in a
+# load test, one thread read the source table 277 times a second, 5 threads
+# at once 29 times a second between them, and 25 threads 4 times a second,
+# which is how a few dozen users polling GET /sources stalled the whole
+# process. Read as one JSON array, the rows come back from a single step.
+# psycopg reads a PostgreSQL result whole, so there a plain select is used.
+
+
+def all_rows(session: Session, statement: Select) -> list[tuple]:
+    """Every row of `statement`, a select of columns (not of ORM entities),
+    as tuples with the values the columns' types give, as a plain select
+    would return them; on SQLite, read in one step (see above). The rows
+    come in no particular order: sort them. Not for BLOB columns, which a
+    JSON array can't hold."""
+    dialect = session.get_bind().dialect
+    if dialect.name != "sqlite":
+        return [tuple(row) for row in session.execute(statement).all()]
+    subquery = statement.subquery()
+    columns = list(subquery.c)
+    packed = session.execute(
+        sa_select(func.json_group_array(func.json_array(*columns)))
+    ).scalar_one()
+    processors = [
+        column.type.dialect_impl(dialect).result_processor(dialect, None) for column in columns
+    ]
+    return [
+        tuple(
+            value if process is None or value is None else process(value)
+            for process, value in zip(processors, row, strict=True)
+        )
+        for row in json.loads(packed)
+    ]
+
+
+def all_detached[M: SQLModel](session: Session, model: type[M], *where: Any) -> list[M]:
+    """Every row of `model`'s table matching `where`, read with `all_rows`,
+    as new instances outside the session: their columns are set, their
+    relationships aren't loaded (reading one gives None or nothing), and
+    nothing done to them is saved. For read-only listings of many rows."""
+    columns = list(model.__table__.columns)  # type: ignore[attr-defined]
+    rows = all_rows(session, sa_select(*columns).where(*where))
+    keys = [column.key for column in columns]
+    return [model(**dict(zip(keys, row, strict=True))) for row in rows]
 
 
 # --- Releasing a request's connection between its steps --------------------
