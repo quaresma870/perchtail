@@ -12,15 +12,15 @@ A release line is in one of three states:
 
 No release is ever deleted. Fixes ship as a new patch release of a supported line, within the times in [Response times](#response-times), so an install stays supported by running the latest patch release of its line.
 
-**Until 1.0**, only the latest release is supported. Each earlier release reaches end of life when the next one is published.
+**Until 1.0**, only the latest release is supported. Each earlier release reaches end of life when the next one is published. A pre-release never ends a line's support.
 
 **From 1.0 on**, the latest minor release is always in active support. When the next minor is published, the previous one keeps active support for 6 more months, gets security fixes only until 12 months, and then reaches end of life. Both periods count from the release of the minor that replaced it. For example, if 1.1 is released on day D, 1.0 is in active support until D + 6 months, gets security fixes only until D + 12 months, and reaches end of life after that.
 
 | Release line | State |
 |---|---|
-| 0.7 | The next release, not published yet. Once released, it is the only supported line until the release after it (0.8.0 or 1.0.0) is published. |
-| 0.6 | Active support, as the latest release. It reaches end of life when 0.7.0 is released. |
-| 0.5 and earlier | End of life since 0.6.0 was released on 2026-11-07. |
+| 1.0 | Release candidates only (1.0.0-rc.1 and later). A pre-release is not a supported line; 1.0.0 will be. |
+| 0.7 | Active support, as the latest full release (0.7.1). It reaches end of life when 1.0.0 is published. |
+| 0.6 and earlier | End of life (0.6 since 0.7.0 was released on 2026-11-23, 0.5 and earlier since 0.6.0 was released on 2026-11-07). |
 
 Releases up to 0.6.4 are under the MIT license; later releases are under the AGPL-3.0-only.
 

@@ -56,8 +56,12 @@ persistence:
 scratch:
   # The emptyDir's size limit, in GiB.
   sizeLimitGi: 6
-  # SCRATCH_MAX_GB, below the size limit: PerchTail evicts and refuses
-  # fetches before the kubelet would evict the pod.
+  # SCRATCH_MAX_GB, below the size limit: PerchTail evicts old copies and
+  # refuses new fetches before scratch reaches it in normal use. Not a hard
+  # ceiling: copies made at the same time can pass it by up to MAX_FETCH_MB
+  # times the concurrency limit, and a pod whose scratch passes the emptyDir
+  # limit is evicted. Lower MAX_FETCH_MB or the concurrency limits, or raise
+  # sizeLimitGi, to leave that room.
   maxGb: 5
 
 # /tmp, an emptyDir in memory (the root filesystem is read-only).
@@ -88,8 +92,8 @@ extraVolumeMounts: []
   #   mountPath: /etc/perchtail/pg-ca
   #   readOnly: true
 
-# Requests for a small installation (up to 10 people and about 50 sources,
-# docs/sizing.md); raise them with the measured profiles there.
+# Starting values, not measured yet (docs/sizing.md); raise them if the pod
+# is OOM-killed. /tmp is in memory and counts against the memory limit.
 resources:
   requests:
     cpu: 250m

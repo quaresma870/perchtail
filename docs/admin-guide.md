@@ -610,7 +610,7 @@ Users must enter their current password to change their own email in **My profil
 - Filter by **Action**, by target and by **Date range**; **Clear filters** resets them.
 - Targets link to the object while it exists; a deleted one shows its id. Pages hold 50 entries.
 
-The **Audit log** switch (below the log) hides the log from everyone; events are still recorded, and whoever manages system settings still sees the page to turn it back on. **Audit folder listings** records every folder listed below a source's root; only a super admin can turn it off. Every event is listed in [audit-events.md](audit-events.md).
+The **Audit log** switch (below the log) hides the log page and answers 404 to everyone except a super admin, whom the API still answers; events are still recorded, and whoever manages system settings still sees the page to turn it back on. **Audit folder listings** records every folder listed below a source's root; only a super admin can turn it off. Every event is listed in [audit-events.md](audit-events.md).
 
 <!-- private -->
 - The time zone is named in the **Time** header and next to each time. The sort covers every matching entry, not only the page on screen.
@@ -620,7 +620,7 @@ The **Audit log** switch (below the log) hides the log from everyone; events are
 
 ### Integrity
 
-Each audit entry is chained to the previous one with a keyed hash derived from `CREDENTIAL_ENCRYPTION_KEY`, so changing or deleting a row breaks the chain from that row on. [Rotating the key](credential-key-rotation.md) re-signs the chain.
+Each audit entry is chained to the previous one with a keyed hash derived from `CREDENTIAL_ENCRYPTION_KEY`, so changing a row, or deleting a row other than the newest, breaks the chain from that row on. Deleting the most recent rows is not detected ([security-model.md](security-model.md)). [Rotating the key](credential-key-rotation.md) re-signs the chain.
 
 The banner shows the last check:
 
@@ -771,7 +771,7 @@ With `manage_source`, clicking a status checks again. In the explorer, a coloure
 
 ## Agents
 
-**Settings → Agents** (roles with **Create new sources**) lists every push agent with its version and upgrades agents to the server's version from the portal: off by default, then by hand or automatically inside a weekly window. Upgrading, setting an agent's policy or resuming needs `manage_source` on its source; the system-wide policy and window need **Manage system settings (feature toggles)**.
+**Settings → Agents** (roles with **Create new sources**) lists the push agents of the sources you can manage, with their version, and upgrades agents to the server's version from the portal: off by default, then by hand or automatically inside a weekly window. Upgrading, setting an agent's policy or resuming needs `manage_source` on its source; the system-wide policy and window need **Manage system settings (feature toggles)**.
 
 An agent older than 0.7 is marked **Update required**: its folders can be browsed, but opening, Tail, downloads, folder ZIPs and archives are refused with "This source's agent must be updated…" (audited with the reason `agent_update_required`) and alerts skip its files. Such agents must be [upgraded by hand](agent-service.md#upgrading-by-hand) once.
 
