@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import re
+from dataclasses import dataclass
 
 from fastapi import (
     APIRouter,
@@ -99,6 +100,109 @@ async def _close_replaced(websocket: WebSocket, source_id: int) -> None:
         logger.debug("agent.replaced_close_failed", source_id=source_id, error=str(exc))
 
 
+def _authorize(session: Session, token: str) -> Source | None:
+    """The source `token` connects to, or None. Ends its read transaction,
+    keeping the source it loaded. Run off the event loop."""
+    try:
+        return _agent_source(session, token)
+    finally:
+        end_transaction(session)
+
+
+@dataclass(frozen=True)
+class _Reported:
+    """What the agent said about itself on connecting, read from its
+    headers on the event loop (no I/O) and recorded in a worker thread."""
+
+    os: str | None
+    version: str | None
+    features: frozenset[str]
+    address: str | None
+
+
+def _record_connection(session: Session, source: Source, reported: _Reported) -> int:
+    """Records what the agent reported (last seen, OS, version, features)
+    and the portal upgrade this reconnect ends, in one transaction, before
+    the connection is registered. The source's id."""
+    source_id = source.id
+    source.agent_last_seen_at = utcnow()
+    if reported.os is not None and reported.os != source.agent_os:
+        logger.info(
+            "agent.os_reported",
+            source_id=source_id,
+            agent_os=reported.os,
+            previous=source.agent_os,
+        )
+        source.agent_os = reported.os
+    # Unlike the OS, a missing version is recorded too: an agent replaced by
+    # one older than 0.6 mustn't keep showing the newer version.
+    if reported.version != source.agent_version:
+        logger.info(
+            "agent.version_reported",
+            source_id=source_id,
+            agent_version=reported.version,
+            previous=source.agent_version,
+        )
+        source.agent_version = reported.version
+    # Recorded for the UI only, missing included (an older agent replacing
+    # a newer one); requests go by the live connection's features.
+    agent_features = ",".join(sorted(reported.features)) or None
+    if agent_features != source.agent_features:
+        logger.info(
+            "agent.features_reported",
+            source_id=source_id,
+            agent_features=agent_features,
+            previous=source.agent_features,
+        )
+        source.agent_features = agent_features
+    session.add(source)
+    # An upgrade from the portal (#319) ends with the agent coming back:
+    # with the new version, it worked. Committed with the version.
+    try:
+        agent_connected(session, source_id, reported.version)
+    except Exception as exc:  # noqa: BLE001 - never refuse the agent over it
+        logger.error("agent.upgrade_update_failed", source_id=source_id, error=str(exc))
+    session.commit()
+    return source_id
+
+
+def _confirm_registration(
+    session: Session,
+    source_id: int,
+    token: str,
+    address: str | None,
+    replaced_address: str | None,
+    was_replaced: bool,
+) -> bool:
+    """Once the connection is registered: audits the connection it
+    replaced, if any, then checks the token again. Whether the connection
+    may stay.
+
+    The token was checked before accept() and register(). A token
+    regenerated, or the source disabled or deleted, in between closed
+    whatever was registered then -- not this socket, which registered
+    after. Checking again once it's registered means a change committed
+    from then on finds it and closes it (registry.disconnect)."""
+    if was_replaced:
+        # Usually the same agent reconnecting before its old socket was
+        # noticed as dead; possibly a second agent with the same token.
+        record_audit_event(
+            session,
+            user_id=None,
+            action="agent.connection_replaced",
+            target_type="source",
+            target_id=source_id,
+            metadata={"previous_address": replaced_address, "address": address},
+        )
+        session.commit()
+    current = session.exec(
+        select(Source.agent_token_hash, Source.enabled).where(Source.id == source_id)
+    ).first()
+    # End the read transaction: the session lives as long as the socket.
+    session.rollback()
+    return current is not None and current[0] == _hash_token(token) and bool(current[1])
+
+
 @router.websocket("/agent/connect")
 async def agent_connect(websocket: WebSocket, session: Session = Depends(get_session)):
     """The push-agent's persistent connection (Protocol.agent — see
@@ -106,78 +210,32 @@ async def agent_connect(websocket: WebSocket, session: Session = Depends(get_ses
     generated via POST /sources/{id}/agent-token, matched against its
     stored hash — there's no admin session/cookie involved since this is a
     machine-to-machine connection from a server that may have no browser at
-    all."""
+    all.
+
+    The database work runs in worker threads, one step at a time
+    (`_authorize`, `_record_connection`, `_confirm_registration`), never on
+    the event loop: waiting there for a pooled connection, up to the pool
+    timeout when the pool is full, would stop every request, WebSocket and
+    agent keepalive the loop serves, and agents missing their keepalive
+    would reconnect and wait the same way."""
     token = _bearer(websocket.headers.get("authorization", ""))
-    source = _agent_source(session, token)
+    source = await asyncio.to_thread(_authorize, session, token)
     if source is None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     await websocket.accept()
     registry = get_agent_registry()
-    features = _reported_features(websocket)
-    # The client's address as resolved behind trusted proxies
-    # (app/request_context.py).
-    address = websocket.client.host if websocket.client else None
-    replaced = registry.register(source.id, websocket, features, address)
-    if replaced is not None:
-        # Usually the same agent reconnecting before its old socket was
-        # noticed as dead; possibly a second agent with the same token.
-        # Committed with the source update below.
-        record_audit_event(
-            session,
-            user_id=None,
-            action="agent.connection_replaced",
-            target_type="source",
-            target_id=source.id,
-            metadata={"previous_address": replaced.address, "address": address},
-        )
-    source.agent_last_seen_at = utcnow()
-    agent_os = _reported_os(websocket)
-    if agent_os is not None and agent_os != source.agent_os:
-        logger.info(
-            "agent.os_reported", source_id=source.id, agent_os=agent_os, previous=source.agent_os
-        )
-        source.agent_os = agent_os
-    # Unlike the OS, a missing version is recorded too: an agent replaced by
-    # one older than 0.6 mustn't keep showing the newer version.
-    agent_version = _reported_version(websocket)
-    if agent_version != source.agent_version:
-        logger.info(
-            "agent.version_reported",
-            source_id=source.id,
-            agent_version=agent_version,
-            previous=source.agent_version,
-        )
-        source.agent_version = agent_version
-    # Recorded for the UI only, missing included (an older agent replacing
-    # a newer one); requests go by the live connection's features.
-    agent_features = ",".join(sorted(features)) or None
-    if agent_features != source.agent_features:
-        logger.info(
-            "agent.features_reported",
-            source_id=source.id,
-            agent_features=agent_features,
-            previous=source.agent_features,
-        )
-        source.agent_features = agent_features
-    source_id = source.id
+    reported = _Reported(
+        os=_reported_os(websocket),
+        version=_reported_version(websocket),
+        features=_reported_features(websocket),
+        # The client's address as resolved behind trusted proxies
+        # (app/request_context.py).
+        address=websocket.client.host if websocket.client else None,
+    )
     bind = session.get_bind()
-    session.add(source)
-    # An upgrade from the portal (#319) ends with the agent coming back:
-    # with the new version, it worked. Committed with the version.
-    try:
-        agent_connected(session, source_id, agent_version)
-    except Exception as exc:  # noqa: BLE001 - never refuse the agent over it
-        logger.error("agent.upgrade_update_failed", source_id=source_id, error=str(exc))
-    session.commit()
-    if replaced is not None:
-        # Close the superseded socket so a half-dead connection doesn't
-        # linger; its own receive loop then ends, and its unregister below
-        # is a no-op because it is no longer the registered connection.
-        # Only after the commit: the audit row above holds SQLite's write
-        # lock until then, and closing may wait for the old peer.
-        await _close_replaced(replaced.websocket, source_id)
+    source_id = await asyncio.to_thread(_record_connection, session, source, reported)
     # The socket stays open for as long as the agent runs, and so does this
     # request's session. The commit handed its database connection back to
     # the pool; reading `source` again would expire-reload it and keep a
@@ -185,17 +243,32 @@ async def agent_connect(websocket: WebSocket, session: Session = Depends(get_ses
     # agents would hold the whole pool and every other request would wait.
     # Only source_id is used from here on.
     del source
-
-    # The token was checked before accept() and register(). A token
-    # regenerated, or the source disabled or deleted, in between closed
-    # whatever was registered then -- not this socket, which registered
-    # after. Check again now that it's registered: a change committed from
-    # here on finds it and closes it (registry.disconnect).
-    current = session.exec(
-        select(Source.agent_token_hash, Source.enabled).where(Source.id == source_id)
-    ).first()
-    session.rollback()  # end the read transaction; see above
-    if current is None or current[0] != _hash_token(token) or not current[1]:
+    replaced = registry.register(source_id, websocket, reported.features, reported.address)
+    try:
+        allowed = await asyncio.to_thread(
+            _confirm_registration,
+            session,
+            source_id,
+            token,
+            reported.address,
+            replaced.address if replaced is not None else None,
+            replaced is not None,
+        )
+    except Exception:
+        # No connection from the pool in time, say: this socket mustn't stay
+        # registered with nothing reading it, nor the one it replaced open.
+        registry.unregister(source_id, websocket)
+        if replaced is not None:
+            await _close_replaced(replaced.websocket, source_id)
+        raise
+    if replaced is not None:
+        # Close the superseded socket so a half-dead connection doesn't
+        # linger; its own receive loop then ends, and its unregister below
+        # is a no-op because it is no longer the registered connection.
+        # Only after the commit: the audit row above holds SQLite's write
+        # lock until then, and closing may wait for the old peer.
+        await _close_replaced(replaced.websocket, source_id)
+    if not allowed:
         registry.unregister(source_id, websocket)
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
