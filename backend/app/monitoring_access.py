@@ -22,7 +22,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlmodel import Session, select
 
 from app.config import Network, get_settings, parse_networks
-from app.db import get_session
+from app.db import ends_read_transaction, get_session
 from app.models import MonitoringToken
 
 # Headers a reverse proxy adds: a request carrying any of them came through
@@ -80,6 +80,7 @@ def _refused() -> HTTPException:
     return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
 
 
+@ends_read_transaction
 def require_probe_access(request: Request, session: Session = Depends(get_session)) -> None:
     """For GET /healthz and GET /readyz: see the module docstring."""
     if is_local_unproxied(request):

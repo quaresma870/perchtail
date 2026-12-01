@@ -234,7 +234,7 @@ PerchTail logs JSON lines to stdout and to `LOG_DIR` (see the README); the `even
 | `scratch.full`, `scratch.disk_low` | warning | A fetch was refused (507): scratch at `SCRATCH_MAX_GB` with open files, or its filesystem at its kept free space. |
 | `request.validation_failed` | info | A request was refused as invalid (422): `method`, `path`, `user_id`, and `fields` (for example `body.password`), never the values. Many from one client can mean a broken script or API probing. |
 | `limits.busy` | warning | A request got 503 because a limit in Settings → Explorer and limits was full (`scope`). |
-| `database.pool_exhausted` | warning | A request got 503 `database_busy`: no database connection came free within 10 seconds (`method`, `path`, never the request's parameters or body). Frequent ones mean more load than `DATABASE_POOL_SIZE` plus `DATABASE_MAX_OVERFLOW` can carry. |
+| `database.pool_exhausted` | warning | A request got 503 `database_busy`: no database connection came free within 10 seconds (`method`, `path`, never the request's parameters or body). Connections are held only while requests work on the database, not while they wait for a source, a server thread or the client, so frequent ones mean more database work at once than `DATABASE_POOL_SIZE` plus `DATABASE_MAX_OVERFLOW` can carry. |
 | `archive.zip_stream_failed` | warning | A folder ZIP failed mid-stream; the client got an incomplete download. |
 | `archive.late_audit_failed` | error | The audit entries written once a download ended couldn't be saved (`action` says which). |
 | `scratch.leftovers_not_cleared` | error | `SCRATCH_DIR` is a filesystem root or holds the database or logs, so it wasn't cleared at startup. Fix `SCRATCH_DIR`. |

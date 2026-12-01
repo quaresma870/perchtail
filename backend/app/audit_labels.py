@@ -20,6 +20,7 @@ before 0.5.3, which can't be backfilled (the hash chain covers them);
 the page marks those as current names, not recorded ones."""
 
 from sqlalchemy import inspect
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlmodel import Session, SQLModel, select
 
 from app.auth.models import (
@@ -335,11 +336,16 @@ def prefetch_targets(session: Session, targets) -> list:
 
 def describe_target(session: Session, target_type: str | None, target_id) -> dict:
     """{"target_name", "target_context"} for one target, leaving out what
-    can't be found. Never raises: naming must not stop an audit write."""
+    can't be found. Never raises, as naming must not stop an audit write,
+    except when no database connection came free (PoolTimeoutError): the
+    request then answers 503 database_busy at once instead of waiting for
+    the pool again to write an entry without a name."""
     if not target_type or target_type not in NAMED_TARGET_TYPES:
         return {}
     try:
         name, context = _describe(session, target_type, target_id)
+    except PoolTimeoutError:
+        raise
     except Exception:  # noqa: BLE001 - see docstring
         logger.warning("audit_labels.describe_failed", target_type=target_type, target_id=target_id)
         return {}

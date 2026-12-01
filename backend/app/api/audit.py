@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_
 from sqlmodel import Session, func, select
 
 from app.api.auth import get_current_active_user, require_super_admin
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.audit_integrity import (
     NoRaceBreaksError,
@@ -19,17 +20,18 @@ from app.audit_labels import NAMED_TARGET_TYPES, describe_target, prefetch_targe
 from app.auth.models import AuditChainState, AuditLog, GlobalCapability, User
 from app.auth.rbac import concealed, require_global_capability
 from app.crypto import audit_chain_key
-from app.db import get_session
+from app.db import ends_read_transaction, get_session
 from app.system_settings import get_bool
 from app.timeutils import utc_iso, utcnow
 
-router = APIRouter(prefix="/audit", tags=["audit"])
+router = APIRouter(prefix="/audit", tags=["audit"], route_class=ReleasingRoute)
 
 _require_view_capability = require_global_capability(
     GlobalCapability.view_audit_log, get_current_active_user
 )
 
 
+@ends_read_transaction
 def require_view(
     user: User = Depends(get_current_active_user), session: Session = Depends(get_session)
 ) -> User:

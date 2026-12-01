@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 
 from app import system_settings
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import Capability, User
 from app.auth.rbac import visible_source_ids
@@ -22,7 +23,7 @@ from app.models import Rule, Source
 from app.name_index_store import InvalidPattern, compile_matcher, search_entries
 from app.rules import is_visible, rules_case_insensitive
 
-router = APIRouter(prefix="/files", tags=["files"])
+router = APIRouter(prefix="/files", tags=["files"], route_class=ReleasingRoute)
 
 MAX_PAGE = 1000
 

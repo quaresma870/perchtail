@@ -11,9 +11,10 @@ from pydantic import BaseModel
 
 from app import help as help_content
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.auth.models import User
 
-router = APIRouter(prefix="/help", tags=["help"])
+router = APIRouter(prefix="/help", tags=["help"], route_class=ReleasingRoute)
 
 # Only for the SVG images: no script, nothing loaded, should one be opened
 # on its own.

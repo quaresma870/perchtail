@@ -23,7 +23,7 @@ from app.auth.models import (
     UserGroup,
     UserGroupMember,
 )
-from app.db import get_session
+from app.db import ends_read_transaction, get_session, wrote_in_transaction
 from app.models import Folder, Source
 from app.timeutils import utcnow
 
@@ -336,9 +336,13 @@ LOOKUP_MAX_AGE = timedelta(seconds=5)
 
 def user_access_lookup(session: Session, user: User) -> UserAccessLookup:
     """The `UserAccessLookup` of `user` for this session (one request),
-    built on first use. Forgotten whenever the session flushes, commits or
-    rolls back, so a change made in the request is always seen; pending
-    changes are flushed first, as a query would autoflush them."""
+    built on first use. Forgotten whenever the session flushes, commits a
+    transaction that wrote, or rolls back, so a change made in the request is
+    always seen; pending changes are flushed first, as a query would
+    autoflush them. A commit that wrote nothing (the end of a read
+    transaction between a request's steps, `end_read_transaction`) keeps it,
+    so the request's steps load it once; changes others commit are seen
+    after `LOOKUP_MAX_AGE` (`still_current`)."""
     if session.autoflush and (session.new or session.dirty or session.deleted):
         session.flush()
     lookups = session.info.setdefault(_LOOKUPS_KEY, {})
@@ -357,8 +361,16 @@ def _forget_lookups(session, *_args) -> None:
     session.info.pop(_LOOKUPS_KEY, None)
 
 
-for _event in ("after_flush", "after_commit", "after_rollback", "after_soft_rollback"):
+def _forget_lookups_if_wrote(session) -> None:
+    # after_commit runs before after_transaction_end, where app.db forgets
+    # the transaction's write mark, so the mark is still there to read.
+    if wrote_in_transaction(session):
+        _forget_lookups(session)
+
+
+for _event in ("after_flush", "after_rollback", "after_soft_rollback"):
     event.listen(OrmSession, _event, _forget_lookups)
+event.listen(OrmSession, "after_commit", _forget_lookups_if_wrote)
 
 
 def resolve_access(
@@ -991,6 +1003,7 @@ def require_capability(capability: Capability, get_current_user: Callable[..., U
     issuance (api/auth.py) isn't built yet — this lets routes wire in
     whichever current-user dependency exists once it is."""
 
+    @ends_read_transaction
     def dependency(
         source_id: int,
         user: User = Depends(get_current_user),
@@ -1012,6 +1025,7 @@ def require_global_capability(capability: GlobalCapability, get_current_user: Ca
     per-source/folder/customer grant — e.g. the users/roles/customers admin
     surfaces. Super-admins always pass, same as everywhere else."""
 
+    @ends_read_transaction
     def dependency(user: User = Depends(get_current_user)) -> User:
         if user.role.is_super_admin:
             return user
@@ -1030,6 +1044,7 @@ def require_any_global_capability(
     """Like `require_global_capability`, passing with any one of
     `capabilities`."""
 
+    @ends_read_transaction
     def dependency(user: User = Depends(get_current_user)) -> User:
         if user.role.is_super_admin:
             return user

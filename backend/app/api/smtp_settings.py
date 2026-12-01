@@ -24,6 +24,7 @@ from sqlmodel import Session
 
 from app import profile
 from app.api.auth import require_super_admin
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import User
 from app.crypto import encrypt_secret
@@ -39,7 +40,7 @@ from app.models import SmtpSettings
 from app.timeutils import utcnow
 from app.webhook_safety import UnsafeSmtpHostError, resolve_validated_smtp_ips
 
-router = APIRouter(prefix="/smtp-settings", tags=["smtp-settings"])
+router = APIRouter(prefix="/smtp-settings", tags=["smtp-settings"], route_class=ReleasingRoute)
 
 MAX_HOST = 253
 MAX_USERNAME = 256

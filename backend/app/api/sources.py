@@ -18,6 +18,7 @@ from app.agent_upgrades import delete_runs as delete_agent_upgrade_runs
 from app.alerts import drop_scoped_alerts, forget_source
 from app.api.archive import SOURCE_DISABLED
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import AuditLog, Capability, GlobalCapability, ScopeType, User
 from app.auth.rbac import (
@@ -64,7 +65,7 @@ from app.timeutils import utcnow
 from app.version import APP_VERSION
 from app.versions import is_newer
 
-router = APIRouter(prefix="/sources", tags=["sources"])
+router = APIRouter(prefix="/sources", tags=["sources"], route_class=ReleasingRoute)
 logger = get_logger(__name__)
 
 require_manage = require_global_capability(GlobalCapability.create_source, get_current_active_user)

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from app.api.auth import require_super_admin
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import User
 from app.db import get_session
@@ -271,7 +272,7 @@ def _delete(session: Session, user: User, rule: RedactionRule) -> None:
 
 # --- System rules -------------------------------------------------------------
 
-global_router = APIRouter(prefix="/redaction-rules", tags=["redaction"])
+global_router = APIRouter(prefix="/redaction-rules", tags=["redaction"], route_class=ReleasingRoute)
 
 
 @global_router.get("", response_model=list[RedactionRulePublic])
@@ -354,7 +355,9 @@ def delete_system_rule(
 
 # --- A source's rules and overrides --------------------------------------------
 
-source_router = APIRouter(prefix="/sources/{source_id}", tags=["redaction"])
+source_router = APIRouter(
+    prefix="/sources/{source_id}", tags=["redaction"], route_class=ReleasingRoute
+)
 
 
 @source_router.get("/redaction-rules", response_model=list[RedactionRulePublic])

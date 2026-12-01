@@ -32,6 +32,7 @@ from app.agent_upgrades import (
     window_summary,
 )
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.api.sources import (
     BULK_NOT_FOUND,
     can_manage_existing_source,
@@ -54,7 +55,7 @@ from app.timeutils import utcnow
 from app.version import APP_VERSION
 from app.versions import is_newer
 
-router = APIRouter(tags=["agent-upgrades"])
+router = APIRouter(tags=["agent-upgrades"], route_class=ReleasingRoute)
 logger = get_logger(__name__)
 
 require_manage = require_global_capability(GlobalCapability.create_source, get_current_active_user)

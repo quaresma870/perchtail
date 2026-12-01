@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select
 
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import (
     GlobalCapability,
@@ -37,7 +38,7 @@ from app.logging_config import get_logger
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/sso", tags=["sso"])
+router = APIRouter(prefix="/sso", tags=["sso"], route_class=ReleasingRoute)
 
 require_manage = require_global_capability(GlobalCapability.manage_sso, get_current_active_user)
 

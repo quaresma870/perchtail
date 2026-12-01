@@ -12,13 +12,14 @@ from sqlmodel import Session
 
 from app import config_transfer
 from app.api.auth import require_super_admin
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import User
 from app.collectors import ssh
 from app.db import get_session
 from app.logging_config import get_logger
 
-router = APIRouter(prefix="/admin/config", tags=["config"])
+router = APIRouter(prefix="/admin/config", tags=["config"], route_class=ReleasingRoute)
 logger = get_logger(__name__)
 
 

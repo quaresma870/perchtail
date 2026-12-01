@@ -15,7 +15,6 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_
 from sqlmodel import Session, select
@@ -28,6 +27,7 @@ from app import (
     profile,
     request_context,
 )
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.audit_labels import scope_name
 from app.auth import mfa, mfa_policy, password_reset
@@ -74,7 +74,7 @@ from app.auth.sessions import (
 )
 from app.bootstrap import NO_ACCESS_ROLE_NAME
 from app.config import get_settings
-from app.db import get_session
+from app.db import ends_read_transaction, get_session
 from app.initial_admin_password import remove_initial_admin_password
 from app.logging_config import get_logger
 from app.login_throttle import (
@@ -135,7 +135,7 @@ def read_sso_state_cookie(request: Request) -> str | None:
     return request.cookies.get(sso_state_cookie_name())
 
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter(prefix="/auth", tags=["auth"], route_class=ReleasingRoute)
 
 
 class LoginRequest(BaseModel):
@@ -266,6 +266,7 @@ class UserPublic(BaseModel):
 BACKGROUND_HEADER = "X-PerchTail-Background"
 
 
+@ends_read_transaction
 def get_current_user(
     session: Session = Depends(get_session),
     session_token: str | None = Depends(session_cookie),
@@ -295,6 +296,7 @@ def _not_a_denial() -> None:
         context.denial_handled = True
 
 
+@ends_read_transaction
 def get_current_user_setting_up_mfa(user: User = Depends(get_current_user)) -> User:
     """For the MFA setup calls: blocks only until a forced password change
     is done, so an account that must use MFA can still set it up."""
@@ -309,6 +311,7 @@ def get_current_user_setting_up_mfa(user: User = Depends(get_current_user)) -> U
 MFA_SETUP_REQUIRED = "mfa_setup_required"
 
 
+@ends_read_transaction
 def get_current_active_user(
     user: User = Depends(get_current_user_setting_up_mfa),
     session: Session = Depends(get_session),
@@ -329,6 +332,7 @@ def get_current_active_user(
     return user
 
 
+@ends_read_transaction
 def require_super_admin(user: User = Depends(get_current_active_user)) -> User:
     """For endpoints only a super admin may use (config import/export,
     recording known audit-chain breaks)."""
@@ -1309,7 +1313,7 @@ def sso_callback(
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
-class _NoStoreRoute(APIRoute):
+class _NoStoreRoute(ReleasingRoute):
     """Every answer of these routes, errors included, carries
     Cache-Control: no-store: they handle reset tokens and passwords."""
 

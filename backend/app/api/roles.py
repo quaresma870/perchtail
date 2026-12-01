@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.audit_labels import audit_labels
 from app.auth.models import (
@@ -32,14 +33,15 @@ from app.auth.rbac import (
     role_within_authority,
     source_in_reach,
 )
-from app.db import get_session
+from app.db import ends_read_transaction, get_session
 from app.models import Customer, Folder, Source
 
-router = APIRouter(prefix="/roles", tags=["roles"])
+router = APIRouter(prefix="/roles", tags=["roles"], route_class=ReleasingRoute)
 
 require_manage = require_global_capability(GlobalCapability.manage_roles, get_current_active_user)
 
 
+@ends_read_transaction
 def require_read(user: User = Depends(get_current_active_user)) -> User:
     # Listing roles/reading one is also needed by the users admin surface
     # (to populate the role picker when assigning a role to a user) and the

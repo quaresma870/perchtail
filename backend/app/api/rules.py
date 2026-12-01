@@ -3,6 +3,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select
 
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import Capability, User
 from app.auth.rbac import require_capability
@@ -16,7 +17,7 @@ from app.rules import (
     parse_pattern,
 )
 
-router = APIRouter(prefix="/sources/{source_id}/rules", tags=["rules"])
+router = APIRouter(prefix="/sources/{source_id}/rules", tags=["rules"], route_class=ReleasingRoute)
 
 require_view = require_capability(Capability.view, get_current_active_user)
 require_manage_rules = require_capability(Capability.manage_rules, get_current_active_user)

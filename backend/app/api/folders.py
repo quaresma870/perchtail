@@ -4,6 +4,7 @@ from sqlmodel import Session, select
 
 from app.alerts import drop_scoped_alerts
 from app.api.auth import get_current_active_user
+from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
 from app.auth.models import Capability, GlobalCapability, ScopeType, User
 from app.auth.rbac import (
@@ -20,7 +21,7 @@ from app.auth.rbac import (
 from app.db import get_session
 from app.models import Customer, Folder, Source
 
-router = APIRouter(prefix="/folders", tags=["folders"])
+router = APIRouter(prefix="/folders", tags=["folders"], route_class=ReleasingRoute)
 
 require_manage = require_global_capability(GlobalCapability.create_source, get_current_active_user)
 # The list also backs the role editor (see api/customers.py).
