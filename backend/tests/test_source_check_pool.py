@@ -72,6 +72,13 @@ def test_a_stalled_source_only_costs_its_own_slot(db, monkeypatch):
     source_status.run_source_checks()
     try:
         assert time.monotonic() - started < 5
+        # A check that ran past the deadline while writing its result is left
+        # to finish on its own, so the pass may return just before it lands.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and any(
+            _row(db, source_id).status != "ok" for source_id in others
+        ):
+            time.sleep(0.05)
         for source_id in others:
             assert _row(db, source_id).status == "ok"
         row = _row(db, stalled)

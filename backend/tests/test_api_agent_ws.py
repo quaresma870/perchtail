@@ -1,4 +1,5 @@
 import time
+from collections import Counter
 
 import pytest
 from app.agent_registry import get_agent_registry
@@ -16,6 +17,51 @@ def _client(session) -> TestClient:
     app.include_router(agent_ws_router)
     app.dependency_overrides[get_session] = lambda: session
     return TestClient(app)
+
+
+# The endpoint is given the test's own session, which the handshake uses from
+# worker threads, one step after the other. A connection is registered before
+# its last step (`_confirm_registration`) has run, so a test that touched the
+# session, or opened a second connection, as soon as it saw the agent connected
+# had two threads using one session at once. `_connected` waits for that last
+# step too.
+_REGISTERED: Counter = Counter()
+_CONFIRMED: Counter = Counter()
+
+
+@pytest.fixture(autouse=True)
+def _count_handshakes(monkeypatch):
+    from app.api import agent_ws
+
+    _REGISTERED.clear()
+    _CONFIRMED.clear()
+    registry = get_agent_registry()
+    register = registry.register
+    confirm = agent_ws._confirm_registration
+
+    def counting_register(source_id, *args, **kwargs):
+        _REGISTERED[source_id] += 1
+        return register(source_id, *args, **kwargs)
+
+    def counting_confirm(session, source_id, *args, **kwargs):
+        try:
+            return confirm(session, source_id, *args, **kwargs)
+        finally:
+            _CONFIRMED[source_id] += 1
+
+    monkeypatch.setattr(registry, "register", counting_register)
+    monkeypatch.setattr(agent_ws, "_confirm_registration", counting_confirm)
+
+
+def _connected(source_id: int, handshakes: int = 1) -> bool:
+    """The agent is connected, at least `handshakes` connections of its
+    source have registered in this test, and no handshake on it is still
+    using the session."""
+    return (
+        get_agent_registry().is_connected(source_id)
+        and _REGISTERED[source_id] >= handshakes
+        and _CONFIRMED[source_id] >= _REGISTERED[source_id]
+    )
 
 
 def _agent_source(session, token: str, *, enabled: bool = True) -> Source:
@@ -87,7 +133,7 @@ def test_valid_token_registers_connection_and_updates_last_seen(session):
 
     client = _client(session)
     with client.websocket_connect("/agent/connect", headers={"authorization": "Bearer s3cret"}):
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         session.refresh(source)
         assert source.agent_last_seen_at is not None
 
@@ -104,8 +150,9 @@ def test_reconnecting_agent_stays_connected_when_the_old_socket_closes(session):
 
     old = client.websocket_connect("/agent/connect", headers=headers)
     old.__enter__()
-    assert _wait_until(lambda: registry.is_connected(source.id))
+    assert _wait_until(lambda: _connected(source.id))
     with client.websocket_connect("/agent/connect", headers=headers):
+        assert _wait_until(lambda: _connected(source.id, 2))
         old.__exit__(None, None, None)
         # Give the old connection's handler time to run its cleanup.
         time.sleep(0.2)
@@ -125,12 +172,13 @@ def test_a_replaced_connection_is_audited_with_both_addresses(session):
     headers = {"authorization": "Bearer s3cret"}
 
     with client.websocket_connect("/agent/connect", headers=headers):
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         assert session.exec(select(AuditLog)).all() == []
         with client.websocket_connect("/agent/connect", headers=headers):
+            assert _wait_until(lambda: _connected(source.id, 2))
             session.expire_all()
-            assert _wait_until(
-                lambda: session.exec(
+            assert (
+                session.exec(
                     select(AuditLog).where(AuditLog.action == "agent.connection_replaced")
                 ).first()
                 is not None
@@ -169,7 +217,7 @@ def test_the_replaced_connection_is_closed_only_after_the_commit(session, monkey
     client = _client(session)
     headers = {"authorization": "Bearer s3cret"}
     with client.websocket_connect("/agent/connect", headers=headers):
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         with client.websocket_connect("/agent/connect", headers=headers):
             assert _wait_until(lambda: seen)
     assert _wait_until(lambda: not registry.is_connected(source.id))
@@ -188,7 +236,7 @@ def _replaced_then_sends(session, send):
     headers = {"authorization": "Bearer s3cret"}
     old = client.websocket_connect("/agent/connect", headers=headers)
     old.__enter__()
-    assert _wait_until(lambda: registry.is_connected(source.id))
+    assert _wait_until(lambda: _connected(source.id))
     old_server_side = registry._connections[source.id].websocket
     raised = None
     with client.websocket_connect("/agent/connect", headers=headers):
@@ -241,7 +289,7 @@ def test_connect_records_the_os_the_agent_reports(session):
     client = _client(session)
     headers = {"authorization": "Bearer s3cret", "x-perchtail-agent-os": "Windows"}
     with client.websocket_connect("/agent/connect", headers=headers):
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         session.refresh(source)
         assert source.agent_os == "windows"
     assert _wait_until(lambda: not registry.is_connected(source.id))
@@ -251,7 +299,7 @@ def test_connect_records_the_os_the_agent_reports(session):
         with client.websocket_connect(
             "/agent/connect", headers={"authorization": "Bearer s3cret", **extra}
         ):
-            assert _wait_until(lambda: registry.is_connected(source.id))
+            assert _wait_until(lambda: _connected(source.id))
         assert _wait_until(lambda: not registry.is_connected(source.id))
         session.refresh(source)
         assert source.agent_os == "windows"
@@ -286,7 +334,7 @@ def test_a_streamed_fetch_through_the_endpoint_lands_in_the_destination(session,
                 "/agent/connect",
                 headers={"authorization": "Bearer s3cret", "x-perchtail-agent-features": "links/1"},
             ) as ws:
-                assert _wait_until(lambda: registry.is_connected(source.id))
+                assert _wait_until(lambda: _connected(source.id))
                 thread = threading.Thread(target=fetch)
                 thread.start()
 
@@ -350,7 +398,7 @@ def test_progress_messages_keep_a_slow_command_waiting_and_are_never_its_answer(
                     "x-perchtail-agent-features": "links/1,progress/1",
                 },
             ) as ws:
-                assert _wait_until(lambda: registry.is_connected(source.id))
+                assert _wait_until(lambda: _connected(source.id))
                 thread = threading.Thread(target=read)
                 thread.start()
                 command = ws.receive_json()
@@ -390,7 +438,7 @@ def test_nothing_is_read_from_a_connected_agent_without_links(session, tmp_path)
                     "x-perchtail-agent-features": "redaction/1",
                 },
             ):
-                assert _wait_until(lambda: registry.is_connected(source.id))
+                assert _wait_until(lambda: _connected(source.id))
                 with pytest.raises(agent_collector.AgentUpdateRequiredError):
                     agent_collector.fetch_file(source, "app.log", tmp_path / "fetched")
                 with pytest.raises(agent_collector.AgentUpdateRequiredError):
@@ -410,7 +458,7 @@ def test_connect_records_the_version_the_agent_reports(session):
     client = _client(session)
     headers = {"authorization": "Bearer s3cret", "x-perchtail-agent-version": "0.6.0"}
     with client.websocket_connect("/agent/connect", headers=headers):
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         session.refresh(source)
         assert source.agent_version == "0.6.0"
     assert _wait_until(lambda: not registry.is_connected(source.id))
@@ -421,7 +469,7 @@ def test_connect_records_the_version_the_agent_reports(session):
         with client.websocket_connect(
             "/agent/connect", headers={"authorization": "Bearer s3cret", **extra}
         ):
-            assert _wait_until(lambda: registry.is_connected(source.id))
+            assert _wait_until(lambda: _connected(source.id))
             session.refresh(source)
             assert source.agent_version is None
         assert _wait_until(lambda: not registry.is_connected(source.id))
@@ -438,7 +486,7 @@ def test_connect_records_the_features_the_agent_announces(session):
         "x-perchtail-agent-features": "redaction/1, Bogus Feature, other/2",
     }
     with client.websocket_connect("/agent/connect", headers=headers):
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         assert registry.features(source.id) == frozenset({"redaction/1", "other/2"})
         assert registry.redacts_on_host(source.id)
         session.refresh(source)
@@ -448,7 +496,7 @@ def test_connect_records_the_features_the_agent_announces(session):
 
     # An older agent announces nothing: it can't redact on the host.
     with client.websocket_connect("/agent/connect", headers={"authorization": "Bearer s3cret"}):
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         assert not registry.redacts_on_host(source.id)
         session.refresh(source)
         assert source.agent_features is None
@@ -467,7 +515,7 @@ def test_a_connected_agent_does_not_hold_a_database_connection(session):
     with client.websocket_connect(
         "/agent/connect", headers={"authorization": "Bearer s3cret"}
     ) as ws:
-        assert _wait_until(lambda: registry.is_connected(source_id))
+        assert _wait_until(lambda: _connected(source_id))
         for n in range(3):
             ws.send_json({"type": "list_result", "id": f"stray-{n}", "entries": []})
         time.sleep(0.2)
@@ -506,7 +554,7 @@ def test_the_handshake_reads_and_writes_the_database_off_the_event_loop(session,
     monkeypatch.setattr(registry, "register", register)
     client = _client(session)
     with client.websocket_connect("/agent/connect", headers={"authorization": "Bearer s3cret"}):
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         assert _wait_until(lambda: "record" in threads)
     assert threads["lookup"] != threads["loop"]
     assert threads["record"] != threads["loop"]
@@ -580,7 +628,7 @@ def _connected_then(session, change, *, expect_closed=True):
             with client.websocket_connect(
                 "/agent/connect", headers={"authorization": "Bearer s3cret"}
             ) as ws:
-                assert _wait_until(lambda: registry.is_connected(source_id))
+                assert _wait_until(lambda: _connected(source_id))
                 change(client, source_id)
                 if not expect_closed:
                     assert registry.is_connected(source_id)
@@ -697,7 +745,7 @@ def test_a_silent_agent_is_disconnected_and_its_socket_closed(session, monkeypat
     with client.websocket_connect(
         "/agent/connect", headers={"authorization": "Bearer s3cret"}
     ) as ws:
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         # The server pings; this agent never answers.
         assert ws.receive_json()["type"] == "ping"
         assert _wait_until(lambda: not registry.is_connected(source.id), timeout=6)
@@ -721,7 +769,7 @@ def test_an_agent_that_answers_pings_stays_connected(session, monkeypatch):
     with client.websocket_connect(
         "/agent/connect", headers={"authorization": "Bearer s3cret"}
     ) as ws:
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         deadline = time.monotonic() + 1.0
         while time.monotonic() < deadline:
             ping = ws.receive_json()
@@ -749,7 +797,7 @@ def test_upgrade_progress_and_the_reconnect_reach_the_attempt(session):
 
     headers = {"authorization": "Bearer s3cret", "x-perchtail-agent-version": "0.0.1"}
     with client.websocket_connect("/agent/connect", headers=headers) as ws:
-        assert _wait_until(lambda: registry.is_connected(source.id))
+        assert _wait_until(lambda: _connected(source.id))
         run = begin_run(session, source.id, "0.0.1", trigger="manual", user_id=None)
         run_id, command_id = run.id, run.command_id
         ws.send_json(
@@ -763,7 +811,8 @@ def test_upgrade_progress_and_the_reconnect_reach_the_attempt(session):
     # The agent restarted into the new version and connects again.
     headers["x-perchtail-agent-version"] = APP_VERSION
     with client.websocket_connect("/agent/connect", headers=headers):
-        assert _wait_until(lambda: status() == "succeeded")
+        assert _wait_until(lambda: _connected(source.id, 2))
+        assert status() == "succeeded"
 
 
 def _binaries(tmp_path, monkeypatch):
