@@ -131,9 +131,9 @@ INT_DEFAULTS: dict[str, str] = {
     # opens, downloads, folder ZIPs and archive listings running at once in
     # all, and on one source; downloads and folder ZIPs one user may have in
     # progress. Over a limit, the request is answered 503 with Retry-After.
-    "concurrency_global": "16",
-    "concurrency_per_source": "4",
-    "concurrency_user_transfers": "2",
+    "concurrency_global": "32",
+    "concurrency_per_source": "8",
+    "concurrency_user_transfers": "4",
     # The most entries a folder or archive listing returns (#347); the
     # explorer says when there were more.
     "listing_max_entries": "5000",

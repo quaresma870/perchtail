@@ -124,8 +124,8 @@
     {"name": "mixed-index-off", "duration": "15m", "settings": {"name_index_enabled": false}, "scenarios": ["browse", "follow", "download", "agents"]},
     {"name": "large_files", "duration": "10m", "scenarios": ["large_files"]},
     {"name": "ramp", "scenarios": ["ramp"]},
-    {"name": "mixed-limits-2x", "duration": "30m", "settings": {"concurrency_global": 32, "concurrency_per_source": 8, "concurrency_user_transfers": 4}, "scenarios": ["browse", "follow", "download", "name_search", "agents"]},
-    {"name": "ramp-limits-2x", "settings": {"concurrency_global": 32, "concurrency_per_source": 8, "concurrency_user_transfers": 4}, "scenarios": ["ramp"]},
+    {"name": "mixed-limits-2x", "duration": "30m", "settings": {"concurrency_global": 64, "concurrency_per_source": 16, "concurrency_user_transfers": 8}, "scenarios": ["browse", "follow", "download", "name_search", "agents"]},
+    {"name": "ramp-limits-2x", "settings": {"concurrency_global": 64, "concurrency_per_source": 16, "concurrency_user_transfers": 8}, "scenarios": ["ramp"]},
     {"name": "growing_files", "duration": "15m", "scenarios": ["growing_files"]},
     {"name": "growing_heavy", "duration": "6m", "scenarios": ["growing_heavy"]},
     {"name": "daily_log", "duration": "60m", "scenarios": ["daily_log"]}

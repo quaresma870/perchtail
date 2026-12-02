@@ -296,9 +296,9 @@ Saved with **Save limits**. A request over a limit is answered "busy" (HTTP 503,
 
 | Key | On screen | Default | Accepted values | Effect |
 |---|---|---|---|---|
-| `concurrency_global` | **Listings and downloads at once** | `16` | 1 to 256 | Listings, opens, Tail polls, downloads, folder ZIPs and archive listings at once on the server. |
-| `concurrency_per_source` | **At once on one source** | `4` | 1 to 64, and not above `concurrency_global` | The same, per source. |
-| `concurrency_user_transfers` | **Downloads per user** | `2` | 1 to 32 | Downloads and folder ZIPs one person may have in progress. |
+| `concurrency_global` | **Listings and downloads at once** | `32` | 1 to 256 | Listings, opens, Tail polls, downloads, folder ZIPs and archive listings at once on the server. |
+| `concurrency_per_source` | **At once on one source** | `8` | 1 to 64, and not above `concurrency_global` | The same, per source. |
+| `concurrency_user_transfers` | **Downloads per user** | `4` | 1 to 32 | Downloads and folder ZIPs one person may have in progress. |
 | `listing_max_entries` | **Entries per listing** | `5000` | 100 to 20000 | The most entries a folder or archive listing shows; a bigger folder says so, and the search finds the rest. |
 | `open_from_end_mb` | **Open from the end above** | `50` | `0` (off), or 1 to 100000 MiB | A bigger file opens at its last 1 MiB, without a copy in scratch, with **Load earlier** and **Load whole file**. `.gz` files and archive members always open whole. `0` opens every file whole (warning above 200 MB). |
 

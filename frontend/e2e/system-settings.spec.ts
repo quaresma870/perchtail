@@ -321,7 +321,7 @@ test('system settings: server limits are saved and kept within range (#344)', as
   const save = page.getByRole('button', { name: 'Save limits' })
   const card = page.locator('.card', { has: save })
   // Defaults from app/system_settings.py; restored at the end.
-  await expect(perUser).toHaveValue('2')
+  await expect(perUser).toHaveValue('4')
   await expect(save).toBeDisabled()
 
   await perUser.fill('99')
@@ -339,8 +339,8 @@ test('system settings: server limits are saved and kept within range (#344)', as
   await save.click()
   await expect(card.locator('.error')).toContainText("can't be above")
 
-  await perSource.fill('4')
-  await perUser.fill('2')
+  await perSource.fill('8')
+  await perUser.fill('4')
   await Promise.all([saved(page), save.click()])
   await expect(save).toBeDisabled()
 })
