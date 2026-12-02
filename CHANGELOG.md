@@ -18,6 +18,7 @@ release ships (0.x releases may include breaking changes between minors).
 - **A `.zip` with more than 50,000 entries can't be read** any more (listed, opened or downloaded from), on the server and on push agents: split it into smaller archives. Push agents need upgrading for the same ceiling on their host.
 - **An account can own at most 100 alerts**: one that already has more keeps them, but can't create another until it is below 100.
 - **Every API answer is `Cache-Control: no-store`** unless it sets its own; the web interface's static files keep their caching.
+- **More source operations run at once by default**: **Listings and downloads at once**, **At once on one source** and **Downloads per user** (Settings → Explorer and limits) now default to 32, 8 and 4 instead of 16, 4 and 2, on every install where the limits were never saved. Saving the limits card stores all of its values, even those left unchanged: if Settings → Explorer and limits still shows 16, 4 and 2 after the upgrade, set 32, 8 and 4. With more copies being fetched at once, scratch can pass `SCRATCH_MAX_GB` by up to `concurrency_global × MAX_FETCH_MB` (64 GiB with the defaults instead of 32): give the scratch volume that room, or set the old values back.
 - **Everyone signs in again once after the upgrade**: with `SESSION_COOKIE_SECURE` on (the default), the session cookie is now `__Host-perchtail_session`, and the cookie of a session started before the upgrade is ignored.
 
 ### Added
@@ -47,6 +48,7 @@ release ships (0.x releases may include breaking changes between minors).
 - Security documentation: every way to authenticate, the rules on individual fields, input limits and a table of every key and algorithm in [docs/security-model.md](docs/security-model.md); how an SSO session relates to the identity provider's in [docs/sso-setup.md](docs/sso-setup.md#sessions-and-the-identity-provider); TLS settings, HSTS with `includeSubDomains`, rate limiting at the reverse proxy (nginx, Caddy, Traefik) and sending logs off the host in [docs/hardening.md](docs/hardening.md); how stored data is classified and every log PerchTail and its surroundings write in [docs/data-and-retention.md](docs/data-and-retention.md).
 
 ### Changed
+- **More people can browse at once.** The concurrency limits default to 32, 8 and 4 (see Upgrading), and the list of sources is built about twice as fast. In load tests with about 900 sources, browsing now stays under a second at the 95th percentile with no "busy" answers up to 80 heavy users at once, where it reached 60 before.
 - **A form the server refuses as invalid shows why**: the message of the first validation error (for example that a webhook URL must be `https://`) instead of "Unprocessable Entity".
 - Signing in, with a password or through SSO, ends the session the browser had before.
 - The current password field when changing one's password tells password managers which password to fill.

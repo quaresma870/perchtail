@@ -6,6 +6,7 @@ from datetime import datetime
 from app.db import all_detached, all_rows
 from app.models import Customer, Folder, Protocol, Rule, RuleType, Source
 from sqlalchemy import event, func
+from sqlalchemy import inspect as sa_inspect
 from sqlmodel import select
 
 
@@ -85,6 +86,36 @@ def test_all_detached_gives_the_columns_a_plain_select_gives(session):
     assert by_name["agent-1"].roots is None
     # Outside the session: nothing is loaded through them, nothing saved.
     assert all(s not in session for s in detached)
+    assert all(sa_inspect(s).transient for s in detached)
+
+
+def test_all_detached_builds_what_the_constructor_builds(session):
+    # Built without the model's constructor: the same values as
+    # model(**columns), and the pydantic state of an instance the ORM loads
+    # (relationships not loaded, nothing marked as set).
+    _seed(session)
+    for model in (Source, Folder):
+        detached = sorted(all_detached(session, model), key=lambda m: m.id)
+        built = [model(**_columns(m)) for m in detached]
+        assert [m.model_dump() for m in detached] == [m.model_dump() for m in built]
+        for instance in detached:
+            assert instance.__pydantic_fields_set__ == set()
+    source = all_detached(session, Source)[0]
+    assert source.customer is None and source.folder is None and source.rules == []
+
+
+def test_all_detached_instances_are_as_the_orm_loads_them(session):
+    _seed(session)
+    for model in (Source, Folder):
+        instances = all_detached(session, model)
+        twins = all_detached(session, model)
+        for instance, twin in zip(instances, twins, strict=True):
+            state = sa_inspect(instance)
+            assert state.transient and not state.modified
+            assert instance.__pydantic_fields_set__ == set()
+            assert instance.__pydantic_extra__ is None
+            assert instance.__pydantic_private__ is None
+            assert instance == twin and instance.model_copy() == instance
 
 
 def test_all_detached_filters(session):

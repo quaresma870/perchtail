@@ -605,11 +605,11 @@ def test_health_and_metrics_report_the_limits_in_use(session, metrics_client):
     body = _health(metrics_client)
     assert body["limits"] == {
         "global_in_use": 1,
-        "global_max": 16,
-        "per_source_max": 4,
+        "global_max": 32,
+        "per_source_max": 8,
         "busiest_source_in_use": 1,
         "sources_in_use": {"42": 1},
-        "per_user_transfers_max": 2,
+        "per_user_transfers_max": 4,
         "transfers_in_use": 1,
         "busiest_user_transfers": 1,
         "rejected": {"global": 0, "source": 0, "user": 0},
@@ -618,7 +618,7 @@ def test_health_and_metrics_report_the_limits_in_use(session, metrics_client):
     text = metrics_client.get("/metrics", headers={"Authorization": f"Bearer {token}"}).text
     samples = _samples(text)
     assert samples["perchtail_connector_slots_in_use"] == 1
-    assert samples["perchtail_connector_slots_max"] == 16
+    assert samples["perchtail_connector_slots_max"] == 32
     assert samples["perchtail_transfers_in_use"] == 1
     assert samples['perchtail_limit_rejections_total{limit="user"}'] == 0
     assert "# TYPE perchtail_limit_rejections_total counter" in text

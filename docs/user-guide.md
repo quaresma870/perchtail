@@ -339,7 +339,7 @@ When downloads are redacted too, the button is labelled **Download (redacted)** 
 Server limits:
 
 - A file, or a folder's total, larger than `MAX_FETCH_MB` (2048 MB by default) is refused with a message naming the size and limit. A `.zip` on an SSH, SMB or WinRM source is read in place, so its files can be listed and opened even when the archive is larger, as long as each needs less. A `.gz` file or archive member decompressing to more than `MAX_DECOMPRESSED_MB` is refused too.
-- 2 downloads or folder ZIPs in progress per user by default. When busy, PerchTail answers "try again in a few seconds".
+- 4 downloads or folder ZIPs in progress per user by default. When busy, PerchTail answers "try again in a few seconds".
 - When the server is out of space for temporary files, downloads are refused until space is freed.
 
 A folder ZIP streams at once, one file at a time, so the browser doesn't know its size; if something fails midway (a source error, a file that grew past the limit), the ZIP is incomplete. `.gz` files go in as they are. A folder is refused before anything is sent with:

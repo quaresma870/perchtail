@@ -129,7 +129,7 @@ def test_transfer_slots_are_limited_per_user():
 
 
 def test_the_defaults_and_the_settings_they_come_from(session):
-    assert current_limits(session) == Limits(global_max=16, per_source=4, per_user=2)
+    assert current_limits(session) == Limits(global_max=32, per_source=8, per_user=4)
     system_settings.set_int(session, "concurrency_global", 5)
     session.commit()
     assert current_limits(session).global_max == 5

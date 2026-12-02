@@ -370,11 +370,24 @@ def all_detached[M: SQLModel](session: Session, model: type[M], *where: Any) -> 
     """Every row of `model`'s table matching `where`, read with `all_rows`,
     as new instances outside the session: their columns are set, their
     relationships aren't loaded (reading one gives None or nothing), and
-    nothing done to them is saved. For read-only listings of many rows."""
+    nothing done to them is saved. For read-only listings of many rows.
+
+    Built as the ORM builds the instances it loads (the mapper's class
+    manager's `new_instance`, as `sqlalchemy.orm.loading` does, then the
+    values put in the instance's dict), not through the model's
+    constructor, which sets each column through its instrumented attribute:
+    for a list of hundreds of sources, most of the time of GET /sources went
+    there."""
     columns = list(model.__table__.columns)  # type: ignore[attr-defined]
     rows = all_rows(session, sa_select(*columns).where(*where))
     keys = [column.key for column in columns]
-    return [model(**dict(zip(keys, row, strict=True))) for row in rows]
+    new_instance = sa_inspect(model).class_manager.new_instance
+    instances = []
+    for row in rows:
+        instance = new_instance()
+        instance.__dict__.update(zip(keys, row, strict=True))
+        instances.append(instance)
+    return instances
 
 
 # --- Releasing a request's connection between its steps --------------------
