@@ -23,7 +23,13 @@ from app.auth.models import (
     UserGroup,
     UserGroupMember,
 )
-from app.db import ends_read_transaction, get_session, wrote_in_transaction
+from app.db import (
+    all_detached,
+    all_rows,
+    ends_read_transaction,
+    get_session,
+    wrote_in_transaction,
+)
 from app.models import Folder, Source
 from app.timeutils import utcnow
 
@@ -676,11 +682,24 @@ def visible_source_ids(
     if user.role.is_super_admin:
         return None
 
-    ids: set[int] = set()
-    for source in session.exec(select(Source).where(Source.is_system.is_(False))).all():
-        if resolve_capability(session, user, source, capability):
-            ids.add(source.id)
-    return ids
+    lookup = user_access_lookup(session, user)
+    rows = all_rows(
+        session,
+        select(Source.id, Source.folder_id, Source.customer_id).where(Source.is_system.is_(False)),
+    )
+    return {
+        source_id
+        for source_id, folder_id, customer_id in rows
+        if capability
+        in resolve_user_access(
+            lookup,
+            lookup.principals,
+            source_id=source_id,
+            is_system=False,
+            folder_id=folder_id,
+            customer_id=customer_id,
+        ).capabilities
+    }
 
 
 @dataclass(frozen=True)
@@ -871,7 +890,8 @@ class FolderVisibilityContext:
 
 
 def build_folder_visibility_context(session: Session, user: User) -> FolderVisibilityContext:
-    folders_by_id = {f.id: f for f in session.exec(select(Folder)).all()}
+    # Outside the session (all_detached): only their columns are read.
+    folders_by_id = {f.id: f for f in all_detached(session, Folder)}
     if user.role.is_super_admin:
         return FolderVisibilityContext(is_super_admin=True, folders_by_id=folders_by_id)
 

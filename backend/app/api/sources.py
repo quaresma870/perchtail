@@ -50,7 +50,7 @@ from app.collectors.base import SourceError, SourceNotFoundError, SourceUnreacha
 from app.collectors.errors import translate_smb, translate_winrm, translated
 from app.collectors.registry import CONNECTORS
 from app.crypto import encrypt_credential
-from app.db import end_transaction, get_session
+from app.db import all_detached, all_rows, end_transaction, get_session
 from app.logging_config import get_logger
 from app.models import (
     Customer,
@@ -260,11 +260,12 @@ def _rule_counts(session: Session, source_ids: list[int]) -> dict[int, int]:
     rules is missing from the map)."""
     if not source_ids:
         return {}
-    rows = session.exec(
+    rows = all_rows(
+        session,
         select(Rule.source_id, func.count())
         .where(Rule.source_id.in_(source_ids))
-        .group_by(Rule.source_id)
-    ).all()
+        .group_by(Rule.source_id),
+    )
     return {source_id: count for source_id, count in rows}
 
 
@@ -280,6 +281,7 @@ def _to_public_list(
     source, when the caller already resolved it) is reused, so listing
     hundreds of sources stays cheap."""
     counts = _rule_counts(session, [s.id for s in sources])
+    customer_names = dict(all_rows(session, select(Customer.id, Customer.name)))
     decisions = decisions or {}
     return [
         _to_public(
@@ -289,6 +291,7 @@ def _to_public_list(
             user,
             rule_count=counts.get(s.id, 0),
             decision=decisions.get(s.id),
+            customer_names=customer_names,
         )
         for s in sources
     ]
@@ -302,7 +305,11 @@ def _to_public(
     *,
     rule_count: int | None = None,
     decision: AccessDecision | None = None,
+    customer_names: dict[int, str] | None = None,
 ) -> SourcePublic:
+    """`source` may be outside the session (`all_detached`, for a list):
+    the names of its customer and folder are then taken from
+    `customer_names` and `folder_ctx`, not from its relationships."""
     if rule_count is None:
         rule_count = _rule_counts(session, [source.id]).get(source.id, 0)
     # What the user holds on the source, resolved once (resolve_capability
@@ -321,13 +328,20 @@ def _to_public(
                 address=warning.address,
                 at=warning.at,
             )
+    if source.customer_id is None:
+        customer_name = None
+    elif customer_names is not None:
+        customer_name = customer_names.get(source.customer_id)
+    else:
+        customer_name = source.customer.name if source.customer else None
+    folder = folder_ctx.folders_by_id.get(source.folder_id) if source.folder_id else None
     return SourcePublic(
         id=source.id,
         name=source.name,
         customer_id=source.customer_id,
-        customer_name=source.customer.name if source.customer else None,
+        customer_name=customer_name,
         folder_id=source.folder_id,
-        folder_name=source.folder.name if source.folder else None,
+        folder_name=folder.name if folder else None,
         folder_path=_folder_path(folder_ctx, source.folder_id, boundary),
         protocol=source.protocol,
         host=source.host,
@@ -631,10 +645,8 @@ def list_sources(
     # The sources the user may view (all of them for a super admin, as
     # visible_source_ids decides), each resolved once for the whole answer.
     folder_ctx = build_folder_visibility_context(session, user)
-    query = select(Source).order_by(Source.id)
-    if not folder_ctx.is_super_admin:
-        query = query.where(Source.is_system.is_(False))
-    candidates = session.exec(query).all()
+    where = [] if folder_ctx.is_super_admin else [Source.is_system.is_(False)]
+    candidates = sorted(all_detached(session, Source, *where), key=lambda s: s.id)
     decisions = {s.id: resolve_source_access(session, user, s) for s in candidates}
     sources = [s for s in candidates if Capability.view in decisions[s.id].capabilities]
     return _to_public_list(session, sources, folder_ctx, user, decisions)
