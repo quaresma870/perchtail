@@ -5,6 +5,7 @@ one place every refused permission is audited (access_denied below), and
 the safety net that turns a read over MAX_FETCH_MB or MAX_DECOMPRESSED_MB
 into its 413 rather than a 500."""
 
+import errno
 import inspect
 
 from fastapi import FastAPI, Request
@@ -31,7 +32,7 @@ from app.collectors.base import (
 )
 from app.db import get_session
 from app.logging_config import get_logger
-from app.scratch import ScratchFullError
+from app.scratch import ScratchFullError, disk_full_error, is_disk_full
 
 logger = get_logger(__name__)
 
@@ -246,6 +247,24 @@ async def scratch_full(request: Request, exc: ScratchFullError) -> JSONResponse:
     )
 
 
+async def disk_full(request: Request, exc: OSError) -> JSONResponse:
+    """Scratch's disk (or quota) filled up while a file was copied,
+    extracted, redacted or rebuilt there, after the copy was let start: the
+    same 507 as a copy refused before it started, logged as a WARNING
+    without a traceback. Any other OSError goes on to the server's error
+    handling, as before."""
+    if not is_disk_full(exc):
+        raise exc
+    route = request.scope.get("route")
+    logger.warning(
+        "scratch.disk_full",
+        operation=getattr(route, "name", None),
+        source_id=request.path_params.get("source_id"),
+        errno=errno.errorcode.get(exc.errno or 0, exc.errno),
+    )
+    return await scratch_full(request, disk_full_error())
+
+
 READ_CANCELLED = "read_cancelled"
 
 
@@ -356,6 +375,7 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(FetchTooLargeError, fetch_too_large)
     app.add_exception_handler(DecompressionLimitError, decompression_too_large)
     app.add_exception_handler(ScratchFullError, scratch_full)
+    app.add_exception_handler(OSError, disk_full)
     app.add_exception_handler(FetchCancelledError, read_cancelled)
     app.add_exception_handler(OverflowError, integer_out_of_range)
     app.add_exception_handler(RequestValidationError, validation_failed)

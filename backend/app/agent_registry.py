@@ -24,6 +24,7 @@ from fastapi import WebSocket
 
 from app.json_values import as_int
 from app.logging_config import get_logger
+from app.scratch import is_disk_full
 from app.timeutils import utcnow
 
 logger = get_logger(__name__)
@@ -469,7 +470,13 @@ class AgentRegistry:
             await asyncio.to_thread(stream.sink.write, data)
         except (OSError, ValueError) as exc:  # disk full; sink closed after a timeout
             if not future.done():
-                future.set_exception(AgentError(f"could not write the fetched file: {exc}"))
+                # A full disk here is the server's, not the agent's: it goes
+                # up as it is and is answered 507 (app/api/errors.py).
+                future.set_exception(
+                    exc
+                    if is_disk_full(exc)
+                    else AgentError(f"could not write the fetched file: {exc}")
+                )
             return
         stream.written += len(data)
         stream.next_seq += 1
@@ -502,7 +509,11 @@ class AgentRegistry:
             await asyncio.to_thread(stream.sink.start_member, message)  # type: ignore[union-attr]
         except (OSError, ValueError) as exc:
             if not future.done():
-                future.set_exception(AgentError(f"agent sent an archive member refused: {exc}"))
+                future.set_exception(
+                    exc
+                    if is_disk_full(exc)
+                    else AgentError(f"agent sent an archive member refused: {exc}")
+                )
             return
         stream.member_started = True
         stream.next_seq += 1
