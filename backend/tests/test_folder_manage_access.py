@@ -304,3 +304,41 @@ def test_super_admin_can_still_do_everything(session, tree):
     assert client.patch(f"/folders/{x.id}", json={"parent_folder_id": y.id}).status_code == 200
     assert client.patch(f"/folders/{x.id}", json={"parent_folder_id": None}).status_code == 200
     assert client.delete(f"/folders/{x.id}").status_code == 204
+
+
+def test_temporary_access_where_it_is_doesnt_justify_a_folder_move(session, tree):
+    """As for a source: a temporary grant on the folder where it is now
+    can't make up for what the destination adds."""
+    from datetime import timedelta
+
+    from app import system_settings
+    from app.auth.models import TemporaryGrant
+    from app.timeutils import utcnow
+
+    system_settings.set_bool(session, "temporary_access_enabled", True)
+    session.commit()
+    customer, x, y = tree
+    role = _role(
+        session,
+        grants=[
+            (ScopeType.customer, customer.id, [Capability.manage_source]),
+            (ScopeType.folder, y.id, FULL),
+        ],
+    )
+    client = _client(session, role)
+    user = session.exec(select(User).where(User.role_id == role.id)).one()
+    session.add(
+        TemporaryGrant(
+            user_id=user.id,
+            scope_type=ScopeType.folder,
+            scope_id=x.id,
+            capabilities=[Capability.view, Capability.download],
+            expires_at=utcnow() + timedelta(hours=1),
+            reason="INC-1",
+        )
+    )
+    session.commit()
+
+    _assert_refused(client.patch(f"/folders/{x.id}", json={"parent_folder_id": y.id}))
+    session.refresh(x)
+    assert x.parent_folder_id is None

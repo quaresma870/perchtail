@@ -470,22 +470,30 @@ def test_a_group_beyond_the_admins_authority_is_hidden_and_cant_be_changed(sessi
 
     listed = {g["id"] for g in client.get("/groups").json()}
     assert within.id in listed and beyond.id not in listed
-    hidden = client.get(f"/groups/{beyond.id}")
-    assert (hidden.status_code, hidden.json()) == (404, client.get("/groups/999999").json())
-    assert client.get(f"/groups/{beyond.id}/grants").status_code == 404
-    assert client.patch(f"/groups/{beyond.id}", json={"name": "mine"}).status_code == 403
-    assert client.delete(f"/groups/{beyond.id}").status_code == 403
-    assert client.post(f"/groups/{beyond.id}/duplicate", json={}).status_code == 403
+    missing = client.get("/groups/999999").json()
     grant = session.exec(select(GroupGrant).where(GroupGrant.group_id == beyond.id)).first()
-    assert client.delete(f"/groups/{beyond.id}/grants/{grant.id}").status_code == 403
-
+    body = {"scope_type": "customer", "scope_id": org["a"].id, "capabilities": VIEW}
     users_admin = _client(session, _user_admin(session, org))
-    assert users_admin.put(f"/groups/{beyond.id}/members/{member.id}").status_code == 403
-    assert users_admin.get(f"/groups/{beyond.id}/members").status_code == 404
+    # The same answer as a group that doesn't exist, on every route.
+    for response in (
+        client.get(f"/groups/{beyond.id}"),
+        client.get(f"/groups/{beyond.id}/grants"),
+        client.patch(f"/groups/{beyond.id}", json={"name": "mine"}),
+        client.delete(f"/groups/{beyond.id}"),
+        client.post(f"/groups/{beyond.id}/duplicate", json={}),
+        client.post(f"/groups/{beyond.id}/grants", json=body),
+        client.patch(f"/groups/{beyond.id}/grants/{grant.id}", json={"capabilities": VIEW}),
+        client.delete(f"/groups/{beyond.id}/grants/{grant.id}"),
+        users_admin.put(f"/groups/{beyond.id}/members/{member.id}"),
+        users_admin.delete(f"/groups/{beyond.id}/members/{member.id}"),
+        users_admin.get(f"/groups/{beyond.id}/members"),
+        users_admin.post(f"/groups/{beyond.id}/remove-sso-members"),
+    ):
+        assert (response.status_code, response.json()) == (404, missing), response.request.url
 
     reasons = [e.event_metadata["reason"] for e in _entries(session, "access.denied")]
     assert set(reasons) == {"group_beyond_authority"}
-    assert len(reasons) == 8
+    assert len(reasons) == 12
     assert session.get(UserGroup, beyond.id).name == beyond.name
     assert _changes(session) == []
 
@@ -977,9 +985,10 @@ def test_setting_an_idp_group_needs_manage_sso(session, real_app, org):
         _client(session, sso_only).patch(f"/groups/{group.id}", json={"idp_group": "z"}).status_code
         == 403
     )
-    # Nor does it reach a group beyond the actor's authority.
+    # Nor does it reach a group beyond the actor's authority, which answers
+    # as a missing one.
     beyond = _group(session, grants=[(ScopeType.customer, org["b"].id, VIEW)])
-    assert sso_client.patch(f"/groups/{beyond.id}", json={"idp_group": "b"}).status_code == 403
+    assert sso_client.patch(f"/groups/{beyond.id}", json={"idp_group": "b"}).status_code == 404
 
 
 def test_a_member_added_by_sso_shows_its_source_and_isnt_removed_by_hand(session, real_app, org):
@@ -1056,3 +1065,53 @@ def test_removing_sso_members_is_refused_whole_when_one_is_beyond_authority(sess
     # manage_roles alone doesn't change who is in a group.
     role_admin = _client(session, _role_admin(session, org))
     assert role_admin.post(f"/groups/{group.id}/remove-sso-members").status_code == 403
+
+
+def test_only_a_super_admin_changes_a_group_holding_a_peer_admin(session, real_app, org):
+    """The peer-admin rule through a group: its grants, its identity
+    provider group and members, and the group itself (deleting it) are
+    changed by a super admin only; its name is not."""
+    actor = _user(
+        session,
+        capabilities=[
+            GlobalCapability.manage_users,
+            GlobalCapability.manage_roles,
+            GlobalCapability.manage_sso,
+        ],
+        grants=[(ScopeType.customer, org["a"].id, VIEW_DOWNLOAD)],
+    )
+    client = _client(session, actor)
+    body = {"scope_type": "folder", "scope_id": org["folder"].id, "capabilities": VIEW}
+    for capability in (GlobalCapability.manage_users, GlobalCapability.manage_roles):
+        peer = _user(
+            session, capabilities=[capability], grants=[(ScopeType.customer, org["a"].id, VIEW)]
+        )
+        group = _group(session, grants=[(ScopeType.customer, org["a"].id, VIEW)])
+        session.add(
+            UserGroupMember(group_id=group.id, user_id=peer.id, source=MembershipSource.idp)
+        )
+        session.commit()
+        grant = session.exec(select(GroupGrant).where(GroupGrant.group_id == group.id)).one()
+        grants_url = f"/groups/{group.id}/grants"
+
+        assert client.post(grants_url, json=body).status_code == 403
+        update = client.patch(f"{grants_url}/{grant.id}", json={"capabilities": VIEW_DOWNLOAD})
+        assert update.status_code == 403
+        assert client.delete(f"{grants_url}/{grant.id}").status_code == 403
+        assert client.post(f"/groups/{group.id}/remove-sso-members").status_code == 403
+        idp = client.patch(f"/groups/{group.id}", json={"idp_group": f"elsewhere-{capability}"})
+        assert idp.status_code == 403
+        assert client.delete(f"/groups/{group.id}").status_code == 403
+        # Reading and renaming are still allowed.
+        assert client.get(grants_url).status_code == 200
+        renamed = client.patch(f"/groups/{group.id}", json={"name": f"renamed-{capability}"})
+        assert renamed.status_code == 200
+
+        admin = _client(session, _super(session))
+        assert admin.post(grants_url, json=body).status_code == 201
+        assert admin.post(f"/groups/{group.id}/remove-sso-members").json() == {"removed": 1}
+
+    reasons = {e.event_metadata["reason"] for e in _entries(session, "access.denied")}
+    assert reasons == {"peer_admin"}
+    session.expire_all()
+    assert len(_entries(session, "access.denied")) == 12

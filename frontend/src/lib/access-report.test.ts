@@ -312,6 +312,23 @@ describe('viaText', () => {
       'Temporary access (alice) until soon: customer above your scope (reason: INC-42)',
     )
   })
+
+  it("shows a group the viewer can't manage without its name", () => {
+    expect(viaText(via({ principal_type: 'group', principal_id: null, principal_name: null }))).toBe(
+      "A group you can't manage: Customer Northwind",
+    )
+    const temporary = via({
+      principal_type: 'temporary',
+      principal_id: null,
+      principal_name: null,
+      holder_type: 'group',
+      expires_at: '2026-12-01T10:00:00Z',
+      reason: 'INC-42',
+    })
+    expect(viaText(temporary, () => 'soon')).toBe(
+      "Temporary access (a group you can't manage) until soon: Customer Northwind (reason: INC-42)",
+    )
+  })
 })
 
 describe('parseInactiveDays', () => {

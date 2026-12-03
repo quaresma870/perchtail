@@ -632,3 +632,45 @@ def test_a_replaced_agent_connection_is_shown_to_who_manages_the_source(session,
         assert manager.get(f"/sources/{source.id}").json()["agent_connection_replaced"] is None
     finally:
         registry.unregister(source.id)
+
+
+def test_temporary_access_where_it_is_doesnt_justify_a_move(session, two_customers):
+    """A temporary grant where the source is now can't make up for what the
+    destination adds: the access would stay, through the role, after the
+    temporary grant ends."""
+    from datetime import timedelta
+
+    from app import system_settings
+    from app.auth.models import TemporaryGrant
+    from app.timeutils import utcnow
+
+    system_settings.set_bool(session, "temporary_access_enabled", True)
+    session.commit()
+    customer_a, _ = two_customers
+    target = _folder(session, customer_a, "target")
+    source = _source(session, customer_a)
+    role = _role(
+        session,
+        global_capabilities=[GlobalCapability.create_source],
+        grants=[
+            (ScopeType.customer, customer_a.id, [Capability.manage_source]),
+            (ScopeType.folder, target.id, FULL),
+        ],
+    )
+    user = _user(session, role)
+    session.add(
+        TemporaryGrant(
+            user_id=user.id,
+            scope_type=ScopeType.customer,
+            scope_id=customer_a.id,
+            capabilities=[Capability.view, Capability.download],
+            expires_at=utcnow() + timedelta(hours=1),
+            reason="INC-1",
+        )
+    )
+    session.commit()
+    client = _client(session, user)
+
+    _assert_refused(client.patch(f"/sources/{source.id}", json={"folder_id": target.id}))
+    session.refresh(source)
+    assert source.folder_id is None

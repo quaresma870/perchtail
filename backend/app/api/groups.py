@@ -229,8 +229,29 @@ def require_not_peer_admin(actor: User, target: User) -> None:
     (app/api/errors.py)."""
     if actor.role.is_super_admin:
         return
+    if _is_peer_admin(target):
+        raise forbidden("Not permitted", reason="peer_admin", user=actor)
+
+
+def _is_peer_admin(target: User) -> bool:
     held = set(target.role.global_capabilities)
-    if any(capability in held for capability in _PEER_ADMIN_CAPABILITIES):
+    return any(capability in held for capability in _PEER_ADMIN_CAPABILITIES)
+
+
+def require_no_peer_admin_member(session: Session, actor: User, group: UserGroup) -> None:
+    """The rule of require_not_peer_admin through a group: only a super admin
+    changes the grants, temporary access or identity provider group of a
+    group, removes its identity provider members or deletes it, when one of
+    its members manages users or roles. Refused with the same neutral 403,
+    audited as access.denied."""
+    if actor.role.is_super_admin:
+        return
+    members = session.exec(
+        select(User)
+        .join(UserGroupMember, UserGroupMember.user_id == User.id)
+        .where(UserGroupMember.group_id == group.id)
+    ).all()
+    if any(_is_peer_admin(member) for member in members):
         raise forbidden("Not permitted", reason="peer_admin", user=actor)
 
 
@@ -311,8 +332,10 @@ def _get_readable_group(session: Session, user: User, group_id: int) -> UserGrou
 
 
 def _require_group_within_authority(session: Session, actor: User, group: UserGroup) -> None:
+    """A group beyond the actor's authority answers like one that doesn't
+    exist, on every route, so its existence can't be found out."""
     if not group_within_authority(session, actor, group):
-        raise forbidden(GROUP_BEYOND_AUTHORITY, reason="group_beyond_authority", user=actor)
+        raise concealed(GROUP_NOT_FOUND, reason="group_beyond_authority", user=actor)
 
 
 def _get_editable_group(session: Session, actor: User, group_id: int) -> UserGroup:
@@ -500,6 +523,8 @@ def update_group(
         return groups_public(session, [group])[0]
     if "idp_group" in changed:
         _require_manage_sso(user)
+        # Its identity provider members leave at their next sign-in.
+        require_no_peer_admin_member(session, user, group)
     if "name" in changed and _name_taken(session, changes["name"], other_than=group.id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NAME_IN_USE)
     if (
@@ -547,6 +572,7 @@ def delete_group(
     grants; each temporary grant that hadn't expired is recorded as revoked
     (`access.revoked`, reason `group_deleted`)."""
     group = _get_editable_group(session, user, group_id)
+    require_no_peer_admin_member(session, user, group)
     members = len(group.members)
     grants = len(group.grants)
     now = utcnow()
@@ -643,6 +669,7 @@ def create_group_grant(
     session: Session = Depends(get_session),
 ):
     group = _get_editable_group(session, user, group_id)
+    require_no_peer_admin_member(session, user, group)
     validate_grant_scope(session, user, scope_type=payload.scope_type, scope_id=payload.scope_id)
     scope = {"group_id": group.id, "scope_type": payload.scope_type, "scope_id": payload.scope_id}
     if _find_scope_grant(session, **scope) is not None:
@@ -692,6 +719,7 @@ def update_group_grant(
 ):
     grant = _get_group_grant(session, group_id, group_grant_id)
     group = _get_editable_group(session, user, group_id)
+    require_no_peer_admin_member(session, user, group)
     require_grant_within_authority_of(
         session,
         user,
@@ -725,6 +753,7 @@ def delete_group_grant(
 ):
     grant = _get_group_grant(session, group_id, group_grant_id)
     group = _get_editable_group(session, user, group_id)
+    require_no_peer_admin_member(session, user, group)
     metadata = _grant_metadata(grant)
     # The grant's names are read while it's still there: the check below
     # flushes the delete.
@@ -862,6 +891,7 @@ def remove_sso_members(
     nothing is removed. Each removal is audited as group_member.remove."""
     group = _get_group(session, group_id)
     _require_group_within_authority(session, user, group)
+    require_no_peer_admin_member(session, user, group)
     rows = session.exec(
         select(UserGroupMember, User)
         .join(User, User.id == UserGroupMember.user_id)
