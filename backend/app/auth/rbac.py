@@ -579,45 +579,88 @@ def move_keeps_access_within(
     differently from the item's (two principals swapping what they give
     would otherwise let such a place gain). Everywhere else below, the
     effective access is the item's or that of such a place above it.
+
+    The same is then checked without the temporary grants: a temporary
+    grant where the item is now can't justify a move, or the access it
+    gives would stay, through the permanent principals, after it expires.
     Super admins hold everything."""
     if user.role.is_super_admin:
         return True
     lookup = user_access_lookup(session, user)
-    principals = lookup.principals
+    move = {
+        "scope_type": scope_type,
+        "scope_id": scope_id,
+        "from_folder_id": from_folder_id,
+        "from_customer_id": from_customer_id,
+        "to_folder_id": to_folder_id,
+        "to_customer_id": to_customer_id,
+    }
+    return _move_keeps_within(
+        session, lookup, lookup.principals, temporary=True, **move
+    ) and _move_keeps_within(
+        session, lookup, lookup.principals.permanent(), temporary=False, **move
+    )
+
+
+def _move_keeps_within(
+    session: Session,
+    lookup: UserAccessLookup,
+    principals: UserPrincipals,
+    *,
+    temporary: bool,
+    scope_type: ScopeType,
+    scope_id: int,
+    from_folder_id: int | None,
+    from_customer_id: int | None,
+    to_folder_id: int | None,
+    to_customer_id: int | None,
+) -> bool:
+    """move_keeps_access_within for one set of principals."""
     if scope_type == ScopeType.source:
         place = {"source_id": scope_id}
         held_before = resolve_user_access(
-            lookup, principals, **place, folder_id=from_folder_id, customer_id=from_customer_id
+            lookup,
+            principals,
+            **place,
+            folder_id=from_folder_id,
+            customer_id=from_customer_id,
+            temporary=temporary,
         ).capabilities
         held_after = resolve_user_access(
-            lookup, principals, **place, folder_id=to_folder_id, customer_id=to_customer_id
+            lookup,
+            principals,
+            **place,
+            folder_id=to_folder_id,
+            customer_id=to_customer_id,
+            temporary=temporary,
         ).capabilities
         return held_after <= held_before
 
     before_lookup = _Reparented(lookup, scope_id, from_folder_id)
     after_lookup = _Reparented(lookup, scope_id, to_folder_id)
     places: list[dict] = [{"folder_id": scope_id}]
-    places.extend(_granted_places_below(session, lookup, scope_id))
+    places.extend(_granted_places_below(session, lookup, principals, scope_id))
     for place in places:
         held_before = resolve_user_access(
-            before_lookup, principals, **place, customer_id=from_customer_id
+            before_lookup, principals, **place, customer_id=from_customer_id, temporary=temporary
         ).capabilities
         held_after = resolve_user_access(
-            after_lookup, principals, **place, customer_id=to_customer_id
+            after_lookup, principals, **place, customer_id=to_customer_id, temporary=temporary
         ).capabilities
         if not held_after <= held_before:
             return False
     return True
 
 
-def _granted_places_below(session: Session, lookup: UserAccessLookup, folder_id: int) -> list[dict]:
+def _granted_places_below(
+    session: Session, lookup: UserAccessLookup, principals: UserPrincipals, folder_id: int
+) -> list[dict]:
     """Every folder strictly below `folder_id`, and every source in it or
-    below it, on which one of the user's principals (temporary grants
-    included) has a grant of its own, as `resolve_user_access` keyword
-    arguments."""
+    below it, on which one of `principals` has a grant of its own, as
+    `resolve_user_access` keyword arguments."""
     folder_ids: set[int] = set()
     source_ids: set[int] = set()
-    for principal in lookup.principals.all():
+    for principal in principals.all():
         for grant in lookup.grants_of(principal):
             if grant.scope_type == ScopeType.folder:
                 folder_ids.add(grant.scope_id)

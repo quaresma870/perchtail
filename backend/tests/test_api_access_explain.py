@@ -587,3 +587,44 @@ def test_report_and_explanation_decide_as_every_request(session, seed):
                 assert not access_report.explain_source_access(
                     session, reviewer, users[0], source.id
                 ).in_scope
+
+
+def test_a_group_beyond_the_reviewers_authority_is_not_named(session, real_app, org):
+    """Ops gives download, which the reviewer doesn't hold: in `via` it keeps
+    its type, scope, capabilities and end, without its id or name, in the
+    explanation and in the report alike."""
+    _add(
+        session,
+        TemporaryGrant(
+            group_id=org.ops.id,
+            scope_type=ScopeType.source,
+            scope_id=org.s_mid.id,
+            capabilities=["download"],
+            expires_at=org.expires_at,
+            reason="INC-8",
+        ),
+    )
+    for path in (_url(org.alice, org.s_mid), "/access-report"):
+        response = _client(session, org.reviewer).get(path)
+        assert response.status_code == 200, response.text
+        assert '"Ops"' not in response.text
+
+    body = _client(session, org.reviewer).get(_url(org.alice, org.s_mid)).json()
+    group = next(v for v in body["via"] if v["principal_type"] == "group")
+    assert (group["principal_id"], group["principal_name"]) == (None, None)
+    assert (group["scope_type"], group["scope_id"], group["capabilities"]) == (
+        "source",
+        org.s_mid.id,
+        ["download"],
+    )
+    temporary = next(
+        v for v in body["via"] if v["principal_type"] == "temporary" and v["holder_type"] == "group"
+    )
+    assert (temporary["principal_id"], temporary["principal_name"]) == (None, None)
+    assert temporary["expires_at"] is not None and temporary["capabilities"] == ["download"]
+
+    # A super admin, and an admin whose authority covers the group, see it.
+    for viewer in (org.root, org.acme_manager):
+        shown = _client(session, viewer).get(_url(org.alice, org.s_mid)).json()
+        group = next(v for v in shown["via"] if v["principal_type"] == "group")
+        assert (group["principal_id"], group["principal_name"]) == (org.ops.id, "Ops")

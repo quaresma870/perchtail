@@ -211,18 +211,26 @@ function viaWho(via: AccessReportVia, formatTime: (iso: string) => string): stri
     case 'role':
       return `Role ${via.principal_name}`
     case 'group':
-      return `Group ${via.principal_name}`
+      return via.principal_name === null ? HIDDEN_GROUP : `Group ${via.principal_name}`
     case 'user':
       return 'Own grant'
     case 'temporary': {
-      const holder = via.holder_type === 'group' ? `group ${via.principal_name}` : via.principal_name
+      const holder =
+        via.holder_type !== 'group'
+          ? via.principal_name ?? ''
+          : via.principal_name === null
+            ? HIDDEN_GROUP.toLowerCase()
+            : `group ${via.principal_name}`
       const until = via.expires_at ? ` until ${formatTime(via.expires_at)}` : ''
       return `Temporary access (${holder})${until}`
     }
     default:
-      return via.principal_name
+      return via.principal_name ?? ''
   }
 }
+
+/** A group beyond the viewer's authority, which the server doesn't name. */
+export const HIDDEN_GROUP = "A group you can't manage"
 
 /** What gave an access: who (see `viaWho`) and the scope of its grant,
  * with a temporary grant's reason last. */

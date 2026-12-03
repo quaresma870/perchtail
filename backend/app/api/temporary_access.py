@@ -30,12 +30,12 @@ from sqlmodel import Session, select
 from app import system_settings
 from app.api.auth import get_current_active_user
 from app.api.groups import (
-    GROUP_BEYOND_AUTHORITY,
     OWN_ACCESS_REFUSED,
     is_member,
     require_changed_group_within_authority,
     require_changed_user_within_authority,
     require_grant_within_authority_of,
+    require_no_peer_admin_member,
     require_not_own_access,
     require_not_peer_admin,
     validate_grant_scope,
@@ -271,9 +271,11 @@ def _require_group_target(session: Session, actor: User, group_id: int) -> UserG
     if group is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=GROUP_NOT_FOUND)
     if not group_within_authority(session, actor, group):
-        raise forbidden(GROUP_BEYOND_AUTHORITY, reason=GROUP_BEYOND_REASON, user=actor)
+        # As for an id that doesn't exist, so the group can't be found out.
+        raise concealed(GROUP_NOT_FOUND, reason=GROUP_BEYOND_REASON, user=actor)
     if not actor.role.is_super_admin and is_member(session, group.id, actor.id):
         raise forbidden(OWN_ACCESS_REFUSED, reason="own_access", user=actor)
+    require_no_peer_admin_member(session, actor, group)
     return group
 
 
@@ -376,8 +378,12 @@ def revoke_temporary_access(
         holder = session.get(User, grant.user_id)
         if holder is not None:
             require_not_peer_admin(user, holder)
-    elif not user.role.is_super_admin and is_member(session, grant.group_id, user.id):
-        raise forbidden(OWN_ACCESS_REFUSED, reason="own_access", user=user)
+    else:
+        if not user.role.is_super_admin and is_member(session, grant.group_id, user.id):
+            raise forbidden(OWN_ACCESS_REFUSED, reason="own_access", user=user)
+        group = session.get(UserGroup, grant.group_id)
+        if group is not None:
+            require_no_peer_admin_member(session, user, group)
     record_temporary_revoked(session, actor_user_id=user.id, grant=grant, reason="revoked")
     session.delete(grant)
     session.commit()

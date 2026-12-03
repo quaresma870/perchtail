@@ -317,11 +317,12 @@ export type AccessReportPrincipalType = 'role' | 'group' | 'user' | 'temporary'
 /** What decided one access. A scope above the generator's own has no id
  * or name and `above_your_scope` set. `principal_name` is the role's or
  * group's name, the username for own grants, and for a temporary grant the
- * user or group it was given to (`holder_type`), with its end and reason. */
+ * user or group it was given to (`holder_type`), with its end and reason.
+ * A group beyond the viewer's authority has no id or name (both null). */
 export interface AccessReportVia {
   principal_type: AccessReportPrincipalType
-  principal_id: number
-  principal_name: string
+  principal_id: number | null
+  principal_name: string | null
   scope_type: ScopeType | 'super_admin'
   scope_id: number | null
   scope_name: string | null

@@ -368,11 +368,15 @@ class ViaEntry:
     grants, and for a temporary grant the name of whom it was given to:
     the user, or the group (`holder_type` says which). A temporary grant
     also carries when it ends and the reason it was given. `capabilities`
-    is what this principal gives on the source."""
+    is what this principal gives on the source.
+
+    A group beyond a delegated generator's authority (`_Scope.shown_groups`)
+    is never named: for it, or a temporary grant given to it, both
+    `principal_id` and `principal_name` are None; the rest is kept."""
 
     principal_type: str
-    principal_id: int
-    principal_name: str
+    principal_id: int | None
+    principal_name: str | None
     scope_type: str
     scope_id: int | None
     scope_name: str | None
@@ -480,10 +484,17 @@ class _Scope:
     """The generator's view of the organization: which sources the report
     covers, and how much of each source's place it may show."""
 
-    def __init__(self, snapshot: Snapshot, generator_principals: UserPrincipals) -> None:
+    def __init__(
+        self,
+        snapshot: Snapshot,
+        generator_principals: UserPrincipals,
+        shown_groups: set[int] | None = None,
+    ) -> None:
         self.snapshot = snapshot
         self.full = generator_principals.is_super_admin
         self.principals = generator_principals
+        # The groups a delegated generator may see by name (None: every one).
+        self.shown_groups = None if self.full else (shown_groups or set())
         self.ctx = FolderVisibilityContext(
             is_super_admin=self.full,
             folders_by_id=snapshot.folders,  # type: ignore[arg-type]
@@ -567,15 +578,22 @@ class _Scope:
             place = self._places[source.id] = self._place(source)
         return place
 
+    def group_shown(self, group_id: int) -> bool:
+        return self.shown_groups is None or group_id in self.shown_groups
+
     def via(self, source: _SourceRow, via: AccessVia) -> ViaEntry:
-        principal_name = ""
+        principal_id: int | None = via.principal_id
+        principal_name: str | None = ""
         holder_type: str | None = None
         reason: str | None = None
         if via.principal_type == PRINCIPAL_ROLE:
             role = self.snapshot.roles.get(via.principal_id)
             principal_name = role.name if role is not None else ""
         elif via.principal_type == PRINCIPAL_GROUP:
-            principal_name = self.snapshot.groups.get(via.principal_id, "")
+            if self.group_shown(via.principal_id):
+                principal_name = self.snapshot.groups.get(via.principal_id, "")
+            else:
+                principal_id = principal_name = None
         elif via.principal_type == PRINCIPAL_USER:
             principal_name = self.usernames.get(via.principal_id, "")
         elif via.principal_type == PRINCIPAL_TEMPORARY:
@@ -584,7 +602,10 @@ class _Scope:
                 reason = grant.reason
                 if grant.group_id is not None:
                     holder_type = PRINCIPAL_GROUP
-                    principal_name = self.snapshot.groups.get(grant.group_id, "")
+                    if self.group_shown(grant.group_id):
+                        principal_name = self.snapshot.groups.get(grant.group_id, "")
+                    else:
+                        principal_id = principal_name = None
                 else:
                     holder_type = PRINCIPAL_USER
                     principal_name = self.usernames.get(grant.user_id, "")
@@ -612,7 +633,7 @@ class _Scope:
             reason = None
         return ViaEntry(
             principal_type=via.principal_type,
-            principal_id=via.principal_id,
+            principal_id=principal_id,
             principal_name=principal_name,
             scope_type=via.scope_type,
             scope_id=scope_id,
@@ -623,6 +644,21 @@ class _Scope:
             expires_at=via.expires_at,
             reason=reason,
         )
+
+
+def _shown_groups(
+    session: Session, generator: User, snapshot: Snapshot, generator_role
+) -> set[int] | None:
+    """The groups a delegated generator sees by name, those within their
+    authority (as the Groups page); None for a super admin, who sees every
+    one."""
+    if generator_role.is_super_admin:
+        return None
+    return {
+        group.id
+        for group in session.exec(select(UserGroup)).all()
+        if group.id in snapshot.groups and group_within_authority(session, generator, group)
+    }
 
 
 def build_report(
@@ -637,7 +673,8 @@ def build_report(
     now = now or utcnow()
     snapshot = load_snapshot(session, now=now)
     generator_role = snapshot.roles[generator.role_id]
-    scope = _Scope(snapshot, snapshot.principals_of(generator.id, generator_role))
+    shown_groups = _shown_groups(session, generator, snapshot, generator_role)
+    scope = _Scope(snapshot, snapshot.principals_of(generator.id, generator_role), shown_groups)
 
     access_cache: dict[tuple[tuple, int], AccessDecision] = {}
 
@@ -682,15 +719,6 @@ def build_report(
         GlobalCapability.manage_users in (generator_role.global_capabilities or [])
     )
     inactive_before = now - timedelta(days=inactive_days)
-    # A delegated generator sees only the groups within their authority by
-    # name (as the Groups page); a super admin sees every one.
-    shown_groups: set[int] | None = None
-    if not scope.full:
-        shown_groups = {
-            group.id
-            for group in session.exec(select(UserGroup)).all()
-            if group.id in snapshot.groups and group_within_authority(session, generator, group)
-        }
 
     summary_cache: dict[tuple, tuple[list[AccessEntry], set[Capability], bool]] = {}
 
@@ -853,7 +881,8 @@ def source_explainer(
     now = now or utcnow()
     snapshot = load_snapshot(session, now=now)
     generator_role = snapshot.roles[generator.role_id]
-    scope = _Scope(snapshot, snapshot.principals_of(generator.id, generator_role))
+    shown_groups = _shown_groups(session, generator, snapshot, generator_role)
+    scope = _Scope(snapshot, snapshot.principals_of(generator.id, generator_role), shown_groups)
     source = next((row for row in snapshot.sources if row.id == source_id), None)
     if source is None or not scope.covers(source):
         return None
@@ -1115,12 +1144,17 @@ def _via_text(via: ViaEntry) -> str:
         where = f"{via.scope_type} above your scope"
     else:
         where = f"{via.scope_type} {via.scope_name or via.scope_id}"
+    name = HIDDEN_GROUP_TEXT if via.principal_name is None else via.principal_name
     if via.principal_type == PRINCIPAL_TEMPORARY:
-        holder = f"{via.holder_type} {via.principal_name}" if via.holder_type else "unknown"
+        holder = f"{via.holder_type} {name}" if via.holder_type else "unknown"
         # Above the generator's scope the reason is hidden (`_Scope.via`).
         reason = "" if via.above_your_scope else f" (reason: {via.reason or ''})"
         return f"temporary ({holder}) until {_iso(via.expires_at)}: {where}{reason}"
-    return f"{via.principal_type} {via.principal_name}: {where}"
+    return f"{via.principal_type} {name}: {where}"
+
+
+# How a group beyond the generator's authority is shown, unnamed.
+HIDDEN_GROUP_TEXT = "(a group you can't manage)"
 
 
 def _joined(values) -> str:

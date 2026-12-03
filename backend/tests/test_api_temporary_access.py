@@ -522,12 +522,16 @@ def test_a_user_or_group_beyond_the_admins_authority_gets_no_temporary_access(
         ).status_code
         == 403
     )
-    assert (
-        client.post(
-            "/temporary-access", json=_body(ScopeType.customer, org["a"].id, group=wide_group)
-        ).status_code
-        == 403
+    # A group beyond authority answers as a group that doesn't exist.
+    hidden = client.post(
+        "/temporary-access", json=_body(ScopeType.customer, org["a"].id, group=wide_group)
     )
+    missing = client.post(
+        "/temporary-access",
+        json=_body(ScopeType.customer, org["a"].id, group=wide_group)
+        | {"group_id": wide_group.id + 1000},
+    )
+    assert (hidden.status_code, hidden.json()) == (404, missing.json())
     assert _denials(session) == ["role_beyond_authority", "group_beyond_authority"]
     assert len(_rows(session)) == 1 and _changes(session) == []
 
@@ -1073,3 +1077,34 @@ def test_turning_it_off_names_at_most_ten_thousand_grants(session, real_app, org
     assert answer.status_code == 422, answer.text
     session.expire_all()
     assert system_settings.get_bool(session, "temporary_access_enabled") is True
+
+
+def test_only_a_super_admin_gives_or_revokes_temporary_access_for_a_group_with_a_peer_admin(
+    session, real_app, org
+):
+    """The peer-admin rule through a group: giving the group temporary
+    access would change what the peer holds."""
+    admin = _users_admin(session, org)
+    peer = _users_admin(session, org, grants=[(ScopeType.customer, org["a"].id, VIEW)])
+    group = _group(session, members=[peer])
+    client = _client(session, admin)
+    direct = _body(ScopeType.customer, org["a"].id, user=peer, caps=["download"])
+    assert client.post("/temporary-access", json=direct).status_code == 403
+
+    body = _body(ScopeType.customer, org["a"].id, group=group, caps=["download"])
+    assert client.post("/temporary-access", json=body).status_code == 403
+    grant = _temporary(
+        session,
+        group=group,
+        scope_type=ScopeType.customer,
+        scope_id=org["a"].id,
+        caps=VIEW,
+        expires_at=utcnow() + timedelta(hours=1),
+    )
+    assert client.delete(f"/temporary-access/{grant.id}").status_code == 403
+    assert _denials(session) == ["peer_admin", "peer_admin", "peer_admin"]
+    assert [row.id for row in _rows(session)] == [grant.id]
+
+    boss = _client(session, _user(session, super_admin=True))
+    assert boss.post("/temporary-access", json=body).status_code == 201
+    assert boss.delete(f"/temporary-access/{grant.id}").status_code == 204
