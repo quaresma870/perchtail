@@ -12,11 +12,12 @@ import { loadFixturePaths } from './fixture-paths'
 //   README_SCREENSHOTS=1 npx playwright test e2e/readme-screenshots.spec.ts
 //
 // SSH and SMB sources point at the e2e test servers. With README_HOST_NAMES
-// set, each of them uses its own name (web-01, web-02, files-01, files-02, edge-01)
-// as its host instead of 127.0.0.1, for when the machine running the
+// set, each of them uses its own name (web-01, web-02, files-01, app-01, files-02,
+// edge-01) as its host instead of 127.0.0.1, for when the machine running the
 // backend resolves those names to the test servers (in its /etc/hosts), so
 // the pictures show host names. The push-agent source has no agent
-// connected.
+// connected. No WinRM source: it would bring the deprecation warning to the
+// Sources page, and no picture shows a setup warning.
 
 test.skip(!process.env.README_SCREENSHOTS, 'only with README_SCREENSHOTS set')
 test.use({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
@@ -37,6 +38,8 @@ async function created(request: APIRequestContext, url: string, data: object): P
 }
 
 async function shoot(page: Page, name: string) {
+  // No setup warning in the picture.
+  await expect(page.locator('.system-warning')).toHaveCount(0)
   // No caret, hover or animation in the picture.
   await page.mouse.move(0, 0)
   await page.screenshot({ path: path.join(imagesDir, name), animations: 'disabled', caret: 'hide' })
@@ -101,18 +104,12 @@ async function screenshots(
     base_path: fixtures.smb.base_path,
     credential: { username: fixtures.smb.username, password: fixtures.smb.password },
   }
-  const winrm = {
-    protocol: 'winrm',
-    host: 'app-01',
-    base_path: 'C:\\Logs\\e2e-fixture',
-    credential: { username: 'svc-logs', password: 'unused-by-the-fake-connector' },
-  }
   const sources = [
     { name: 'web-01', customer_id: northwind, folder_id: production, ...ssh },
     { name: 'web-02', customer_id: northwind, folder_id: production, ...ssh },
     { name: 'db-01', customer_id: northwind, protocol: 'agent', host: 'db-01', base_path: '/var/log' },
     { name: 'files-01', customer_id: contoso, ...smb },
-    { name: 'app-01', customer_id: contoso, ...winrm },
+    { name: 'app-01', customer_id: contoso, ...smb },
     { name: 'files-02', customer_id: fabrikam, ...smb },
     { name: 'edge-01', customer_id: fabrikam, ...ssh },
   ]
@@ -161,6 +158,8 @@ async function screenshots(
   await expect(page.getByRole('heading', { level: 1, name: 'Sources' })).toBeVisible()
   await expect(page.getByRole('row', { name: /edge-01/ })).toBeVisible()
   await expect(page.getByText('Loading…', { exact: true })).toHaveCount(0)
+  // The Help button shows once the help index has loaded.
+  await expect(page.getByRole('button', { name: 'Help', exact: true })).toBeVisible()
   await shoot(page, 'screenshot-sources.png')
 
   // 2. The viewer: a log open, the find bar and Find all.
@@ -192,5 +191,16 @@ async function screenshots(
   await page.goto('/#/settings/explorer')
   await expect(page.getByRole('heading', { level: 1, name: 'Explorer and limits' })).toBeVisible()
   await expect(page.getByText('Loading…', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Help', exact: true })).toBeVisible()
   await shoot(page, 'screenshot-settings.png')
+
+  // 5. Help: the help panel open over Settings -> Sources, from its Help button.
+  await page.goto('/#/settings/sources')
+  await expect(page.getByRole('heading', { level: 1, name: 'Sources' })).toBeVisible()
+  await expect(page.getByText('Loading…', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Help', exact: true }).click()
+  const panel = page.locator('dialog.help-drawer')
+  await expect(panel.getByRole('heading', { level: 2, name: 'Sources' })).toBeVisible()
+  await expect(panel.locator('.help-html')).not.toBeEmpty()
+  await shoot(page, 'screenshot-help.png')
 }

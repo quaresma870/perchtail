@@ -80,6 +80,13 @@ for path, protocol in zip(args[::2], args[1::2]):
 PY
 $SUDO chown -R "$E2E_SSH_USER:$E2E_SSH_USER" "$SSH_ROOT" "$SMB_ROOT"
 $SUDO chmod 755 "$SSH_ROOT" "$SMB_ROOT"
+# The tests run as the user running this script, and some add their own
+# files to the SSH root (frontend/e2e/readme-screenshots.spec.ts writes a
+# demo app.log there): give that user's group write access to the folder.
+# sshd keeps reading it as $E2E_SSH_USER, and the files the tests write are
+# world-readable under the default umask.
+$SUDO chgrp "$(id -g)" "$SSH_ROOT"
+$SUDO chmod 775 "$SSH_ROOT"
 
 # --- sshd -----------------------------------------------------------------
 SSH_ETC="$E2E_DIR/ssh-etc"
