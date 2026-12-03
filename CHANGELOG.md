@@ -86,6 +86,7 @@ release ships (0.x releases may include breaking changes between minors).
 - Listing, opening or downloading from an archive that doesn't exist on a local-disk source answers 404 instead of a server error.
 - Renaming a customer to the name of another one answers 409 "Name already in use", as creating one does, instead of a server error.
 - With several large files opening at once, the progress of each now moves steadily (WinRM counts what has arrived, not only whole blocks), at most three open at a time with the others queued, and a file that hasn't started says so instead of showing 0 B.
+- **Scratch's disk filling up while a file is being prepared no longer answers a server error.** When the disk under `SCRATCH_DIR` (or the account's quota) runs out of space after a copy was let start, while a file is copied, extracted from an archive, redacted or an archive rebuilt for a redacted download, the request is answered 507 `scratch_full`, as when scratch is full before the copy starts, instead of 500; on a push agent source, a file the server can't write is no longer reported as the agent's answer not being redacted. What was written to scratch for it is deleted, and the log has `scratch.disk_full` (WARNING, with the operation and the source) instead of an error with a traceback. A folder ZIP already being sent is still cut short, as before.
 
 ### Security
 - Every read of a path that can't be read (missing, hidden by the rules, a link to a hidden target, or a folder asked for as a file) now gets the same 404 response.

@@ -1,3 +1,4 @@
+import errno
 import glob
 import os
 import re
@@ -280,6 +281,30 @@ class ScratchFullError(Exception):
         super().__init__(message)
         self.message = message
         self.reason = reason
+
+
+# A write that found the disk (or the user's quota) full. EDQUOT is missing
+# on some platforms.
+DISK_FULL_ERRNOS = frozenset(
+    code for code in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if code is not None
+)
+
+
+def is_disk_full(exc: BaseException) -> bool:
+    """Whether `exc` is a write that ran out of disk space or quota, as when
+    scratch fills up while a file is copied, extracted, redacted or rebuilt
+    there, after ensure_room let the copy start."""
+    return isinstance(exc, OSError) and exc.errno in DISK_FULL_ERRNOS
+
+
+def disk_full_error() -> ScratchFullError:
+    """The 507 answered for a copy cut short by a full disk: the same answer
+    as a copy refused before it started (`scratch_full`)."""
+    return ScratchFullError(
+        "The server's disk ran out of space while it prepared the file, so it can't be "
+        "served right now. Try again later; an administrator may need to free some space.",
+        reason="scratch_full",
+    )
 
 
 def min_free_bytes(total_bytes: int) -> int:
