@@ -305,7 +305,7 @@ Migrations aren't undone with their data. What is lost: sources, rules, users, a
 ## Upgrading to 1.0.0
 
 - **Sessions unused for an hour end** (**End unused sessions after**, Settings → Sign-in security, 60 minutes on every install). 0 keeps the old behaviour.
-- **MFA for every local account** stays off on upgraded installs; the settings pages remind you until a super admin turns it on.
+- **MFA for every local account** stays off on upgraded installs; Settings → Sign-in security reminds you until a super admin turns it on.
 - **A weak `CREDENTIAL_ENCRYPTION_KEY` stops PerchTail** (`CREDENTIAL_KEY_REFUSE_WEAK` defaults to `true`). If 0.7 warned about it (`startup.weak_credential_encryption_key` in the log, or "CREDENTIAL_ENCRYPTION_KEY is weaker than recommended." on the settings pages), rotate it with `python -m app.rotate_credential_key` before upgrading ([credential-key-rotation.md](credential-key-rotation.md), commands in [troubleshooting.md](troubleshooting.md#perchtail-doesnt-start-weak-credential-key)), or set `CREDENTIAL_KEY_REFUSE_WEAK=false` meanwhile. If your `.env` still sets `CREDENTIAL_KEY_REFUSE_WEAK=false`, remove the line once the key is strong.
 - **Alert webhooks need `https://`** when created or changed. Existing `http://` ones keep sending, flagged in the alerts list and logged `alert.webhook_insecure`: move them to `https://` (a TLS proxy for HTTP-only receivers).
 - **A `.zip` with more than 50,000 entries can't be read** ("This archive can't be read…"): split it, and [upgrade agents](#upgrading-push-agents) too.
