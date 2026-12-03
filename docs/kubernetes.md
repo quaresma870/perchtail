@@ -41,6 +41,19 @@ kubectl -n perchtail create secret generic perchtail-key \
 
 Without a key, `helm install` stops and says how. `credentialEncryptionKey.value` also works, but puts the key in your values.
 
+The pod reads the key when it starts. After changing the Secret, for example to rotate the key ([credential-key-rotation.md](credential-key-rotation.md)), restart it: `kubectl -n perchtail rollout restart deployment/<release>`.
+
+Secrets don't go in `env`, whose values anyone who can read the Deployment sees: the chart refuses `DATABASE_URL`, `CREDENTIAL_ENCRYPTION_KEY` and `BACKUP_ENCRYPTION_KEY` there. Use `database.existingSecret`, `credentialEncryptionKey.existingSecret` and, for `BACKUP_ENCRYPTION_KEY`, an `extraEnv` entry with `valueFrom.secretKeyRef`:
+
+```yaml
+extraEnv:
+  - name: BACKUP_ENCRYPTION_KEY
+    valueFrom:
+      secretKeyRef:
+        name: perchtail-backup-key
+        key: backup-encryption-key
+```
+
 <!-- private -->
 Why the chart doesn't generate a key: one generated at install time would be generated again by the next `helm template` or GitOps sync, and nothing encrypted could be read any more. With `credentialEncryptionKey.value` the chart stores the key in a Secret of its own; prefer an existing Secret.
 <!-- /private -->
@@ -239,10 +252,17 @@ The restore needs PerchTail stopped (it takes the instance lock), so it runs in 
                secretKeyRef:
                  name: perchtail-key
                  key: credential-encryption-key
+           # With a backup key of its own, from its Secret, as the Deployment
+           # has it; never as a plain value:
+           # - name: BACKUP_ENCRYPTION_KEY
+           #   valueFrom:
+           #     secretKeyRef:
+           #       name: perchtail-backup-key
+           #       key: backup-encryption-key
            # On PostgreSQL, DATABASE_URL from database.existingSecret (and the
            # CA's volume, if the URL names one), as the Deployment has it.
-           # Add BACKUP_ENCRYPTION_KEY, and any env or extraEnv entry of your
-           # values that changes a path, as the Deployment has them.
+           # Add any env or extraEnv entry of your values that changes a path,
+           # as the Deployment has them.
          securityContext:
            readOnlyRootFilesystem: true
            allowPrivilegeEscalation: false

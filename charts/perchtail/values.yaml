@@ -70,7 +70,11 @@ tmp:
 
 # Plain settings, as environment variables (docs/configuration.md), for
 # example PUBLIC_BASE_URL, TRUSTED_PROXIES or LOG_LEVEL. SESSION_COOKIE_SECURE
-# keeps the app's default (true): serve PerchTail over HTTPS.
+# keeps the app's default (true): serve PerchTail over HTTPS. The schema
+# refuses DATABASE_URL, CREDENTIAL_ENCRYPTION_KEY and BACKUP_ENCRYPTION_KEY
+# here, where anyone who can read the Deployment would see them: use
+# database.existingSecret, credentialEncryptionKey.existingSecret and, for
+# BACKUP_ENCRYPTION_KEY, an extraEnv entry with valueFrom.secretKeyRef.
 env: {}
   # PUBLIC_BASE_URL: https://perchtail.example.com
   # TRUSTED_PROXIES: 10.244.0.0/16
