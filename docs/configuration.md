@@ -436,7 +436,7 @@ Applies to local accounts whenever a password is set (own change, first sign-in,
 | `password_required_classes` | **Character classes required** | `0` (off) | `0` (off) to `4` (all 4) | How many of lowercase, uppercase, digit and symbol a password must contain. |
 | `password_history` | **Don't reuse the last N passwords (0 = off)** | `0` | 0 to 24 | Refuses the current password and the ones before it, N in all. Lowering it deletes hashes no longer needed at once. |
 | `password_max_age_days` | **Expire after N days (0 = never)** | `0` | 0 to 3650 | After this many days, a password must be changed. |
-| `password_reject_simple` | **Reject passwords that are too simple (repeats, sequences, keyboard runs, the username)** | on | on, off | Refuses repeats, sequences, keyboard runs, too few different characters, the username or email with small changes, and common or leaked passwords from a list shipped with PerchTail (entries of 8 characters or more, no network request). |
+| `password_reject_simple` | **Reject passwords that are too simple (repeats, sequences, keyboard runs, the username)** | on | on, off | Refuses repeats, sequences, keyboard runs, too few different characters, the username or email with small changes, and common or leaked passwords from a list shipped with PerchTail (entries of 8 characters or more, no network request), also with digits or symbols added at either end (`Password1234!`). |
 | `password_reject_personal` | **Reject passwords containing the username, email or name** | on | on, off | Refuses passwords containing the user's username, email or name. |
 
 <!-- private -->

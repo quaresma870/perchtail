@@ -45,6 +45,27 @@ def test_a_common_or_leaked_password_is_refused_in_any_case(password):
     assert str(refused.value).startswith("Too simple")
 
 
+@pytest.mark.parametrize(
+    "password", ["Password1234!", "!password1234", "Password1234!!", "qwerty123456?"]
+)
+def test_a_common_password_with_decoration_at_its_ends_is_refused(password):
+    with pytest.raises(PasswordPolicyError) as refused:
+        check_password(password, PasswordPolicy())
+    assert refused.value.rule == "common"
+
+
+def test_long_random_passwords_are_never_refused_as_common():
+    import random
+    import string
+
+    generator = random.Random(20261203)  # the same 20 passwords on every run
+    alphabet = string.ascii_letters + string.digits + string.punctuation
+    for _ in range(20):
+        length = generator.randint(16, 32)
+        password = "".join(generator.choice(alphabet) for _ in range(length))
+        check_password(password, PasswordPolicy(reject_personal=False))
+
+
 def test_the_common_list_is_shipped_and_only_has_long_entries():
     common = password_policy.common_passwords()
     assert len(common) > 30_000

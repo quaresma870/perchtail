@@ -812,9 +812,17 @@ def browse(
         bool(path) and not refresh and system_settings.get_bool(session, "audit_folder_listings")
     )
     with get_limiter().connector(current_limits(session), source.id):
-        entries, truncated, cut_by = _browse(
-            source, path, refresh, all_members, user, session, limit
-        )
+        try:
+            entries, truncated, cut_by = _browse(
+                source, path, refresh, all_members, user, session, limit
+            )
+        except ArchiveUnreadableRefused as exc:
+            # An archive that can't be listed (damaged, or past its entry
+            # limit), on the server or on the agent: audited as the other
+            # refused reads of a listing are, as when one of its files is
+            # opened or downloaded.
+            _audit_browse_refusal(session, user, source, path, exc.reason)
+            raise
     if audit_listing:
         # A folder below the root (or inside an archive) that was listed:
         # what someone looked through, not only what they opened. The
@@ -1420,6 +1428,34 @@ def _audit_refusal(
     context = request_context.current()
     if context is not None:
         context.denial_handled = True
+
+
+def _audit_browse_refusal(
+    session: Session, user: User, source: Source, path: str, reason: str
+) -> None:
+    """A listing refused for what the source holds (an archive that can't
+    be read), recorded as `access.denied` with `reason` and the path, the
+    way app/api/errors.py records the other refused reads of a listing."""
+    record_audit_event(
+        session,
+        user_id=user.id,
+        action="access.denied",
+        target_type="source",
+        target_id=source.id,
+        metadata={"attempted": f"GET {router.prefix}/browse", "reason": reason, "path": path},
+    )
+    end_transaction(session)
+    context = request_context.current()
+    if context is not None:
+        context.denial_handled = True
+    logger.warning(
+        "access.denied",
+        user_id=user.id,
+        attempted=f"GET {router.prefix}/browse",
+        target_type="source",
+        target_id=source.id,
+        reason=reason,
+    )
 
 
 def _resolve_content_audited(
