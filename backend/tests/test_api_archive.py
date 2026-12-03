@@ -1455,6 +1455,14 @@ def test_a_corrupt_archive_is_refused_alike_when_browsed_and_when_a_member_is_op
     assert (browsed.status_code, browsed.json()) == (opened.status_code, opened.json())
     event = session.exec(select(AuditLog).where(AuditLog.action == "file.open_denied")).one()
     assert event.event_metadata["reason"] == "archive_unreadable"
+    # The listing refused is audited too, once.
+    [denied] = session.exec(select(AuditLog).where(AuditLog.action == "access.denied")).all()
+    assert (denied.target_type, denied.target_id) == ("source", source.id)
+    assert {k: denied.event_metadata[k] for k in ("attempted", "reason", "path")} == {
+        "attempted": "GET /sources/{source_id}/browse",
+        "reason": "archive_unreadable",
+        "path": name,
+    }
 
 
 def _long_name_tar(tar_format: int) -> bytes:

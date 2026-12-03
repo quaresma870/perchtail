@@ -919,6 +919,12 @@ def test_an_archive_the_agent_cant_list_is_refused_as_on_the_server(session, age
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["error_code"] == "archive_unreadable"
     assert _kinds(agent) == ["list_archive"]
+    [denied] = session.exec(select(AuditLog).where(AuditLog.action == "access.denied")).all()
+    assert {k: denied.event_metadata[k] for k in ("attempted", "reason", "path")} == {
+        "attempted": "GET /sources/{source_id}/browse",
+        "reason": "archive_unreadable",
+        "path": "broken.zip",
+    }
 
 
 @pytest.mark.parametrize(

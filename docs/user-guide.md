@@ -195,7 +195,7 @@ Until the start is loaded, line numbers, **Go to line** and Copy lines are off (
 - The line numbers are hidden because the lines aren't counted from the start of the file. Find, Find all, highlights, bookmarks and the next and previous problem work on what is loaded. Tail goes on from the end. **Reload** reads the end again.
 <!-- /private -->
 
-When opening a whole file takes more than a second, a bar shows its progress (for example "128 MB of 300 MB", or "128 MB" when the size isn't known) and **Cancel**. It may say "Waiting for the source…", "Redacting…", "Finishing…" and "Receiving…". At most three files are opened whole at once per browser tab; the others show "Queued" and wait their turn. Cancel stops the read on the source (or takes a queued file out of the queue).
+When opening a whole file takes more than a second, a bar shows its progress (for example "128 MB of 300 MB", or "128 MB" when the size isn't known, as on a push agent source, whose agent says the size only once it has sent the file) and **Cancel**. It may say "Waiting for the source…", "Redacting…", "Finishing…" and "Receiving…". At most three files are opened whole at once per browser tab; the others show "Queued" and wait their turn. Cancel stops the read on the source (or takes a queued file out of the queue).
 
 <!-- private -->
 - The bar shows the file's name and source. The size isn't known when the source didn't give it, as with a push agent. "Waiting for the source…" is before the first byte arrives, "Redacting…" while redaction runs on what was copied, "Finishing…" when the copy is over on the server but the file hasn't started reaching the browser, "Receiving…" while the browser downloads it.

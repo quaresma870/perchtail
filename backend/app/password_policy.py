@@ -12,7 +12,8 @@ over the network:
   (qwerty, asdfgh, 1qaz2wsx) and repeated characters;
 - too few distinct characters for its length;
 - the username or email, give or take case and digits or symbols added;
-- on the list of common passwords.
+- on the list of common passwords, as it is or once the digits and symbols
+  at its ends are taken off.
 
 A password never contains "perchtail", nor any of the words in the
 `password_context_words` setting (the organization's name, for example),
@@ -226,6 +227,21 @@ def _strip_decoration(password: str) -> str:
     return password.lower().strip(string.digits + string.punctuation + " ")
 
 
+def _is_common(password: str) -> bool:
+    """On the list of common passwords as it is, or once the decoration at
+    its ends is taken off: symbols only (Qwerty123456? -> qwerty123456,
+    whose digits are part of the listed password), or digits and symbols
+    (Password2024! -> password). Only the ends: a long random password
+    stays long and random, so it never matches by chance."""
+    listed = common_passwords()
+    lowered = password.lower()
+    return (
+        lowered in listed
+        or lowered.strip(string.punctuation + " ") in listed
+        or _strip_decoration(password) in listed
+    )
+
+
 def check_password(
     password: str, policy: PasswordPolicy, *, user_identifiers: Sequence[str] = ()
 ) -> None:
@@ -258,7 +274,7 @@ def check_password(
             raise PasswordPolicyError(
                 "few_distinct", "Too simple: it uses too few different characters."
             )
-        if password.lower() in common_passwords():
+        if _is_common(password):
             raise PasswordPolicyError(
                 "common", "Too simple: it's one of the most common or leaked passwords."
             )
