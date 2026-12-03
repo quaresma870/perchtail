@@ -507,8 +507,8 @@ def test_regenerate_agent_token_returns_plaintext_once(session, admin_client):
 def test_the_editor_checks_an_agent_base_path_as_the_import_does(session, admin_client):
     """An agent's base path goes through the same check as the import's
     (config_transfer, _validate_base_path): trimmed, and refused with
-    control characters, so what the editor saves can be exported and
-    imported again."""
+    control characters (422, as every text field of the request), so what
+    the editor saves can be exported and imported again."""
     customer = _make_customer(session)
     payload = {
         "name": "agent01",
@@ -518,8 +518,8 @@ def test_the_editor_checks_an_agent_base_path_as_the_import_does(session, admin_
         "base_path": "/var/log\a",
     }
     refused = admin_client.post("/sources", json=payload)
-    assert refused.status_code == 400
-    assert "control characters" in refused.json()["detail"]
+    assert refused.status_code == 422
+    assert "control characters" in refused.json()["detail"][0]["msg"]
 
     created = admin_client.post("/sources", json={**payload, "base_path": "  /var/log/app  "})
     assert created.status_code == 201, created.text
@@ -528,8 +528,8 @@ def test_the_editor_checks_an_agent_base_path_as_the_import_does(session, admin_
     changed = admin_client.patch(
         f"/sources/{created.json()['id']}", json={"base_path": "/var/log/other\x1b"}
     )
-    assert changed.status_code == 400
-    assert "control characters" in changed.json()["detail"]
+    assert changed.status_code == 422
+    assert "control characters" in changed.json()["detail"][0]["msg"]
     trimmed = admin_client.patch(
         f"/sources/{created.json()['id']}", json={"base_path": " /var/log/other "}
     )

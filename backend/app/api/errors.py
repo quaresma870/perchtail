@@ -280,6 +280,8 @@ async def read_cancelled(request: Request, exc: FetchCancelledError) -> JSONResp
 _SQLITE_INTEGER_OVERFLOW = "too large to convert to SQLite INTEGER"
 # PostgreSQL's numeric_value_out_of_range: its INTEGER columns hold 32 bits.
 _POSTGRESQL_OUT_OF_RANGE = "22003"
+# psycopg's refusal of text with NUL (0x00), raised before the statement is sent.
+_POSTGRESQL_NUL = "cannot contain NUL"
 
 
 async def integer_out_of_range(request: Request, exc: OverflowError) -> JSONResponse:
@@ -294,10 +296,26 @@ async def integer_out_of_range(request: Request, exc: OverflowError) -> JSONResp
 async def database_value_out_of_range(request: Request, exc: DataError) -> JSONResponse:
     # The same on PostgreSQL (#306), whose INTEGER columns already refuse a
     # number from 2**31 up: the database answers numeric_value_out_of_range.
-    # Any other data error stays a 500.
+    # Text with NUL, which PostgreSQL can't store and psycopg refuses before
+    # sending, is invalid input too. Any other data error stays a 500.
+    if _POSTGRESQL_NUL in str(exc.orig):
+        return _nul_in_text(request)
     if getattr(exc.orig, "sqlstate", None) != _POSTGRESQL_OUT_OF_RANGE:
         raise exc
     return _out_of_range(request)
+
+
+def _nul_in_text(request: Request) -> JSONResponse:
+    route = request.scope.get("route")
+    logger.warning(
+        "api.nul_in_text",
+        method=request.method,
+        # The route's template, not the URL: no values from the request.
+        path=getattr(route, "path", None),
+    )
+    return JSONResponse(
+        status_code=422, content={"detail": "Text in the request contains a NUL character"}
+    )
 
 
 def _out_of_range(request: Request) -> JSONResponse:

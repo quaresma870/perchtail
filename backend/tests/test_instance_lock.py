@@ -12,10 +12,12 @@ from pathlib import Path
 
 import pytest
 from app import instance_lock
+from app import scheduler as scheduler_module
 from app.config import Settings
 from app.instance_lock import InstanceLockHeldError
 from app.schema_version import database_revision, is_known_revision
 from app.version import APP_VERSION
+from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import create_engine
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -201,3 +203,45 @@ def test_database_revision_and_is_known_revision(tmp_path):
         assert is_known_revision(None)
     finally:
         fresh.dispose()
+
+
+def test_losing_the_database_lock_pauses_every_job_but_the_lock_check(monkeypatch):
+    """Once another instance holds the database lock, this one stops running
+    alerts, webhooks, backups and purges beside it; the lock check goes on."""
+    jobs = BackgroundScheduler()
+    jobs.add_job(lambda: None, "interval", minutes=1, id="alert_pass")
+    jobs.add_job(lambda: None, "interval", minutes=5, id="backup")
+    jobs.add_job(lambda: None, "interval", minutes=1, id=instance_lock.DATABASE_LOCK_CHECK_JOB)
+    jobs.start()
+    monkeypatch.setattr(scheduler_module, "scheduler", jobs)
+    monkeypatch.setattr(instance_lock, "_lock_lost", False)
+    events = []
+    monkeypatch.setattr(
+        instance_lock,
+        "logger",
+        type(
+            "L",
+            (),
+            {"__getattr__": lambda self, level: lambda e, **f: events.append((level, e, f))},
+        )(),
+    )
+
+    def taken(engine):
+        raise instance_lock.DatabaseLockHeldError({"host": "other", "pid": 1})
+
+    monkeypatch.setattr(instance_lock, "acquire_database", taken)
+    lock = instance_lock.DatabaseLock(None, None)
+    monkeypatch.setattr(lock, "_still_held", lambda: False)
+    try:
+        lock.check()
+        assert instance_lock.database_lock_lost()
+        assert jobs.get_job("alert_pass").next_run_time is None
+        assert jobs.get_job("backup").next_run_time is None
+        assert jobs.get_job(instance_lock.DATABASE_LOCK_CHECK_JOB).next_run_time is not None
+        assert [event for _level, event, _fields in events] == [
+            "database.instance_lock_lost",
+            "database.scheduled_jobs_paused",
+        ]
+        assert events[1][2]["jobs"] == ["alert_pass", "backup"]
+    finally:
+        jobs.shutdown(wait=False)

@@ -35,7 +35,7 @@ Answers `200 {"status": "ready"}`, or `503 {"status": "not_ready", "failed": [..
 - `database`: an insert rolled back at once; it gives up after 2 seconds, so a locked database, a read-only database or a PostgreSQL standby fails fast.
 - `data_dir`: a temporary file written and removed in `DATA_DIR`; a full disk or read-only mount fails it.
 - `scheduler`: the background job scheduler runs.
-- `database_lock`: PostgreSQL only, listed only once it has failed: another instance took the database's one-instance lock after this one lost its connection (`database.instance_lock_lost`). It stays failed until this instance is restarted.
+- `database_lock`: PostgreSQL only, listed only once it has failed: another instance took the database's one-instance lock after this one lost its connection (`database.instance_lock_lost`). It stays failed, with this instance's scheduled jobs paused, until this instance is restarted.
 
 It returns nothing else. It needs the same authorization as `/healthz` ([Who may call them](#who-may-call-them)): an orchestrator that can't send the token belongs in `PROBE_ALLOWED_NETWORKS`.
 <!-- private -->
@@ -212,6 +212,7 @@ PerchTail logs JSON lines to stdout and to `LOG_DIR` (see the README); the `even
 | `startup.instance_lock_held` | critical | Another PerchTail process uses the same `DATA_DIR` (or, with `lock` `database`, the same PostgreSQL database); startup or `alembic upgrade` refuses without touching the database. `holder_host`, `holder_pid`, `holder_version` and `holder_started_at` name it; with `lock` `database`, `holder_host` is its client address, `holder_pid` its server process, and there is no `holder_version`. |
 | `database.instance_lock_reacquired` | warning | PostgreSQL: the connection holding the one-instance lock was lost and the lock was taken again on a new one. |
 | `database.instance_lock_lost` | critical | PostgreSQL: another instance took the lock after this one lost its connection (`holder_*` describe it). `/readyz` fails with `database_lock` until restart. Stop one of the two. |
+| `database.scheduled_jobs_paused` | critical | PostgreSQL: right after `database.instance_lock_lost`, this instance paused every scheduled job but `database_lock_check` (`jobs` lists them), so alerts, backups and purges don't run twice. They stay paused until restart. |
 | `startup.database_version_unsupported` | critical | PostgreSQL older than 18 (`server_version_num`): startup and `alembic upgrade` refuse. |
 | `startup.database_encoding_unsupported` | critical | The PostgreSQL database isn't UTF8 (`server_encoding`): startup and `alembic upgrade` refuse. Recreate it with `ENCODING 'UTF8'` ([configuration.md](configuration.md#postgresql)). |
 | `startup.database_tls_not_verified` | critical, warning with `DATABASE_REQUIRE_VERIFIED_TLS=false` | The PostgreSQL database isn't on this host (`host`) and its certificate isn't verified (`sslmode`). Startup and `alembic upgrade` refuse unless `DATABASE_REQUIRE_VERIFIED_TLS=false`. Add `sslmode=verify-full` and `sslrootcert` to `DATABASE_URL`. |

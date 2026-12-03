@@ -242,8 +242,9 @@ class DatabaseLock:
         the session and its lock while the pool reconnects everything else;
         then it takes the lock again on a new connection (WARNING
         database.instance_lock_reacquired), or, when another process has
-        taken it meanwhile, logs CRITICAL database.instance_lock_lost and
-        keeps GET /readyz failing until the process ends. An unreachable
+        taken it meanwhile, logs CRITICAL database.instance_lock_lost, pauses
+        every other scheduled job (pause_jobs_after_lock_lost) and keeps GET
+        /readyz failing until the process ends. An unreachable
         server raises, so the job's run is recorded as failed and it tries
         again next time."""
         global _lock_lost
@@ -266,6 +267,7 @@ class DatabaseLock:
                     hint="another PerchTail instance took this database's lock; "
                     "this one is not ready until it is stopped",
                 )
+                pause_jobs_after_lock_lost()
                 return
             self._connection, fresh._connection = fresh._connection, None
             logger.warning(
@@ -327,6 +329,31 @@ def acquire_database(target: Engine) -> DatabaseLock | None:
 DATABASE_LOCK_CHECK_INTERVAL = timedelta(minutes=1)
 
 
+DATABASE_LOCK_CHECK_JOB = "database_lock_check"
+
+
+def pause_jobs_after_lock_lost() -> None:
+    """Pauses every scheduled job but database_lock_check, once another
+    instance holds the database lock: alerts, webhooks, backups, purges and
+    index passes would otherwise run twice, once in each instance. The
+    jobs stay paused until the process ends (logged as CRITICAL
+    database.scheduled_jobs_paused); database_lock_check keeps running."""
+    from app import scheduler as scheduler_module  # deferred: tests replace it
+
+    jobs = scheduler_module.scheduler
+    paused = []
+    for job in jobs.get_jobs():
+        if job.id == DATABASE_LOCK_CHECK_JOB:
+            continue
+        jobs.pause_job(job.id)
+        paused.append(job.id)
+    logger.critical(
+        "database.scheduled_jobs_paused",
+        jobs=sorted(paused),
+        hint="the database lock is held by another instance; restart this one once it is stopped",
+    )
+
+
 def register_database_lock_check(scheduler, lock: DatabaseLock | None) -> None:
     """The database_lock_check job, only when a database lock is held
     (PostgreSQL)."""
@@ -336,7 +363,7 @@ def register_database_lock_check(scheduler, lock: DatabaseLock | None) -> None:
 
     register(
         scheduler,
-        "database_lock_check",
+        DATABASE_LOCK_CHECK_JOB,
         "Database instance lock check",
         lock.check,
         DATABASE_LOCK_CHECK_INTERVAL,

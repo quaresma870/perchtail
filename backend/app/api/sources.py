@@ -20,6 +20,7 @@ from app.alerts import drop_scoped_alerts, forget_source
 from app.api.archive import SOURCE_DISABLED
 from app.api.auth import get_current_active_user
 from app.api.routing import ReleasingRoute
+from app.api.text_fields import MultiLineText, SingleLineText
 from app.audit import record_audit_event
 from app.auth.models import AuditLog, Capability, GlobalCapability, ScopeType, User
 from app.auth.rbac import (
@@ -85,8 +86,8 @@ _MAX_CA_PEM = 64 * 1024
 
 
 class SourceRootModel(BaseModel):
-    label: str
-    path: str
+    label: SingleLineText
+    path: SingleLineText
 
 
 class AgentConnectionReplaced(BaseModel):
@@ -164,19 +165,19 @@ class SourcePublic(BaseModel):
 
 
 class SourceCreate(BaseModel):
-    name: str
+    name: SingleLineText
     customer_id: int | None = None
     folder_id: int | None = None
     protocol: Protocol
-    host: str
+    host: SingleLineText
     port: int | None = None
-    base_path: str
+    base_path: SingleLineText
     # Two or more folders read by one source (#161); see app/source_roots.py.
     # When given, base_path is ignored and the first root's path is used.
     roots: list[SourceRootModel] | None = None
     winrm_scheme: Literal["https", "http"] | None = None
-    winrm_configuration: str | None = None
-    tls_ca_pem: str | None = Field(default=None, max_length=_MAX_CA_PEM)
+    winrm_configuration: SingleLineText | None = None
+    tls_ca_pem: MultiLineText | None = Field(default=None, max_length=_MAX_CA_PEM)
     # SMB only: signing required by default, encryption off.
     smb_require_signing: bool = True
     smb_encrypt: bool = False
@@ -188,19 +189,19 @@ class SourceCreate(BaseModel):
 
 
 class SourceUpdate(BaseModel):
-    name: str | None = None
+    name: SingleLineText | None = None
     customer_id: int | None = None
     folder_id: int | None = None
-    host: str | None = None
+    host: SingleLineText | None = None
     port: int | None = None
-    base_path: str | None = None
+    base_path: SingleLineText | None = None
     # [] or a single entry turns a multi-root source back into a plain one.
     roots: list[SourceRootModel] | None = None
     winrm_scheme: Literal["https", "http"] | None = None
     # "" goes back to the WinRS shell.
-    winrm_configuration: str | None = None
+    winrm_configuration: SingleLineText | None = None
     # "" removes the CA certificate.
-    tls_ca_pem: str | None = Field(default=None, max_length=_MAX_CA_PEM)
+    tls_ca_pem: MultiLineText | None = Field(default=None, max_length=_MAX_CA_PEM)
     smb_require_signing: bool | None = None
     smb_encrypt: bool | None = None
     enabled: bool | None = None

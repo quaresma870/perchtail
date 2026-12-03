@@ -5,6 +5,7 @@ from sqlmodel import Session, select
 
 from app.api.auth import get_current_active_user
 from app.api.routing import ReleasingRoute
+from app.api.text_fields import SingleLineText
 from app.audit import record_audit_event
 from app.audit_labels import audit_labels
 from app.auth.models import (
@@ -69,19 +70,19 @@ class RolePublic(BaseModel):
 
 
 class RoleCreate(BaseModel):
-    name: str
+    name: SingleLineText
     is_super_admin: bool = False
     global_capabilities: list[GlobalCapability] = []
 
 
 class RoleUpdate(BaseModel):
-    name: str | None = None
+    name: SingleLineText | None = None
     is_super_admin: bool | None = None
     global_capabilities: list[GlobalCapability] | None = None
 
 
 class DuplicateRoleRequest(BaseModel):
-    name: str | None = None
+    name: SingleLineText | None = None
 
 
 class RoleGrantPublic(BaseModel):

@@ -3,6 +3,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -49,10 +50,29 @@ def normalize_database_url(url: str) -> str:
     return url
 
 
+def _user_part_up_to_last_at(url: str) -> str:
+    """The URL with its user part re-encoded when that part holds more than
+    one @: the user name kept, the password replaced. Other URLs unchanged."""
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        return url
+    before_query = rest.split("?", 1)[0]
+    at = before_query.rfind("@")
+    if at < 0 or "@" not in before_query[:at]:
+        return url
+    user = before_query[:at].split(":", 1)[0]
+    if "@" in user:
+        user = ""
+    return f"{scheme}://{quote(user, safe='')}:hidden@{rest[at + 1:]}"
+
+
 def redacted_database_url(url: str) -> str:
     """The URL as it may be logged or shown: without the password, in the
     user part or in the query. A URL that can't be parsed is not shown at
-    all, since where its password is can't be told."""
+    all, since where its password is can't be told. Everything before the
+    last @ of the authority is the user part, so a password with an @ that
+    isn't encoded as %40 is hidden whole."""
+    url = _user_part_up_to_last_at(url)
     try:
         parsed = make_url(url)
     except ArgumentError:
