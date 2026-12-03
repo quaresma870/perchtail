@@ -86,7 +86,16 @@
     "env": {
       "type": "object",
       "additionalProperties": { "type": ["string", "number", "boolean"] },
-      "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+      "description": "Plain environment variables. Secrets don't belong here: use database.existingSecret for DATABASE_URL, credentialEncryptionKey.existingSecret for CREDENTIAL_ENCRYPTION_KEY, and an extraEnv entry with valueFrom.secretKeyRef for BACKUP_ENCRYPTION_KEY.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+        "not": { "enum": ["DATABASE_URL", "CREDENTIAL_ENCRYPTION_KEY", "BACKUP_ENCRYPTION_KEY"] }
+      },
+      "properties": {
+        "DATABASE_URL": { "const": "not here: use database.existingSecret" },
+        "CREDENTIAL_ENCRYPTION_KEY": { "const": "not here: use credentialEncryptionKey.existingSecret" },
+        "BACKUP_ENCRYPTION_KEY": { "const": "not here: use an extraEnv entry with valueFrom.secretKeyRef" }
+      }
     },
     "extraEnv": { "type": "array", "items": { "type": "object" } },
     "extraEnvFrom": { "type": "array", "items": { "type": "object" } },
