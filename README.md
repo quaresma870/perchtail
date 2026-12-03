@@ -343,7 +343,7 @@ What each guide covers:
 - monitoring.md — the liveness and readiness probes and who may call them, the detailed health endpoint and its token, Prometheus `/metrics`, the Zabbix 7.0 and 8.0 templates, and the log events worth alerting on
 - credential-key-rotation.md — rotating `CREDENTIAL_ENCRYPTION_KEY` without losing access to what's already encrypted
 - high-availability.md — whether and how to run PerchTail behind a load balancer or on Kubernetes, and what lives in the process
-- sizing.md — the hardware profiles and how they are measured with the load-test kit in `loadtest/` (its figures are still to be measured)
+- sizing.md — CPU, memory and disks to give one instance for up to 10, 50 and about 60 people at once, and what drives each
 - troubleshooting.md — troubleshooting and FAQ
 - security-model.md — the trust boundaries, who can do what (capabilities, grants and the rule that administrators never widen access), sign-in, sessions and browser protections, keys and encryption, connections to sources, and what PerchTail expects from its environment
 - hardening.md — a production checklist: keys, reverse proxy and TLS, `TRUSTED_PROXIES`, outbound connections, file permissions, NTP, sources, emergency accounts, MFA, monitoring and backups

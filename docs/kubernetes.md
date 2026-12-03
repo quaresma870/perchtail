@@ -128,10 +128,10 @@ All values, with comments: [`values.yaml`](../charts/perchtail/values.yaml); `va
 | `extraVolumes`, `extraVolumeMounts` | none | Extra volumes, e.g. the PostgreSQL CA certificate. |
 | `image.registry`, `.repository`, `.tag`, `.digest`, `.pullSecrets` | `ghcr.io`, `quaresma870/perchtail`, chart `appVersion`, none, none | Image source; a digest wins over the tag. |
 | `persistence.size`, `.storageClass`, `.existingClaim` | `10Gi`, cluster default, none | The data volume. |
-| `scratch.sizeLimitGi`, `scratch.maxGb` | `6`, `5` | Scratch limit and `SCRATCH_MAX_GB` (must be below it); raise both for large files ([sizing.md](sizing.md)). |
+| `scratch.sizeLimitGi`, `scratch.maxGb` | `6`, `5` | Scratch limit and `SCRATCH_MAX_GB` (must be below it); enough for up to 10 people at once. Raise both for more people or large files: `20` and `10` up to 50 people, `32` and `16` up to about 60 ([sizing.md](sizing.md#recommended-configuration)). |
 | `env` | none | Plain settings ([configuration.md](configuration.md)). The chart sets `PERCHTAIL_INSTALL=kubernetes` (Updates card shows `helm upgrade`); yours replaces it. |
 | `extraEnv`, `extraEnvFrom` | none | Full env entries and `envFrom` sources. |
-| `resources` | requests 250m CPU, 512Mi; limit 1Gi | Starting values, not measured yet ([sizing.md](sizing.md)); raise them if the pod is OOM-killed. `/tmp` is in memory and counts against the memory limit. |
+| `resources` | requests 250m CPU, 512Mi; limit 1Gi | Enough for up to 10 people at once. For more, take the memory of [sizing.md](sizing.md#recommended-configuration) as the limit and half of it as the request (2Gi and 1Gi up to 50 people, 4Gi and 2Gi up to about 60), and request 1 CPU or more without a CPU limit, or one of at least the CPU there, so sign-in bursts aren't throttled. `/tmp` is in memory and counts against the memory limit. |
 | `ingress.*` | off | `className`, `annotations`, `hosts`, `tls`. |
 | `networkPolicy.*` | off | In: ingress controller namespace and `extraIngress`; out: open unless `egress` is given. |
 
