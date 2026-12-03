@@ -142,6 +142,8 @@ def test_postgresql_engine_options_and_pool():
     settings = Settings(database_url=PG_URL)
     options = engine_options(settings.database_url, settings)
     assert options["pool_pre_ping"] is True
+    # An error's message never carries a statement's values (a password hash).
+    assert options["hide_parameters"] is True
     assert options["pool_recycle"] == 1800
     assert options["pool_timeout"] == db.POOL_TIMEOUT_SECONDS == 10
     assert options["connect_args"] == {
@@ -181,6 +183,7 @@ def test_sqlite_gets_the_same_pool_as_postgresql(tmp_path):
     url = f"sqlite:///{tmp_path / 'perchtail.db'}"
     assert engine_options(url, Settings(database_url=url)) == {
         "connect_args": {"check_same_thread": False, "timeout": db.SQLITE_BUSY_TIMEOUT_SECONDS},
+        "hide_parameters": True,
         "pool_size": 10,
         "max_overflow": 20,
         "pool_timeout": 10,
@@ -206,7 +209,7 @@ def test_sqlite_pool_sizes_come_from_the_environment(monkeypatch, tmp_path):
 def test_an_in_memory_sqlite_database_keeps_its_own_pool(url):
     # SQLAlchemy's pool for an in-memory database takes no size.
     options = engine_options(url, Settings(database_url=url))
-    assert set(options) == {"connect_args"}
+    assert set(options) == {"connect_args", "hide_parameters"}
     create_engine(url, **options).dispose()
 
 
@@ -364,3 +367,112 @@ def test_only_a_sqlite_file_adds_its_folder_to_the_protected_paths(tmp_path):
     # Everything the SQLite settings protect except the database file's folder.
     assert set(paths) == set(protected_paths(sqlite)) - {db_dir}
     assert len(paths) == len(protected_paths(sqlite)) - 1
+
+
+def test_a_password_with_an_unencoded_at_sign_is_hidden_whole():
+    shown = redacted_database_url("postgresql+psycopg://perchtail:S3cr@tPart@db/perchtail")
+    assert "S3cr" not in shown and "tPart" not in shown
+    assert shown.startswith("postgresql+psycopg://perchtail:***@db/perchtail")
+
+
+# --- the certificate rule, decided before connecting ------------------------
+
+
+def _refusing_creator(calls):
+    def creator():
+        calls.append("connect")
+        raise ConnectionError("a connection was opened")
+
+    return creator
+
+
+@pytest.fixture()
+def no_libpq_environment(monkeypatch):
+    for name in ("PGHOST", "PGHOSTADDR", "PGSSLMODE", "PGSERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(db, "_tls_not_verified", False)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql+psycopg://u:p@db.example.com/x",
+        "postgresql+psycopg://u:p@db.example.com/x?sslmode=require",
+        "postgresql+psycopg://u:p@localhost/x?hostaddr=203.0.113.5",
+        "postgresql+psycopg://u:p@/x?host=localhost:5432&host=db.example.com:5432",
+        "postgresql+psycopg://u:p@/x?host=localhost,db.example.com",
+    ],
+)
+def test_an_unverified_remote_server_is_refused_before_connecting(no_libpq_environment, url):
+    calls = []
+    engine = create_engine(url, creator=_refusing_creator(calls))
+    logger = _RecordingLogger()
+    with pytest.raises(DatabaseServerRefusedError, match="DATABASE_REQUIRE_VERIFIED_TLS"):
+        check_database_server(engine, logger, Settings(database_url=url))
+    assert calls == []
+    [(level, event, _fields)] = logger.events
+    assert (level, event) == ("critical", "startup.database_tls_not_verified")
+
+
+@pytest.mark.parametrize(
+    ("url", "environment"),
+    [
+        ("postgresql+psycopg://u:p@db.example.com/x?sslmode=verify-full", {}),
+        ("postgresql+psycopg://u:p@db.example.com/x", {"PGSSLMODE": "verify-ca"}),
+        ("postgresql+psycopg://u:p@localhost/x", {}),
+        ("postgresql+psycopg://u:p@127.0.0.1/x?hostaddr=127.0.0.1", {}),
+        ("postgresql+psycopg://u:p@/x?host=localhost,%2Fvar%2Frun%2Fpostgresql", {}),
+        ("postgresql+psycopg://u:p@/x", {}),
+        # A libpq service names the server: only the connection can tell.
+        ("postgresql+psycopg://u:p@/x?service=perchtail", {}),
+    ],
+)
+def test_what_passes_before_connecting_goes_on_to_connect(
+    no_libpq_environment, monkeypatch, url, environment
+):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    calls = []
+    engine = create_engine(url, creator=_refusing_creator(calls))
+    with pytest.raises(ConnectionError):
+        check_database_server(engine, _RecordingLogger(), Settings(database_url=url))
+    assert calls == ["connect"]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("PGHOST", "db.example.com"), ("PGHOSTADDR", "203.0.113.5")]
+)
+def test_libpq_environment_variables_count_before_connecting(
+    no_libpq_environment, monkeypatch, name, value
+):
+    monkeypatch.setenv(name, value)
+    url = "postgresql+psycopg://u:p@/x"
+    calls = []
+    engine = create_engine(url, creator=_refusing_creator(calls))
+    with pytest.raises(DatabaseServerRefusedError):
+        check_database_server(engine, _RecordingLogger(), Settings(database_url=url))
+    assert calls == []
+
+
+def test_without_requiring_verified_tls_it_connects_and_warns(no_libpq_environment):
+    url = "postgresql+psycopg://u:p@db.example.com/x"
+    calls = []
+    engine = create_engine(url, creator=_refusing_creator(calls))
+    settings = Settings(database_url=url, database_require_verified_tls=False)
+    with pytest.raises(ConnectionError):
+        check_database_server(engine, _RecordingLogger(), settings)
+    assert calls == ["connect"]
+
+
+def test_a_remote_hostaddr_is_not_local_on_the_connection_either(fake_server):
+    """host=localhost&hostaddr=<remote>: libpq reports host as localhost and
+    connects to the address."""
+    fake_server(host="localhost", hostaddr="203.0.113.5", sslmode="disable")
+    logger = _RecordingLogger()
+    with pytest.raises(DatabaseServerRefusedError, match="203.0.113.5"):
+        check_database_server(None, logger, Settings(database_url=PG_URL))
+
+
+def test_a_loopback_hostaddr_stays_local(fake_server):
+    fake_server(host="localhost", hostaddr="127.0.0.1", sslmode="disable")
+    assert _check().events == []

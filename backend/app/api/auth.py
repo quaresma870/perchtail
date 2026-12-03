@@ -28,6 +28,7 @@ from app import (
     request_context,
 )
 from app.api.routing import ReleasingRoute
+from app.api.text_fields import SingleLineText
 from app.audit import record_audit_event
 from app.audit_labels import scope_name
 from app.auth import mfa, mfa_policy, password_reset
@@ -139,17 +140,17 @@ router = APIRouter(prefix="/auth", tags=["auth"], route_class=ReleasingRoute)
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: SingleLineText
+    password: SingleLineText
     # Only required when the account has MFA enabled -- accepts either a
     # live 6-digit TOTP code or a backup code (see auth/mfa.py's
     # verify_mfa_code, which tries both).
-    mfa_code: str | None = None
+    mfa_code: SingleLineText | None = None
 
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str
-    new_password: str
+    current_password: SingleLineText
+    new_password: SingleLineText
 
 
 def password_policy_error(exc: password_policy.PasswordPolicyError) -> HTTPException:
@@ -194,9 +195,9 @@ class ProfileUpdate(BaseModel):
     clears it. Changing the email needs the current password, since the
     email is where a password-reset link goes (#244)."""
 
-    display_name: str | None = None
-    email: str | None = None
-    current_password: str | None = None
+    display_name: SingleLineText | None = None
+    email: SingleLineText | None = None
+    current_password: SingleLineText | None = None
 
 
 def profile_error(exc: profile.ProfileError) -> HTTPException:
@@ -791,7 +792,7 @@ class MfaEnrollResponse(BaseModel):
 
 
 class MfaConfirmRequest(BaseModel):
-    code: str
+    code: SingleLineText
 
 
 class MfaBackupCodesResponse(BaseModel):
@@ -806,7 +807,7 @@ class MfaPasswordConfirmRequest(BaseModel):
     # silently enroll a new device, turn MFA off, or invalidate someone's
     # existing backup codes -- all of which are meant to require proving
     # you're still the account owner, not just holding a live cookie.
-    password: str
+    password: SingleLineText
 
 
 class MfaDisableRequest(MfaPasswordConfirmRequest):
@@ -1351,7 +1352,7 @@ class LoginOptions(BaseModel):
 
 class PasswordResetRequest(BaseModel):
     # A username or an email address.
-    identifier: str = Field(max_length=1024)
+    identifier: SingleLineText = Field(max_length=1024)
 
 
 class PasswordResetAccepted(BaseModel):
@@ -1360,7 +1361,7 @@ class PasswordResetAccepted(BaseModel):
 
 
 class PasswordResetTokenBody(BaseModel):
-    token: str = Field(max_length=256)
+    token: SingleLineText = Field(max_length=256)
 
 
 class PasswordResetCheck(BaseModel):
@@ -1370,7 +1371,7 @@ class PasswordResetCheck(BaseModel):
 
 
 class PasswordResetComplete(PasswordResetTokenBody):
-    new_password: str = Field(max_length=4096)
+    new_password: SingleLineText = Field(max_length=4096)
 
 
 def _client_ip(request: Request) -> str | None:

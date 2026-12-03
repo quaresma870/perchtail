@@ -25,6 +25,7 @@ from app.api.groups import (
     validate_grant_scope,
 )
 from app.api.routing import ReleasingRoute
+from app.api.text_fields import SingleLineText
 from app.audit import record_audit_event
 from app.audit_labels import audit_labels
 from app.auth.models import (
@@ -81,11 +82,11 @@ class UserPublic(BaseModel):
 
 
 class UserCreate(BaseModel):
-    username: str
-    password: str
+    username: SingleLineText
+    password: SingleLineText
     role_id: int
-    display_name: str | None = None
-    email: str | None = None
+    display_name: SingleLineText | None = None
+    email: SingleLineText | None = None
 
 
 class UserUpdate(BaseModel):
@@ -93,8 +94,8 @@ class UserUpdate(BaseModel):
     active: bool | None = None
     # Local accounts only: an SSO account's come from the IdP. An empty
     # string clears the field.
-    display_name: str | None = None
-    email: str | None = None
+    display_name: SingleLineText | None = None
+    email: SingleLineText | None = None
 
 
 class ResetPasswordResponse(BaseModel):

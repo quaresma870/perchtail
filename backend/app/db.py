@@ -1,6 +1,7 @@
 import functools
 import ipaddress
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
@@ -10,7 +11,7 @@ from typing import Any
 from sqlalchemy import Select, event, func
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select as sa_select
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import InstanceState
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.sql.elements import TextClause
@@ -68,7 +69,10 @@ def engine_options(url: str, settings: Settings | None = None) -> dict[str, Any]
     settings = settings or get_settings()
     if url.startswith("sqlite"):
         options: dict[str, Any] = {
-            "connect_args": {"check_same_thread": False, "timeout": SQLITE_BUSY_TIMEOUT_SECONDS}
+            "connect_args": {"check_same_thread": False, "timeout": SQLITE_BUSY_TIMEOUT_SECONDS},
+            # An error's message (logged, or in a health check's error)
+            # never carries a statement's values, such as a password hash.
+            "hide_parameters": True,
         }
         if not _sqlite_in_memory(url):
             options.update(
@@ -90,6 +94,7 @@ def engine_options(url: str, settings: Settings | None = None) -> dict[str, Any]
             },
             "pool_pre_ping": True,
             "pool_recycle": POSTGRESQL_POOL_RECYCLE_SECONDS,
+            "hide_parameters": True,
             "pool_size": settings.database_pool_size,
             "max_overflow": settings.database_max_overflow,
             "pool_timeout": POOL_TIMEOUT_SECONDS,
@@ -177,6 +182,8 @@ class DatabaseServer:
     encoding: str
     host: str
     sslmode: str
+    # The address libpq connected to when hostaddr was given; "" otherwise.
+    hostaddr: str = ""
 
 
 class DatabaseServerRefusedError(RuntimeError):
@@ -204,6 +211,7 @@ def database_server(target: Engine) -> DatabaseServer | None:
             encoding=info.parameter_status("server_encoding") or "",
             host=info.host or "",
             sslmode=sslmode,
+            hostaddr=getattr(info, "hostaddr", "") or "",
         )
 
 
@@ -217,6 +225,79 @@ def is_local_host(host: str) -> bool:
         return ipaddress.ip_address(host.strip("[]")).is_loopback
     except ValueError:
         return False
+
+
+def is_loopback_address(address: str) -> bool:
+    """A libpq hostaddr (always a numeric address) on this host."""
+    try:
+        return ipaddress.ip_address(address.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def is_local_connection(hosts: tuple[str, ...], hostaddrs: tuple[str, ...]) -> bool:
+    """Every host libpq may try is local and, when hostaddr is given (where
+    libpq really connects, whatever the host says), every hostaddr is a
+    loopback address. No host at all is libpq's default Unix socket."""
+    return all(is_local_host(host) for host in hosts) and all(
+        is_loopback_address(address) for address in hostaddrs
+    )
+
+
+@dataclass(frozen=True)
+class PlannedConnection:
+    """Where libpq will connect and with which sslmode, read from the URL
+    and libpq's environment variables before any connection is opened."""
+
+    hosts: tuple[str, ...]
+    hostaddrs: tuple[str, ...]
+    sslmode: str
+
+    @property
+    def unverified(self) -> bool:
+        return self.sslmode not in VERIFIED_SSLMODES and not is_local_connection(
+            self.hosts, self.hostaddrs
+        )
+
+    @property
+    def shown_host(self) -> str:
+        return ",".join(self.hostaddrs or self.hosts) or "the local socket"
+
+
+def _without_port(entry: str) -> str:
+    """A host of a multi-host query (host=db1:5432) without its port."""
+    if entry.startswith("["):
+        return entry[: entry.find("]") + 1] if "]" in entry else entry
+    if entry.count(":") == 1:
+        return entry.split(":", 1)[0]
+    return entry
+
+
+def _listed(raw: str | None) -> tuple[str, ...]:
+    return tuple(part.strip() for part in (raw or "").split(",") if part.strip())
+
+
+def _query_values(url: URL, key: str) -> tuple[str, ...]:
+    value = url.query.get(key)
+    if value is None:
+        return ()
+    items = (value,) if isinstance(value, str) else tuple(value)
+    return tuple(part for item in items for part in _listed(item))
+
+
+def planned_connection(url: URL, environ=os.environ) -> PlannedConnection | None:
+    """The hosts, hostaddrs and sslmode libpq will use for this URL: its own
+    values first, then PGHOST, PGHOSTADDR and PGSSLMODE, then libpq's
+    defaults (the local socket, prefer). None when a libpq service names
+    the server, which only the connection itself can tell."""
+    if "service" in url.query or environ.get("PGSERVICE"):
+        return None
+    hosts = _listed(url.host) + _query_values(url, "host")
+    hosts = tuple(_without_port(host) for host in hosts) or _listed(environ.get("PGHOST"))
+    hostaddrs = _query_values(url, "hostaddr") or _listed(environ.get("PGHOSTADDR"))
+    sslmodes = _query_values(url, "sslmode")
+    sslmode = sslmodes[-1] if sslmodes else environ.get("PGSSLMODE") or "prefer"
+    return PlannedConnection(hosts=hosts, hostaddrs=hostaddrs, sslmode=sslmode)
 
 
 # Whether this process runs on a connection that doesn't verify the server's
@@ -235,14 +316,39 @@ TLS_ADVICE = (
 )
 
 
+def _refuse_unverified(log, host: str, sslmode: str) -> None:
+    log.critical(
+        "startup.database_tls_not_verified",
+        host=host,
+        sslmode=sslmode,
+        hint=TLS_ADVICE,
+    )
+    raise DatabaseServerRefusedError(
+        f"the database on {host} is reached with sslmode={sslmode}, which "
+        "doesn't verify the server's certificate, and DATABASE_REQUIRE_VERIFIED_TLS is "
+        "true -- refusing to start. " + TLS_ADVICE
+    )
+
+
 def check_database_server(target: Engine, log, settings: Settings | None = None) -> None:
     """Refuses a PostgreSQL server older than 18 or not in UTF8, and one
     reached over the network without a verified certificate unless
-    DATABASE_REQUIRE_VERIFIED_TLS is false, which only warns. Each refusal
+    DATABASE_REQUIRE_VERIFIED_TLS is false, which only warns. The certificate
+    rule is checked twice: on the engine's URL before any connection is
+    opened (planned_connection), and on what the connection reports. Every
+    host and hostaddr must be local for the rule not to apply. Each refusal
     logs a CRITICAL event (docs/monitoring.md) and raises
     DatabaseServerRefusedError. Nothing to check on SQLite."""
     global _tls_not_verified
     settings = settings or get_settings()
+    # Decided before connecting: with sslmode prefer (libpq's default), a
+    # connection to a server that refuses TLS sends the password in clear
+    # before the server can be checked.
+    url = getattr(target, "url", None)
+    if isinstance(url, URL) and target.dialect.name == "postgresql":
+        planned = planned_connection(url)
+        if planned is not None and planned.unverified and settings.database_require_verified_tls:
+            _refuse_unverified(log, planned.shown_host, planned.sslmode)
     server = database_server(target)
     if server is None:
         return
@@ -267,19 +373,12 @@ def check_database_server(target: Engine, log, settings: Settings | None = None)
             f"the PostgreSQL database's encoding is {server.encoding}; PerchTail needs UTF8 "
             "-- refusing to start. Create the database with ENCODING 'UTF8'."
         )
-    unverified = server.sslmode not in VERIFIED_SSLMODES and not is_local_host(server.host)
+    hostaddrs = (server.hostaddr,) if server.hostaddr else ()
+    unverified = server.sslmode not in VERIFIED_SSLMODES and not is_local_connection(
+        (server.host,), hostaddrs
+    )
     if unverified and settings.database_require_verified_tls:
-        log.critical(
-            "startup.database_tls_not_verified",
-            host=server.host,
-            sslmode=server.sslmode,
-            hint=TLS_ADVICE,
-        )
-        raise DatabaseServerRefusedError(
-            f"the database on {server.host} is reached with sslmode={server.sslmode}, which "
-            "doesn't verify the server's certificate, and DATABASE_REQUIRE_VERIFIED_TLS is "
-            "true -- refusing to start. " + TLS_ADVICE
-        )
+        _refuse_unverified(log, server.hostaddr or server.host, server.sslmode)
     if unverified:
         log.warning(
             "startup.database_tls_not_verified",

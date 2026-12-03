@@ -33,6 +33,7 @@ from sqlmodel import Session, select
 from app.api.auth import get_current_active_user
 from app.api.roles import _validate_scope_exists
 from app.api.routing import ReleasingRoute
+from app.api.text_fields import MultiLineText, SingleLineText
 from app.audit import record_audit_event
 from app.audit_labels import audit_labels
 from app.auth.models import (
@@ -143,19 +144,19 @@ class _GroupFields(BaseModel):
 
 
 class GroupCreate(_GroupFields):
-    name: str = Field(min_length=1, max_length=MAX_NAME_CHARS)
-    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
-    idp_group: str | None = Field(default=None, max_length=MAX_IDP_GROUP_CHARS)
+    name: SingleLineText = Field(min_length=1, max_length=MAX_NAME_CHARS)
+    description: MultiLineText | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
+    idp_group: SingleLineText | None = Field(default=None, max_length=MAX_IDP_GROUP_CHARS)
 
 
 class GroupUpdate(_GroupFields):
-    name: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_CHARS)
-    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
-    idp_group: str | None = Field(default=None, max_length=MAX_IDP_GROUP_CHARS)
+    name: SingleLineText | None = Field(default=None, min_length=1, max_length=MAX_NAME_CHARS)
+    description: MultiLineText | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARS)
+    idp_group: SingleLineText | None = Field(default=None, max_length=MAX_IDP_GROUP_CHARS)
 
 
 class DuplicateGroupRequest(_GroupFields):
-    name: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_CHARS)
+    name: SingleLineText | None = Field(default=None, min_length=1, max_length=MAX_NAME_CHARS)
 
 
 class GroupGrantPublic(BaseModel):

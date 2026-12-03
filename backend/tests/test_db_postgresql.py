@@ -12,10 +12,12 @@ from pathlib import Path
 
 import pytest
 from app import instance_lock
+from app import scheduler as scheduler_module
 from app.config import normalize_database_url
 from app.db import check_database_server, database_server
 from app.models import Alert, AlertFileState, Customer, FileNameEntry, Protocol, Source
 from app.name_index_store import PG_TRGM_INDEX, ensure_name_index_schema
+from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlmodel import select
@@ -183,6 +185,7 @@ def test_a_lock_taken_by_another_instance_is_lost_for_good(monkeypatch, tmp_path
     monkeypatch.setattr(instance_lock, "_lock_lost", False)
     logger = _RecordingLogger()
     monkeypatch.setattr(instance_lock, "logger", logger)
+    monkeypatch.setattr(scheduler_module, "scheduler", BackgroundScheduler())
     engine = create_engine(TEST_DATABASE_URL)
     other_engine = create_engine(TEST_DATABASE_URL)
     lock = instance_lock.acquire_database(engine)
@@ -191,15 +194,16 @@ def test_a_lock_taken_by_another_instance_is_lost_for_good(monkeypatch, tmp_path
         _terminate(other_engine, lock)
         other = instance_lock.acquire_database(other_engine)
         lock.check()
-        [(level, event, fields)] = logger.events
+        (level, event, fields), paused = logger.events
         assert (level, event) == ("critical", "database.instance_lock_lost")
         assert fields["holder_pid"]
+        assert paused[:2] == ("critical", "database.scheduled_jobs_paused")
         assert instance_lock.database_lock_lost()
 
         # Fail-closed until the process ends, even once the other one stops.
         other.release()
         lock.check()
-        assert len(logger.events) == 1
+        assert len(logger.events) == 2
 
         class _Scheduler:
             running = True
@@ -338,3 +342,64 @@ def test_a_refused_connection_never_shows_the_password(tmp_path):
     assert "password authentication failed" in start.stderr
     everything = _everything_logged(tmp_path, migrate, start)
     assert wrong.split("-")[1] not in everything
+
+
+@pytest.mark.postgres_only
+def test_a_statement_that_fails_never_shows_its_values():
+    """hide_parameters on the app's engine: a refused statement's message,
+    which is logged, doesn't carry what it was given, such as a hash."""
+    from app.auth.models import Role, User
+    from app.db import engine
+    from sqlalchemy.exc import DataError
+    from sqlmodel import Session
+
+    password_hash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2g"
+    with Session(engine) as session:
+        role = Role(name=f"role-{uuid.uuid4().hex}")
+        session.add(role)
+        session.commit()
+        session.add(User(username="a\x00b", role_id=role.id, password_hash=password_hash))
+        with pytest.raises(DataError) as raised:
+            session.commit()
+        session.rollback()
+        session.delete(role)
+        session.commit()
+    assert "$argon2" not in str(raised.value)
+    assert "NUL" in str(raised.value)
+
+
+@pytest.mark.postgres_only
+def test_text_with_nul_is_refused_not_a_server_error(session, caplog):
+    """Login with NUL in the name, and a text field the request models don't
+    check, answer 4xx; nothing logged carries a password hash."""
+    from app.api.auth import session_cookie_name
+    from app.auth.models import Role, User
+    from app.auth.sessions import create_session
+    from app.db import get_session
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        login = client.post("/auth/login", json={"username": "a\x00b", "password": "x"})
+        assert login.status_code in (401, 422), login.text
+
+        role = Role(name="nul admin", is_super_admin=True)
+        session.add(role)
+        session.commit()
+        admin = User(username="nul-admin", role_id=role.id)
+        session.add(admin)
+        session.commit()
+        _, token = create_session(session, admin, user_agent="pytest-agent")
+        client.cookies.set(session_cookie_name(), token)
+        customer = client.post("/customers", json={"name": "a\x00b"})
+        assert customer.status_code == 422, customer.text
+        user = client.post(
+            "/users",
+            json={"username": "a\x00b", "password": "Long-Enough-1234!", "role_id": role.id},
+        )
+        assert user.status_code == 422, user.text
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+    assert "$argon2" not in caplog.text
