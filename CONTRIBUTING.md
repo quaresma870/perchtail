@@ -117,7 +117,7 @@ This builds the frontend and starts its own isolated backend on port 8001 with a
 README_SCREENSHOTS=1 npx playwright test e2e/readme-screenshots.spec.ts
 ```
 
-The SSH and SMB sources point at the test servers by address; with `README_HOST_NAMES=1` they use their own names (`web-01`, `web-02`, `files-01`, `files-02`, `edge-01`) as hosts instead, for a backend whose machine resolves those names to the test servers (in its `/etc/hosts`). Optimize the PNGs afterwards (for example `optipng -o5 -strip all docs/images/*.png`) and check each one before committing it.
+The SSH and SMB sources point at the test servers by address; with `README_HOST_NAMES=1` they use their own names (`web-01`, `web-02`, `files-01`, `app-01`, `files-02`, `edge-01`) as hosts instead, for a backend whose machine resolves those names to the test servers (in its `/etc/hosts`). Optimize the PNGs afterwards (for example `optipng -o5 -strip all docs/images/*.png`) and check each one before committing it.
 
 ### Push agent (Go)
 
