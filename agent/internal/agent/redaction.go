@@ -91,7 +91,8 @@ func unsupportedFormatError() error {
 const (
 	// maxParallelRedactions bounds how many commands with a `redact` block
 	// run at once, since redacting takes CPU on the host (a production
-	// server); the others wait.
+	// server); the others wait. The server sends no more than that at once
+	// (AGENT_PARALLEL_REDACTIONS in backend/app/agent_registry.py).
 	maxParallelRedactions = 2
 	// followContextBytes is how much a redacted read_range reads before its
 	// offset, only to know whether the offset falls inside a private key
