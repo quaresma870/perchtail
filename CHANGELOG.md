@@ -8,6 +8,10 @@ release ships (0.x releases may include breaking changes between minors).
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-04
+
+The release candidate of 1.0.0: PostgreSQL as the database, a Helm chart for Kubernetes, groups, own and temporary grants, the in-app help, more people browsing at once, and the hardening and fixes below. Read the upgrade notes first; upgrade the push agents too.
+
 ### Upgrading
 - **Sessions unused for an hour end.** A new setting, **End unused sessions after** (Settings → Sign-in security, `session_idle_minutes`), ends a session nobody used for 60 minutes, on every install: anyone whose browser sat idle for longer signs in again. 0 turns it off.
 - **New installs require MFA of every local account.** `require_mfa_local_accounts` is on by default for new installs; an upgraded install keeps it off, as before. Settings → Sign-in security says so whenever it is off, on any install, until a super admin turns it on.
@@ -27,6 +31,7 @@ release ships (0.x releases may include breaking changes between minors).
 - **SQLite now uses a connection pool too**, sized by `DATABASE_POOL_SIZE` (10) and `DATABASE_MAX_OVERFLOW` (20), as PostgreSQL does; a request that finds no connection free within 10 seconds gets 503 `database_busy`.
 
 ### Added
+- **How big a server to give PerchTail**: [docs/sizing.md](docs/sizing.md) recommends CPU, memory and disks for up to 10, up to 50 and up to about 60 people at once, and which settings to change first when many people use it at once.
 - **PostgreSQL as the database**: `DATABASE_URL=postgresql://...` (or `postgres://`) uses an empty PostgreSQL 18 database, which `alembic upgrade head` fills; SQLite stays the default and doesn't change. `DATABASE_URL_FILE` reads the URL from a file (a Docker or Kubernetes secret), `DATABASE_POOL_SIZE` (10) and `DATABASE_MAX_OVERFLOW` (20) size the connection pool, and the URL is never logged or shown with its password. PerchTail refuses to start on a server older than 18 (`startup.database_version_unsupported`), a database not in UTF8 (`startup.database_encoding_unsupported`), and a database on another host reached without `sslmode=verify-ca` or `verify-full`, decided from the URL and `PGHOST`, `PGHOSTADDR` and `PGSSLMODE` before connecting (`startup.database_tls_not_verified`; a Unix socket, `localhost` and loopback addresses are exempt, every host of a list and any `hostaddr` included; `sslmode=verify-full` with `sslrootcert`, or `DATABASE_REQUIRE_VERIFIED_TLS=false` on a private network, which only warns, also at the top of the system settings pages). Only one instance may use a database at a time, whatever its `DATA_DIR` (`startup.instance_lock_held` with `lock` `database`); an instance that loses the lock to another pauses its scheduled jobs and fails `/readyz`. Audit entries written at the same time stay in one unbroken hash chain; the access report reads one consistent snapshot; `/readyz` gives up on a locked database after 2 seconds; and `/monitoring/health` and `/metrics` report the database's size (`pg_database_size`), with `wal_bytes` `null`. The schema creates the `pg_trgm` extension, whose trigram index the explorer's search across sources uses, finding the same files as on SQLite. See [docs/configuration.md](docs/configuration.md#postgresql).
 - **`python -m app.migrate_database`** moves a SQLite installation into an empty PostgreSQL database, with every table and its ids, in one transaction: it refuses while PerchTail runs, when the SQLite file isn't at this version's revision and when the PostgreSQL database already holds data, and commits only once the row counts match, every stored secret decrypts with the current key and the audit hash chain verifies. The migration is audited as `database.migrate`; `--dry-run` does everything and rolls back; the SQLite file is never changed, so going back is pointing `DATABASE_URL` at it again. See [docs/upgrade.md](docs/upgrade.md#moving-from-sqlite-to-postgresql).
 - **Backups on PostgreSQL**: `python -m app.backup create|verify|restore|list` and the scheduled backup work on PostgreSQL, with the same encrypted file and checks as on SQLite. A backup copies every PerchTail table from one consistent snapshot while PerchTail keeps running, without `pg_dump`. A restore, with PerchTail stopped, replaces the content of every table in one transaction, into the same database or an empty one, and commits it only once `DATA_DIR` is in place: if anything fails, the database and `DATA_DIR` stay as they were. A backup is restored on the database engine it was made on, and on PostgreSQL by a version at the same database revision. See [docs/backup-and-restore.md](docs/backup-and-restore.md#postgresql).
@@ -2280,7 +2285,8 @@ admin/viewer UI (Vite + Svelte), packaged as a single Docker image.
 
 What comes next is in [ROADMAP.md](ROADMAP.md).
 
-[Unreleased]: https://github.com/quaresma870/perchtail/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/quaresma870/perchtail/compare/v1.0.0-rc.1...HEAD
+[1.0.0-rc.1]: https://github.com/quaresma870/perchtail/compare/v0.7.1...v1.0.0-rc.1
 [0.7.1]: https://github.com/quaresma870/perchtail/compare/v0.7.0...v0.7.1
 [0.7.1-rc.1]: https://github.com/quaresma870/perchtail/compare/v0.7.0...v0.7.1-rc.1
 [0.7.0]: https://github.com/quaresma870/perchtail/compare/v0.6.4...v0.7.0

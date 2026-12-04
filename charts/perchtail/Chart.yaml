@@ -4,8 +4,8 @@ description: PerchTail on Kubernetes - live, rule-scoped log browsing across Lin
 type: application
 # The chart's version follows the app's (backend/app/version.py): both are
 # set at each release (CONTRIBUTING.md, "Releasing").
-version: 0.7.1
-appVersion: "0.7.1"
+version: 1.0.0-rc.1
+appVersion: "1.0.0-rc.1"
 kubeVersion: ">=1.29.0-0"
 home: https://github.com/quaresma870/perchtail
 sources:
