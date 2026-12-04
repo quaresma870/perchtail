@@ -12,6 +12,7 @@ per-process and shouldn't (can't) survive a restart."""
 import asyncio
 import base64
 import binascii
+import contextlib
 import threading
 import time
 import uuid
@@ -115,6 +116,20 @@ FEATURE_PROGRESS = "progress/1"
 # The commands that are asked for progress.
 PROGRESS_COMMANDS = frozenset({"fetch", "read_range", "fetch_archive", "list_archive"})
 
+# An agent runs at most AGENT_PARALLEL_COMMANDS file commands at once, and at
+# most AGENT_PARALLEL_REDACTIONS of them with a `redact` block
+# (agent/internal/agent/client.go, maxParallelCommands, and redaction.go,
+# maxParallelRedactions, the same in every agent that reads content). The
+# ones over that wait on the agent without a word, so with more redacted
+# opens on one agent source than it redacts at once, those queued there ran
+# out of the command's wait (502 "The agent didn't answer in time"). The
+# server keeps them instead, and sends each one once the agent has room: a
+# command's wait only starts when it is sent.
+AGENT_PARALLEL_COMMANDS = 8
+AGENT_PARALLEL_REDACTIONS = 2
+# The commands that take one of those places on the agent.
+AGENT_FILE_COMMANDS = frozenset({"list", *PROGRESS_COMMANDS})
+
 
 class ArchiveSink(Protocol):
     """Where a fetch_archive's members go (#382, #249): `start_member` is
@@ -161,6 +176,34 @@ class _AgentConnection:
     progress: dict[str, float] = field(default_factory=dict)
     # When the agent last sent anything (#333), for the keepalive.
     last_message_at: float = field(default_factory=time.monotonic)
+    # The agent's places for file commands, and for those that redact
+    # (AGENT_PARALLEL_COMMANDS, AGENT_PARALLEL_REDACTIONS).
+    command_slots: asyncio.Semaphore = field(
+        default_factory=lambda: asyncio.Semaphore(AGENT_PARALLEL_COMMANDS)
+    )
+    redaction_slots: asyncio.Semaphore = field(
+        default_factory=lambda: asyncio.Semaphore(AGENT_PARALLEL_REDACTIONS)
+    )
+
+
+@contextlib.asynccontextmanager
+async def _agent_room(connection: _AgentConnection, command: dict):
+    """Waits, on the event loop, until the agent has room for `command`, and
+    holds its place until the command is over. A command that redacts takes
+    its redaction place first, as the agent does, so commands queued behind
+    the redaction limit don't hold the places of the others."""
+    if command.get("type") not in AGENT_FILE_COMMANDS:
+        yield
+        return
+    redacting = bool(command.get("redact"))
+    if redacting:
+        await connection.redaction_slots.acquire()
+    try:
+        async with connection.command_slots:
+            yield
+    finally:
+        if redacting:
+            connection.redaction_slots.release()
 
 
 def _fail_pending(connection: _AgentConnection, reason: str) -> None:
@@ -573,69 +616,77 @@ class AgentRegistry:
                 message_type="feature_error",
             )
 
-        # Asked for progress only when this connection announced it: an
-        # older agent would ignore the field and never send any.
-        progress = progress and FEATURE_PROGRESS in connection.features
-        if progress:
-            command = {**command, "progress": True}
-        request_id = command["id"]
-        future: asyncio.Future = self._loop.create_future()
-        connection.pending[request_id] = future
-        stream = None
-        completed = False
-        if sink is not None:
-            stream = _Stream(sink=sink, limit=limit, archive=archive)
-            connection.streams[request_id] = stream
-        elif progress:
-            connection.progress[request_id] = time.monotonic()
-        try:
-            await connection.websocket.send_json(command)
-            if stream is None and not progress:
-                try:
-                    return await asyncio.wait_for(future, timeout)
-                except TimeoutError as exc:
-                    raise AgentTimeoutError(
-                        f"agent for source {source_id} did not respond in time"
-                    ) from exc
-            if stream is None:
-                # Asked for progress: it times out only when neither the
-                # answer nor a progress message has come for `timeout`.
-                while True:
-                    last = connection.progress.get(request_id, 0.0)
-                    remaining = last + timeout - time.monotonic()
-                    if remaining <= 0:
+        async with _agent_room(connection, command):
+            # The agent may have gone, or reconnected, while the command
+            # waited for its turn: it is never sent on a connection that is
+            # no longer the source's.
+            with self._lock:
+                current = self._connections.get(source_id)
+            if current is not connection:
+                raise AgentNotConnectedError(f"agent for source {source_id} disconnected")
+            # Asked for progress only when this connection announced it: an
+            # older agent would ignore the field and never send any.
+            progress = progress and FEATURE_PROGRESS in connection.features
+            if progress:
+                command = {**command, "progress": True}
+            request_id = command["id"]
+            future: asyncio.Future = self._loop.create_future()
+            connection.pending[request_id] = future
+            stream = None
+            completed = False
+            if sink is not None:
+                stream = _Stream(sink=sink, limit=limit, archive=archive)
+                connection.streams[request_id] = stream
+            elif progress:
+                connection.progress[request_id] = time.monotonic()
+            try:
+                await connection.websocket.send_json(command)
+                if stream is None and not progress:
+                    try:
+                        return await asyncio.wait_for(future, timeout)
+                    except TimeoutError as exc:
                         raise AgentTimeoutError(
                             f"agent for source {source_id} did not respond in time"
+                        ) from exc
+                if stream is None:
+                    # Asked for progress: it times out only when neither the
+                    # answer nor a progress message has come for `timeout`.
+                    while True:
+                        last = connection.progress.get(request_id, 0.0)
+                        remaining = last + timeout - time.monotonic()
+                        if remaining <= 0:
+                            raise AgentTimeoutError(
+                                f"agent for source {source_id} did not respond in time"
+                            )
+                        done, _ = await asyncio.wait({future}, timeout=remaining)
+                        if done:
+                            return future.result()
+                # A streamed fetch of a large file can take much longer than
+                # `timeout` in all; it only times out when no chunk (nor, with
+                # FEATURE_PROGRESS, progress message) has arrived for that long.
+                while True:
+                    remaining = stream.last_activity + timeout - time.monotonic()
+                    if remaining <= 0:
+                        raise AgentTimeoutError(
+                            f"agent for source {source_id} stopped sending the file"
                         )
                     done, _ = await asyncio.wait({future}, timeout=remaining)
                     if done:
-                        return future.result()
-            # A streamed fetch of a large file can take much longer than
-            # `timeout` in all; it only times out when no chunk (nor, with
-            # FEATURE_PROGRESS, progress message) has arrived for that long.
-            while True:
-                remaining = stream.last_activity + timeout - time.monotonic()
-                if remaining <= 0:
-                    raise AgentTimeoutError(
-                        f"agent for source {source_id} stopped sending the file"
-                    )
-                done, _ = await asyncio.wait({future}, timeout=remaining)
-                if done:
-                    result = future.result()
-                    completed = True
-                    return result
-        finally:
-            connection.pending.pop(request_id, None)
-            connection.streams.pop(request_id, None)
-            connection.progress.pop(request_id, None)
-            if stream is not None and not completed:
-                # Gave up (timeout, size limit, bad chunk): tell the agent
-                # to stop reading the file. Best effort; an agent older
-                # than 0.5.3 answers with an unknown_error nobody awaits.
-                try:
-                    await connection.websocket.send_json({"type": "cancel", "id": request_id})
-                except Exception as exc:  # noqa: BLE001 - the connection may be gone
-                    logger.debug("agent.cancel_not_sent", source_id=source_id, error=str(exc))
+                        result = future.result()
+                        completed = True
+                        return result
+            finally:
+                connection.pending.pop(request_id, None)
+                connection.streams.pop(request_id, None)
+                connection.progress.pop(request_id, None)
+                if stream is not None and not completed:
+                    # Gave up (timeout, size limit, bad chunk): tell the agent
+                    # to stop reading the file. Best effort; an agent older
+                    # than 0.5.3 answers with an unknown_error nobody awaits.
+                    try:
+                        await connection.websocket.send_json({"type": "cancel", "id": request_id})
+                    except Exception as exc:  # noqa: BLE001 - the connection may be gone
+                        logger.debug("agent.cancel_not_sent", source_id=source_id, error=str(exc))
 
     def send_command_sync(
         self,

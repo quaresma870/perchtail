@@ -233,7 +233,9 @@ func connectAndServe(ctx context.Context, cfg Config, upgrades *upgrader) (time.
 	}
 }
 
-// maxParallelCommands bounds how many commands read files at once.
+// maxParallelCommands bounds how many commands read files at once. The
+// server sends no more than that at once (AGENT_PARALLEL_COMMANDS in
+// backend/app/agent_registry.py): a command waiting here sends nothing.
 const maxParallelCommands = 8
 
 // commandSlots bounds the commands that run at once: maxParallelCommands

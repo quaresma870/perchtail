@@ -951,3 +951,183 @@ def test_commands_that_dont_read_content_are_not_asked_for_progress(loop_in_thre
         thread.join(timeout=2)
         registry.unregister(1)
     assert "progress" not in ws.sent[0]
+
+
+def _send_in_threads(registry, commands, timeout):
+    """Sends each (type, fields) on its own thread, as concurrent requests do;
+    returns the threads and what each call returned or raised, by index."""
+    results: dict[int, object] = {}
+
+    def call(index, command_type, fields):
+        try:
+            results[index] = registry.send_command_sync(1, command_type, timeout=timeout, **fields)
+        except Exception as exc:  # noqa: BLE001 - recorded for the assertions
+            results[index] = exc
+
+    threads = [
+        threading.Thread(target=call, args=(index, command_type, fields))
+        for index, (command_type, fields) in enumerate(commands)
+    ]
+    for thread in threads:
+        thread.start()
+    return threads, results
+
+
+def _answer(loop, registry, sent):
+    loop.call_soon_threadsafe(
+        registry.resolve_response, 1, {"type": f"{sent['type']}_result", "id": sent["id"]}
+    )
+
+
+def _file_commands(ws):
+    return [message for message in ws.sent if message["type"] != "cancel"]
+
+
+def _keep_alive(loop, registry, ws, seconds):
+    """For `seconds`, says every command sent so far is still running, as an
+    agent with FEATURE_PROGRESS does, so only the queued ones could time out."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        for sent in _file_commands(ws):
+            loop.call_soon_threadsafe(
+                registry.receive_progress, 1, {"type": "progress", "id": sent["id"]}
+            )
+        time.sleep(0.1)
+
+
+def test_an_agent_is_sent_at_most_two_redacting_commands_at_once(loop_in_thread):
+    """The agent redacts two commands at a time and the others wait there
+    without a word, so the server ran out of its wait for them (502 "The
+    agent didn't answer in time") with more than two redacted opens on one
+    agent source. The server now keeps them until the agent has room, and
+    their wait only starts once they are sent."""
+    registry = AgentRegistry()
+    registry.bind_loop(loop_in_thread)
+    ws = FakeWebSocket()
+    registry.register(1, ws, features=frozenset({FEATURE_PROGRESS}))
+    redact = {"rules": [{"detector": "secret_kv"}]}
+    threads, results = _send_in_threads(
+        registry, [("read_range", {"path": f"{n}.log", "redact": redact}) for n in range(4)], 0.5
+    )
+    try:
+        assert _wait_until(lambda: len(_file_commands(ws)) == 2)
+        # Longer than the wait: the two queued ones must not time out.
+        _keep_alive(loop_in_thread, registry, ws, 0.8)
+        assert len(_file_commands(ws)) == 2
+        for sent in list(_file_commands(ws)):
+            _answer(loop_in_thread, registry, sent)
+        assert _wait_until(lambda: len(_file_commands(ws)) == 4)
+        for sent in _file_commands(ws)[2:]:
+            _answer(loop_in_thread, registry, sent)
+        for thread in threads:
+            thread.join(timeout=2)
+        assert all(isinstance(result, dict) for result in results.values()), results
+    finally:
+        registry.unregister(1)
+
+
+def test_a_command_without_redaction_is_not_held_by_redacting_ones(loop_in_thread):
+    registry = AgentRegistry()
+    registry.bind_loop(loop_in_thread)
+    ws = FakeWebSocket()
+    registry.register(1, ws)
+    redact = {"rules": [{"detector": "secret_kv"}]}
+    commands = [("read_range", {"path": f"{n}.log", "redact": redact}) for n in range(3)]
+    threads, results = _send_in_threads(registry, [*commands, ("list", {"path": ""})], 2)
+    try:
+        assert _wait_until(lambda: len(_file_commands(ws)) == 3)
+        assert sorted(message["type"] for message in _file_commands(ws)) == [
+            "list",
+            "read_range",
+            "read_range",
+        ]
+    finally:
+        registry.unregister(1)
+        for thread in threads:
+            thread.join(timeout=2)
+
+
+def test_an_agent_is_sent_at_most_eight_file_commands_at_once(loop_in_thread):
+    registry = AgentRegistry()
+    registry.bind_loop(loop_in_thread)
+    ws = FakeWebSocket()
+    registry.register(1, ws, features=frozenset({FEATURE_PROGRESS}))
+    threads, results = _send_in_threads(
+        registry, [("read_range", {"path": f"{n}.log"}) for n in range(10)], 0.5
+    )
+    try:
+        assert _wait_until(lambda: len(_file_commands(ws)) == 8)
+        _keep_alive(loop_in_thread, registry, ws, 0.8)
+        assert len(_file_commands(ws)) == 8
+        for sent in list(_file_commands(ws)):
+            _answer(loop_in_thread, registry, sent)
+        assert _wait_until(lambda: len(_file_commands(ws)) == 10)
+        for sent in _file_commands(ws)[8:]:
+            _answer(loop_in_thread, registry, sent)
+        for thread in threads:
+            thread.join(timeout=2)
+        assert all(isinstance(result, dict) for result in results.values()), results
+    finally:
+        registry.unregister(1)
+
+
+def test_a_command_given_up_frees_its_place_for_the_next(loop_in_thread):
+    registry = AgentRegistry()
+    registry.bind_loop(loop_in_thread)
+    ws = FakeWebSocket()
+    registry.register(1, ws)
+    redact = {"rules": [{"detector": "secret_kv"}]}
+    threads, results = _send_in_threads(
+        registry, [("read_range", {"path": f"{n}.log", "redact": redact}) for n in range(3)], 0.3
+    )
+    try:
+        # The first two time out unanswered; the third is then sent.
+        assert _wait_until(lambda: len(_file_commands(ws)) == 3, timeout=3)
+        _answer(loop_in_thread, registry, _file_commands(ws)[2])
+        for thread in threads:
+            thread.join(timeout=2)
+        assert sorted(type(result).__name__ for result in results.values()) == [
+            "AgentTimeoutError",
+            "AgentTimeoutError",
+            "dict",
+        ]
+    finally:
+        registry.unregister(1)
+
+
+def test_the_places_match_the_agents_own_limits():
+    """The server's places per agent mirror the agent's constants: with more,
+    commands would again wait on the agent without a word."""
+    import re
+    from pathlib import Path
+
+    from app.agent_registry import AGENT_PARALLEL_COMMANDS, AGENT_PARALLEL_REDACTIONS
+
+    agent = Path(__file__).resolve().parents[2] / "agent" / "internal" / "agent"
+    if not agent.is_dir():
+        pytest.skip("the agent's source isn't next to the backend")
+    client = (agent / "client.go").read_text(encoding="utf-8")
+    redaction = (agent / "redaction.go").read_text(encoding="utf-8")
+    assert re.search(r"const maxParallelCommands = (\d+)", client).group(1) == str(
+        AGENT_PARALLEL_COMMANDS
+    )
+    assert re.search(r"maxParallelRedactions = (\d+)", redaction).group(1) == str(
+        AGENT_PARALLEL_REDACTIONS
+    )
+
+
+def test_a_command_waiting_its_turn_is_not_sent_once_the_agent_is_gone(loop_in_thread):
+    registry = AgentRegistry()
+    registry.bind_loop(loop_in_thread)
+    ws = FakeWebSocket()
+    registry.register(1, ws)
+    redact = {"rules": [{"detector": "secret_kv"}]}
+    threads, results = _send_in_threads(
+        registry, [("read_range", {"path": f"{n}.log", "redact": redact}) for n in range(3)], 2
+    )
+    assert _wait_until(lambda: len(_file_commands(ws)) == 2)
+    registry.unregister(1)
+    for thread in threads:
+        thread.join(timeout=3)
+    assert len(_file_commands(ws)) == 2
+    assert [type(result) for result in results.values()] == [AgentNotConnectedError] * 3
