@@ -1,6 +1,9 @@
 from sqlmodel import Session
 
+from app.logging_config import get_logger
 from app.models import SystemSetting
+
+logger = get_logger(__name__)
 
 # Missing key == this default, defined here rather than backfilled into
 # every existing deployment's DB row-by-row -- see SystemSetting's
@@ -120,7 +123,7 @@ INT_DEFAULTS: dict[str, str] = {
     "source_check_minutes": "10",
     # How old a source's file-name index may get (#304), in minutes: each
     # source is listed again once its index is older than this.
-    "name_index_minutes": "15",
+    "name_index_minutes": "30",
     # Live alerts (#305, app/alerts.py): how often a pass reads what was
     # appended to the files alerts watch.
     "alerts_interval_seconds": "60",
@@ -133,7 +136,7 @@ INT_DEFAULTS: dict[str, str] = {
     # progress. Over a limit, the request is answered 503 with Retry-After.
     "concurrency_global": "32",
     "concurrency_per_source": "8",
-    "concurrency_user_transfers": "4",
+    "concurrency_user_transfers": "2",
     # The most entries a folder or archive listing returns (#347); the
     # explorer says when there were more.
     "listing_max_entries": "5000",
@@ -166,6 +169,22 @@ INT_DEFAULTS: dict[str, str] = {
     "temporary_access_max_hours": "168",
 }
 
+# Inclusive (minimum, maximum) of the integer settings whose stored value is
+# clamped on every read (get_int). The API validates against the same bounds
+# (app/api/system_settings.py), so a value outside them is never stored again,
+# but one stored by an older release, or written directly, is read within them.
+# One process saturates before the connector limits could use more, and
+# listing every source more often than every 15 minutes adds load and no use.
+INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "concurrency_global": (1, 32),
+    "concurrency_per_source": (1, 16),
+    "concurrency_user_transfers": (1, 8),
+    "name_index_minutes": (15, 1440),
+}
+
+# Keys already warned about in this process: the warning is logged once each.
+_clamp_warned: set[str] = set()
+
 # Lists of words, stored one per line. A missing key is an empty list.
 LIST_DEFAULTS: dict[str, tuple[str, ...]] = {
     # Words no password may contain (app/password_policy.py), besides
@@ -197,7 +216,15 @@ def set_bool(session: Session, key: str, value: bool) -> None:
 def get_int(session: Session, key: str) -> int:
     row = session.get(SystemSetting, key)
     raw = row.value if row is not None else INT_DEFAULTS[key]
-    return int(raw)
+    value = int(raw)
+    bounds = INT_BOUNDS.get(key)
+    if bounds is None:
+        return value
+    used = max(bounds[0], min(value, bounds[1]))
+    if used != value and key not in _clamp_warned:
+        _clamp_warned.add(key)
+        logger.warning("system_settings.value_clamped", key=key, stored=value, used=used)
+    return used
 
 
 def set_int(session: Session, key: str, value: int) -> None:

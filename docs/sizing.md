@@ -70,9 +70,9 @@ In **Settings → Explorer and limits** (follow, refresh, limits, listing cap), 
 | **Tail interval** (`tail_interval_seconds`) | 2 s | Fewer Follow polls; new lines appear later. |
 | **Refresh open folders** (`explorer_refresh_seconds`) | 30 s | Fewer re-listings; new files show later. 0 = off. |
 | **Check sources in the background** (`source_check_minutes`) | 10 min | Less base load; a broken source is noticed later. 0 = off. |
-| **Index file names**, **List each source's files every** (`name_index_enabled`, `name_index_minutes`) | on, 15 min | Fewer recursive listings and database writes; staler search. Off per source too. |
+| **Index file names**, **List each source's files every** (`name_index_enabled`, `name_index_minutes`) | on, 30 min (at least 15) | Fewer recursive listings and database writes; staler search. Off per source too. |
 | **Check alerts every** (`alerts_interval_seconds`) | 60 s | Less reading of watched files; alerts fire later. |
-| **Listings and downloads at once**, **At once on one source**, **Downloads per user** (`concurrency_global`, `concurrency_per_source`, `concurrency_user_transfers`) | 32, 8, 4 | More parallel work and load; past the limit, HTTP 503 with `Retry-After`. Raising them doesn't let one instance serve more people at once. |
+| **Listings and downloads at once**, **At once on one source**, **Downloads per user** (`concurrency_global`, `concurrency_per_source`, `concurrency_user_transfers`) | 32, 8, 2 | More parallel work and load; past the limit, HTTP 503 with `Retry-After`. Raising them doesn't let one instance serve more people at once, so they don't go above 32, 16 and 8: one process saturates before more could help. |
 | **Entries per listing** (`listing_max_entries`) | 5000 | Bigger, slower listings of huge folders. |
 
 With many people at once, a longer file-name index interval is the first setting to try: the index's recursive listings compete with people's requests.

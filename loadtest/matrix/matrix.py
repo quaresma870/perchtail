@@ -16,7 +16,7 @@ Steps:
   SMB, WinRM, WinRM with JEA, push agents by the OS they report, local
   disk): list folders of 100, 1 000 and 10 000 entries, open and download
   files of 1, 10, 50 and 200 MB, follow a file growing at a fixed rate;
-  one at a time, then 5 and 20 at once; repeated with each network delay
+  one at a time, then 5 and 15 at once; repeated with each network delay
   of `matrix.delays_ms` when --netem is given (tc netem on the source
   containers, removed afterwards).
 - fixed: with nobody signed in, a source check and a file-name index pass
@@ -84,7 +84,9 @@ MB = 1024 * 1024
 DEFAULTS = {
     "lists": [100, 1000, 10000],
     "sizes_mb": [1, 10, 50, 200],
-    "parallelism": [1, 5, 20],
+    # At most 15 at once: one source runs 16 at most (concurrency_per_source's
+    # ceiling), and downloads leave one of those free.
+    "parallelism": [1, 5, 15],
     "delays_ms": [0, 1, 20, 80],
     "follow_seconds": 300,
     "follow_rate_kb_s": 256,
@@ -92,7 +94,9 @@ DEFAULTS = {
     "gap_seconds": 3,
     "login_storm": 30,
     "mfa_logins": 3,
-    "capacity": [1, 2, 4, 8, 16, 32, 64],
+    # Up to concurrency_per_source's ceiling: more at once on one source only
+    # measures its refusals.
+    "capacity": [1, 2, 4, 8, 16],
     "steps": ["matrix", "fixed", "features", "operation"],
 }
 
@@ -941,16 +945,17 @@ class Matrix:
 
     @contextlib.contextmanager
     def limits_raised(self, top: int):
-        """PerchTail's three concurrency limits raised above `top` for a
-        while, and put back afterwards."""
+        """PerchTail's three concurrency limits raised towards `top`, never
+        above their ceilings, for a while, and put back afterwards."""
         keys = ("concurrency_global", "concurrency_per_source", "concurrency_user_transfers")
         current = self.admin.get("/system-settings")
         original = {k: current[k] for k in keys if k in current}
-        # The highest values PerchTail accepts (api/system_settings.py).
+        # The highest values PerchTail accepts (app/system_settings.py,
+        # INT_BOUNDS): one process saturates before more could help.
         ceiling = {
-            "concurrency_global": 256,
-            "concurrency_per_source": 64,
-            "concurrency_user_transfers": 32,
+            "concurrency_global": 32,
+            "concurrency_per_source": 16,
+            "concurrency_user_transfers": 8,
         }
         self.admin.patch(
             "/system-settings", {k: min(ceiling[k], max(top * 2, 64)) for k in original}

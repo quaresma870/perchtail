@@ -123,7 +123,7 @@ Changing a source's host, port, base path or folders makes its rules apply to wh
 These limits decide what the explorer lists and what can be downloaded; the [User guide](user-guide.md#archives) describes what users see.
 
 - **Open from the end above** (**Settings → Explorer and limits**, **Limits** card, 50 MB by default): a bigger file opens in the viewer at its last 1 MB, without copying the whole file to scratch; users load the rest with **Load earlier** or **Load whole file**. `.gz` files and files inside archives always open whole. `0` opens every file whole. Lower it where a whole copy is slow (WinRM), raise it if users mostly need whole files.
-- **Listings and downloads at once**, **At once on one source** and **Downloads per user** (same card, 32, 8 and 4 by default) bound the work on the sources; a request over a limit is answered "busy", with **Try again**. Downloads and folder ZIPs never take a source's last slot, so listings, opens and Tail keep working.
+- **Listings and downloads at once**, **At once on one source** and **Downloads per user** (same card, 32, 8 and 2 by default, at most 32, 16 and 8) bound the work on the sources; a request over a limit is answered "busy", with **Try again**. Downloads and folder ZIPs never take a source's last slot, so listings, opens and Tail keep working.
 - **Entries per listing** (same card, 5000 by default): a folder or an archive lists at most that many entries, folders first, with "Showing the first N entries; narrow with the search." When the source cut the listing itself (a push agent lists at most 50,000 entries of a folder): "The source listed only part of this folder; showing the N entries it listed."
 - A `.tar.gz` or `.tgz` is read only up to its first 50,000 entries and 8 MiB of names; a bigger one lists its first entries ("This archive has more entries than were read; showing the N read.") and its members past them can't be opened. Split such archives.
 - A `.zip` with more than 50,000 entries can't be read (409 `archive_unreadable`, audited). Split such archives.
@@ -719,7 +719,7 @@ Deleting a source, folder or customer deletes the alerts scoped to it.
 The file-name index lists each source's rule-visible files in the background and keeps their names, sizes and modification times, never their content. It powers the explorer's search ([User guide](user-guide.md#searching-for-sources-and-files)) and tells alerts which files exist.
 
 - **Index file names** (**Settings → Source defaults**, on by default) turns it on or off for everyone; names already indexed stay until a source changes.
-- **List each source's files every**: 15 minutes by default, 5 minutes to a day.
+- **List each source's files every**: 30 minutes by default, 15 minutes to a day.
 - **Index file names** in the source editor leaves one source out and drops its names at once.
 
 Sources are listed four at a time, oldest index first, down to 32 folder levels; folders that can't be listed or are deeper are skipped, keeping their names already indexed. Disabled, left-out and backing-off sources are skipped.

@@ -58,14 +58,19 @@ export const pickPolicy = (settings: SystemSettings): PolicyFields =>
 export const policyChanged = (saved: PolicyFields | null, draft: PolicyFields | null): boolean =>
   saved !== null && draft !== null && POLICY_KEYS.some((key) => saved[key] !== draft[key])
 
-// Server-side limits (#344, #347), saved together with one button.
+// How often each source's file names are listed again, in minutes: the same
+// range the server accepts (app/system_settings.py, INT_BOUNDS).
+export const NAME_INDEX_MINUTES = { min: 15, max: 1440 } as const
+
+// Server-side limits (#344, #347), saved together with one button. The
+// ranges are the server's (app/system_settings.py, INT_BOUNDS).
 export const LIMIT_FIELDS = [
   {
     key: 'concurrency_global',
     label: 'Listings and downloads at once',
     unit: 'in all',
     min: 1,
-    max: 256,
+    max: 32,
     hint: 'Folder listings, file opens, downloads, folder ZIPs and archive listings running at the same time across the server.',
   },
   {
@@ -73,7 +78,7 @@ export const LIMIT_FIELDS = [
     label: 'At once on one source',
     unit: 'per source',
     min: 1,
-    max: 64,
+    max: 16,
     hint: "The same, on any one source, so one busy server can't take every slot. At most the number above.",
   },
   {
@@ -81,7 +86,7 @@ export const LIMIT_FIELDS = [
     label: 'Downloads per user',
     unit: 'per user',
     min: 1,
-    max: 32,
+    max: 8,
     hint: 'Downloads and folder ZIPs one person may have in progress.',
   },
   {

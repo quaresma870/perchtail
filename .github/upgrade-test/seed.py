@@ -135,7 +135,7 @@ def seed(api: Client, admin_password: str) -> dict:
             "update_check_enabled": False,
             # Added in 0.7.
             "name_index_enabled": False,
-            "name_index_minutes": 30,
+            "name_index_minutes": 45,
             "alerts_interval_seconds": 120,
             "credential_max_age_days": 30,
             "concurrency_global": 24,

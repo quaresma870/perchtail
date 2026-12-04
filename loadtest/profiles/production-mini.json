@@ -24,7 +24,7 @@
     "explorer_refresh_seconds": 30,
     "source_check_minutes": 1,
     "name_index_enabled": true,
-    "name_index_minutes": 5,
+    "name_index_minutes": 15,
     "alerts_interval_seconds": 60,
     "backup_interval_hours": 1
   },

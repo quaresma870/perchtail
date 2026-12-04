@@ -510,7 +510,7 @@ def costs(
     units += source_units(
         rows,
         float(settings.get("source_check_minutes", 10)),
-        float(settings.get("name_index_minutes", 15)),
+        float(settings.get("name_index_minutes", 30)),
     )
     for path in source_csvs or []:
         units += source_csv_units(rows, path.name, read_source_csv(path))

@@ -322,7 +322,7 @@ Connector work (listings, opens, Tail, downloads, folder ZIPs) is limited; a req
 - "This source is busy with other requests right now. Try again in a few seconds."
 - "You already have as many downloads and folder ZIPs in progress as this server allows. Wait for one to finish, then try again."
 
-Limits: **Settings → Explorer and limits → Limits**: **Listings and downloads at once** (32), **At once on one source** (8), **Downloads per user** (4). Downloads never take a source's last slot, so listings, opens and Tail keep working. The log has `limits.busy`; `/monitoring/health` shows usage ([monitoring.md](monitoring.md)).
+Limits: **Settings → Explorer and limits → Limits**: **Listings and downloads at once** (32), **At once on one source** (8), **Downloads per user** (2). Downloads never take a source's last slot, so listings, opens and Tail keep working. The log has `limits.busy`; `/monitoring/health` shows usage ([monitoring.md](monitoring.md)).
 
 <!-- private -->
 - Archive listings count as connector work too, and the 503 comes at once.

@@ -106,10 +106,12 @@ class BackupPublic(BaseModel):
     reason: str
 
 
-# Ranges for the server-side limits (#344).
-CONCURRENCY_GLOBAL_MAX = 256
-CONCURRENCY_PER_SOURCE_MAX = 64
-CONCURRENCY_USER_TRANSFERS_MAX = 32
+# Ranges for the server-side limits (#344) and the file-name index interval:
+# defined once, in app/system_settings.py, which also clamps stored values.
+_GLOBAL_MIN, _GLOBAL_MAX = system_settings.INT_BOUNDS["concurrency_global"]
+_PER_SOURCE_MIN, _PER_SOURCE_MAX = system_settings.INT_BOUNDS["concurrency_per_source"]
+_USER_MIN, _USER_MAX = system_settings.INT_BOUNDS["concurrency_user_transfers"]
+_INDEX_MIN, _INDEX_MAX = system_settings.INT_BOUNDS["name_index_minutes"]
 # Listing cap (#347): below an agent's own cap (collectors/agent.py).
 LISTING_MAX_ENTRIES_MIN = 100
 LISTING_MAX_ENTRIES_MAX = 20000
@@ -175,16 +177,14 @@ class SystemSettingsUpdate(BaseModel):
     tail_interval_seconds: TailIntervalSeconds | None = None
     source_check_minutes: int | None = Field(default=None, ge=0, le=1440)
     name_index_enabled: bool | None = None
-    # At least 5 minutes, so listings can't hammer the sources; at most a day.
-    name_index_minutes: int | None = Field(default=None, ge=5, le=1440)
+    # At least 15 minutes, so listings can't hammer the sources; at most a day.
+    name_index_minutes: int | None = Field(default=None, ge=_INDEX_MIN, le=_INDEX_MAX)
     # At least 15 s (the scheduler's tick), at most an hour.
     alerts_interval_seconds: int | None = Field(default=None, ge=15, le=3600)
     credential_max_age_days: int | None = Field(default=None, ge=0, le=3650)
-    concurrency_global: int | None = Field(default=None, ge=1, le=CONCURRENCY_GLOBAL_MAX)
-    concurrency_per_source: int | None = Field(default=None, ge=1, le=CONCURRENCY_PER_SOURCE_MAX)
-    concurrency_user_transfers: int | None = Field(
-        default=None, ge=1, le=CONCURRENCY_USER_TRANSFERS_MAX
-    )
+    concurrency_global: int | None = Field(default=None, ge=_GLOBAL_MIN, le=_GLOBAL_MAX)
+    concurrency_per_source: int | None = Field(default=None, ge=_PER_SOURCE_MIN, le=_PER_SOURCE_MAX)
+    concurrency_user_transfers: int | None = Field(default=None, ge=_USER_MIN, le=_USER_MAX)
     listing_max_entries: int | None = Field(
         default=None, ge=LISTING_MAX_ENTRIES_MIN, le=LISTING_MAX_ENTRIES_MAX
     )

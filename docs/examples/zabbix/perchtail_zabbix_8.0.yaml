@@ -960,7 +960,7 @@ zabbix_export:
           description: 'Scratch use, in % of SCRATCH_MAX_GB, above which it warns (PerchTail reports degraded from 90%).'
         - macro: '{$PERCHTAIL.NAME_INDEX.AGE.MAX}'
           value: '3600'
-          description: 'Seconds the oldest file-name index pass may reach. Keep it well above the index interval in Settings -> Source defaults (15 minutes by default).'
+          description: 'Seconds the oldest file-name index pass may reach. Keep it well above the index interval in Settings -> Source defaults (30 minutes by default).'
         - macro: '{$PERCHTAIL.SOURCES.FAILING.MAX}'
           value: '0'
           description: 'Sources allowed to fail their check before the trigger fires.'
