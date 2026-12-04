@@ -28,14 +28,14 @@
   "matrix": {
     "lists": [100, 1000, 10000],
     "sizes_mb": [1, 10, 50, 200],
-    "parallelism": [1, 5, 20],
+    "parallelism": [1, 5, 15],
     "delays_ms": [0, 1, 20, 80],
     "follow_seconds": 300,
     "follow_rate_kb_s": 256,
     "repeat": {"list": 5, "open": 2, "download": 2},
     "login_storm": 30,
     "mfa_logins": 3,
-    "capacity": [1, 2, 4, 8, 16, 32, 64],
+    "capacity": [1, 2, 4, 8, 16],
     "steps": ["matrix", "fixed", "features", "operation", "storms", "reliability"]
   },
   "scenarios": {

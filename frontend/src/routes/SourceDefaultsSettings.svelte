@@ -1,6 +1,10 @@
 <script lang="ts">
   import SystemSettingsPage from '../lib/components/SystemSettingsPage.svelte'
-  import { failureText, saveSystemSettings } from '../lib/system-settings-page'
+  import {
+    failureText,
+    NAME_INDEX_MINUTES,
+    saveSystemSettings,
+  } from '../lib/system-settings-page'
   import type { SystemSettings } from '../lib/types'
 
   let saving = false
@@ -12,8 +16,8 @@
 
   // File-name index (#304).
   let nameIndexEnabled = true
-  let nameIndexInput = '15'
-  let nameIndexSaved = 15
+  let nameIndexInput = '30'
+  let nameIndexSaved = 30
   let nameIndexError = ''
 
   // Credential age warning (#248), days; 0 = off.
@@ -166,7 +170,7 @@
     <div class="setting-row column">
       <div>
         <div class="setting-name">List each source's files every</div>
-        <p class="hint">A source is listed again once its index is older than this, a few sources at a time. From 5 minutes to a day.</p>
+        <p class="hint">A source is listed again once its index is older than this, a few sources at a time. From 15 minutes to a day.</p>
       </div>
       {#if nameIndexError}
         <p class="error">{nameIndexError}</p>
@@ -175,8 +179,8 @@
         <input
           class="input interval-input"
           type="number"
-          min="5"
-          max="1440"
+          min={NAME_INDEX_MINUTES.min}
+          max={NAME_INDEX_MINUTES.max}
           step="1"
           aria-label="File-name index interval in minutes"
           disabled={!nameIndexEnabled}

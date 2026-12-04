@@ -296,9 +296,9 @@ Saved with **Save limits**. A request over a limit is answered "busy" (HTTP 503,
 
 | Key | On screen | Default | Accepted values | Effect |
 |---|---|---|---|---|
-| `concurrency_global` | **Listings and downloads at once** | `32` | 1 to 256 | Listings, opens, Tail polls, downloads, folder ZIPs and archive listings at once on the server. |
-| `concurrency_per_source` | **At once on one source** | `8` | 1 to 64, and not above `concurrency_global` | The same, per source. |
-| `concurrency_user_transfers` | **Downloads per user** | `4` | 1 to 32 | Downloads and folder ZIPs one person may have in progress. |
+| `concurrency_global` | **Listings and downloads at once** | `32` | 1 to 32 | Listings, opens, Tail polls, downloads, folder ZIPs and archive listings at once on the server. |
+| `concurrency_per_source` | **At once on one source** | `8` | 1 to 16, and not above `concurrency_global` | The same, per source. |
+| `concurrency_user_transfers` | **Downloads per user** | `2` | 1 to 8 | Downloads and folder ZIPs one person may have in progress. |
 | `listing_max_entries` | **Entries per listing** | `5000` | 100 to 20000 | The most entries a folder or archive listing shows; a bigger folder says so, and the search finds the rest. |
 | `open_from_end_mb` | **Open from the end above** | `50` | `0` (off), or 1 to 100000 MiB | A bigger file opens at its last 1 MiB, without a copy in scratch, with **Load earlier** and **Load whole file**. `.gz` files and archive members always open whole. `0` opens every file whole (warning above 200 MB). |
 
@@ -321,7 +321,7 @@ No stored setting: **Generate token** (or **Regenerate token**) creates the bear
 |---|---|---|---|---|
 | `source_check_minutes` | **Check sources in the background** | `10` | `0` (off), or up to 1440 minutes | How often each source is checked, so the explorer shows which are down. Push-agent sources show their live connection. After three failures in a row a source backs off, up to 30 minutes. |
 | `name_index_enabled` | **Index file names** | on | on, off | The file-name index: names, sizes and times of rule-visible files, never content, for the search across sources and live alerts. Off stops the listings; what was indexed stays until a source changes. While off, the search across sources finds nothing and **Index now** is refused. Each source can opt out. |
-| `name_index_minutes` | **List each source's files every** | `15` | 5 to 1440 minutes | A source is listed again once its index is older than this. |
+| `name_index_minutes` | **List each source's files every** | `30` | 15 to 1440 minutes | A source is listed again once its index is older than this. |
 | `credential_max_age_days` | **Warn when a credential is older than** | `90` | `0` (off), or up to 3650 days | **Settings → Sources** marks sources whose credential is older. |
 | `source_max_roots` | **Folders per source** | `20` | 1 to 100 | Folders one source may read; `1` turns several off. Sources with more keep them but can't add more. |
 

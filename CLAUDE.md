@@ -72,7 +72,7 @@ One in-process APScheduler `BackgroundScheduler` (`app/scheduler.py`; coalesce, 
 | `scratch_idle_sweep` | `SCRATCH_SWEEP_INTERVAL_SECONDS` (60 s) | Deletes scratch entries untouched for `SCRATCH_IDLE_SECONDS` (300 s), never a busy one. |
 | `scratch_size_guard` | same | Evicts the oldest unreferenced scratch entries when scratch exceeds `SCRATCH_MAX_GB`. |
 | `alert_pass` | 15 s tick | Once the alerts interval (Settings → Alerts, 60 s) has passed, reads what was appended to watched files, queues webhook calls and sends or retries due ones. Does nothing while `alerts_enabled` is off (`alerts.pass_skipped_disabled`, DEBUG), and `/monitoring/health` then never reports it overdue. |
-| `name_index_sweep` | 1 min | Queues the sources whose file-name index is older than its interval (15 min) for the index worker pool. |
+| `name_index_sweep` | 1 min | Queues the sources whose file-name index is older than its interval (30 min) for the index worker pool. |
 | `source_checks` | 1 min | Checks the reachability of sources that are due (every 10 min, with backoff after failures) on the source-check worker pool. |
 | `agent_upgrades` | 1 min | Ends upgrade attempts that timed out and, inside the window, upgrades agents set to automatic. |
 | `audit_purge` | `AUDIT_PURGE_INTERVAL_SECONDS` (1 day), catch-up | Deletes audit rows older than the retention (Settings → Audit log, 365 days, at least 90; 0 keeps everything). |

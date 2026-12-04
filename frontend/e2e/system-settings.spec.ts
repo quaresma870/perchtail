@@ -318,15 +318,16 @@ test('system settings: server limits are saved and kept within range (#344)', as
 
   const perUser = page.getByLabel('Downloads per user')
   const perSource = page.getByLabel('At once on one source')
+  const overall = page.getByLabel('Listings and downloads at once')
   const save = page.getByRole('button', { name: 'Save limits' })
   const card = page.locator('.card', { has: save })
   // Defaults from app/system_settings.py; restored at the end.
-  await expect(perUser).toHaveValue('4')
+  await expect(perUser).toHaveValue('2')
   await expect(save).toBeDisabled()
 
-  await perUser.fill('99')
+  await perUser.fill('9')
   await save.click()
-  await expect(card.locator('.error')).toContainText('1 to 32')
+  await expect(card.locator('.error')).toContainText('1 to 8')
 
   await perUser.fill('3')
   await Promise.all([saved(page), save.click()])
@@ -335,12 +336,14 @@ test('system settings: server limits are saved and kept within range (#344)', as
   await expect(perUser).toHaveValue('3')
 
   // More at once on one source than in all is refused by the server.
-  await perSource.fill('64')
+  await overall.fill('12')
+  await perSource.fill('16')
   await save.click()
   await expect(card.locator('.error')).toContainText("can't be above")
 
+  await overall.fill('32')
   await perSource.fill('8')
-  await perUser.fill('4')
+  await perUser.fill('2')
   await Promise.all([saved(page), save.click()])
   await expect(save).toBeDisabled()
 })

@@ -609,7 +609,7 @@ def test_health_and_metrics_report_the_limits_in_use(session, metrics_client):
         "per_source_max": 8,
         "busiest_source_in_use": 1,
         "sources_in_use": {"42": 1},
-        "per_user_transfers_max": 4,
+        "per_user_transfers_max": 2,
         "transfers_in_use": 1,
         "busiest_user_transfers": 1,
         "rejected": {"global": 0, "source": 0, "user": 0},

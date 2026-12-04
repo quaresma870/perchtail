@@ -58,12 +58,12 @@ _DEFAULTS = {
     "tail_interval_seconds": 2,
     "source_check_minutes": 10,
     "name_index_enabled": True,
-    "name_index_minutes": 15,
+    "name_index_minutes": 30,
     "alerts_interval_seconds": 60,
     "credential_max_age_days": 90,
     "concurrency_global": 32,
     "concurrency_per_source": 8,
-    "concurrency_user_transfers": 4,
+    "concurrency_user_transfers": 2,
     "listing_max_entries": 5000,
     "open_from_end_mb": 50,
     "backup_interval_hours": 24,
@@ -495,11 +495,13 @@ def test_tail_interval_refuses_other_values(session, client_for, seconds):
     assert client.get("/system-settings").json()["tail_interval_seconds"] == 2
 
 
-@pytest.mark.parametrize("minutes", [4, 1441])
-def test_name_index_interval_is_kept_between_5_minutes_and_a_day(session, client_for, minutes):
+@pytest.mark.parametrize("minutes, status", [(14, 422), (15, 200), (1440, 200), (1441, 422)])
+def test_name_index_interval_is_kept_between_15_minutes_and_a_day(
+    session, client_for, minutes, status
+):
     admin = _make_user(session, is_super_admin=True)
     response = client_for(admin).patch("/system-settings", json={"name_index_minutes": minutes})
-    assert response.status_code == 422
+    assert response.status_code == status
 
 
 @pytest.mark.parametrize(
@@ -508,11 +510,19 @@ def test_name_index_interval_is_kept_between_5_minutes_and_a_day(session, client
         ({"concurrency_global": 32, "concurrency_per_source": 8}, 200),
         ({"concurrency_user_transfers": 5}, 200),
         ({"concurrency_global": 0}, 422),
-        ({"concurrency_global": 257}, 422),
-        ({"concurrency_per_source": 65}, 422),
+        # The ceilings: one process saturates before more could help.
+        ({"concurrency_global": 32, "concurrency_per_source": 16}, 200),
+        ({"concurrency_global": 33}, 422),
+        ({"concurrency_per_source": 17}, 422),
+        ({"concurrency_user_transfers": 8}, 200),
+        ({"concurrency_user_transfers": 9}, 422),
         ({"concurrency_user_transfers": 0}, 422),
+        (
+            {"concurrency_global": 1, "concurrency_per_source": 1, "concurrency_user_transfers": 1},
+            200,
+        ),
         # More per source than in all makes no sense (#344).
-        ({"concurrency_per_source": 40}, 422),
+        ({"concurrency_global": 12, "concurrency_per_source": 16}, 422),
         ({"concurrency_global": 2}, 422),
         ({"listing_max_entries": 100}, 200),
         ({"listing_max_entries": 99}, 422),
@@ -602,3 +612,90 @@ def test_winrm_sources_are_warned_about_by_count_only(session, client_for):
 def test_the_winrm_warning_needs_the_system_settings_capability(session, client_for):
     client = client_for(_make_user(session))
     assert client.get("/system-settings/warnings").status_code == 403
+
+
+# --- values stored outside the bounds are read within them -------------------
+
+
+@pytest.fixture()
+def fresh_clamp_warnings(monkeypatch):
+    from app import system_settings
+
+    monkeypatch.setattr(system_settings, "_clamp_warned", set())
+
+
+def _store(session, **values):
+    from app.models import SystemSetting
+
+    for key, value in values.items():
+        session.add(SystemSetting(key=key, value=str(value)))
+    session.commit()
+
+
+_STORED_ABOVE = {
+    "concurrency_global": (256, 32),
+    "concurrency_per_source": (64, 16),
+    "concurrency_user_transfers": (32, 8),
+    "name_index_minutes": (5, 15),
+}
+
+
+def test_new_defaults_on_a_database_with_nothing_stored(session):
+    from app import system_settings
+    from app.limits import current_limits
+
+    assert system_settings.get_int(session, "name_index_minutes") == 30
+    limits = current_limits(session)
+    assert (limits.global_max, limits.per_source, limits.per_user) == (32, 8, 2)
+
+
+def test_stored_values_outside_the_bounds_are_clamped_everywhere(
+    session, client_for, fresh_clamp_warnings
+):
+    from app import system_settings
+    from app.limits import current_limits
+    from app.name_index import interval as index_interval
+    from structlog.testing import capture_logs
+
+    _store(session, **{key: stored for key, (stored, _used) in _STORED_ABOVE.items()})
+    with capture_logs() as logs:
+        for key, (_stored, used) in _STORED_ABOVE.items():
+            assert system_settings.get_int(session, key) == used
+            assert system_settings.get_int(session, key) == used
+        limits = current_limits(session)
+        current = client_for(_make_user(session, is_super_admin=True)).get("/system-settings")
+    assert (limits.global_max, limits.per_source, limits.per_user) == (32, 16, 8)
+    assert index_interval(session).total_seconds() == 15 * 60
+    body = current.json()
+    for key, (_stored, used) in _STORED_ABOVE.items():
+        assert body[key] == used
+    warnings = [entry for entry in logs if entry["event"] == "system_settings.value_clamped"]
+    assert sorted(
+        (entry["key"], entry["stored"], entry["used"], entry["log_level"]) for entry in warnings
+    ) == sorted((key, stored, used, "warning") for key, (stored, used) in _STORED_ABOVE.items())
+
+
+def test_a_clamped_value_shown_by_the_form_can_be_saved_again(
+    session, client_for, fresh_clamp_warnings
+):
+    _store(session, concurrency_global=64, concurrency_per_source=64)
+    client = client_for(_make_user(session, is_super_admin=True))
+    shown = client.get("/system-settings").json()
+    response = client.patch(
+        "/system-settings",
+        json={key: shown[key] for key in ("concurrency_global", "concurrency_per_source")},
+    )
+    assert response.status_code == 200
+    assert response.json()["concurrency_global"] == 32
+    assert response.json()["concurrency_per_source"] == 16
+
+
+def test_values_within_the_bounds_are_read_as_stored(session, fresh_clamp_warnings):
+    from app import system_settings
+    from structlog.testing import capture_logs
+
+    _store(session, concurrency_global=20, name_index_minutes=60)
+    with capture_logs() as logs:
+        assert system_settings.get_int(session, "concurrency_global") == 20
+        assert system_settings.get_int(session, "name_index_minutes") == 60
+    assert not [entry for entry in logs if entry["event"] == "system_settings.value_clamped"]
