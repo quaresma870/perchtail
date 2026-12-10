@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+data/
+*.db
+*.log
+.ruff_cache/
+.pytest_cache/
+
+# Local tool settings
+.claude/
+
+# Secret files of docker-compose.postgres.yml
+/secrets/

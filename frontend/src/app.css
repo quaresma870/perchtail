@@ -1,0 +1,453 @@
+:root {
+  --bg: #0e1016;
+  --bg-elevated: #171a24;
+  --bg-elevated-2: #1e2230;
+  --bg-hover: #232838;
+  --border: #262b3d;
+  --border-soft: #1c2030;
+
+  --text: #e7e9f3;
+  --text-muted: #9099b0;
+  --text-faint: #858fa6;
+
+  --accent: #6365f0;
+  --accent-hover: #858df6;
+  --accent-strong: #5254e6;
+  --accent-text: #eef0ff;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --accent-border: rgba(99, 102, 241, 0.4);
+
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.14);
+  --warning-border: rgba(251, 191, 36, 0.45);
+  --danger-border: rgba(248, 113, 113, 0.5);
+  --muted-badge-bg: #2a2f42;
+  --muted-badge-text: #9099b0;
+
+  --protocol-ssh-bg: #1c2b45;
+  --protocol-ssh-text: #7cb0f2;
+  --protocol-smb-bg: #2f2545;
+  --protocol-smb-text: #c9a3f5;
+  --protocol-winrm-bg: #3c2a17;
+  --protocol-winrm-text: #f2a95c;
+  --protocol-local-bg: #1c3327;
+  --protocol-local-text: #6fcf9a;
+  --protocol-agent-bg: #33241c;
+  --protocol-agent-text: #f2946a;
+
+  --radius: 8px;
+  --radius-sm: 5px;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font: 14px/1.5 var(--font-sans);
+  background: var(--bg);
+  color: var(--text);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* A text box only grows downwards and never wider than the card around
+   it: dragging its corner sideways used to push it out of the card. */
+textarea {
+  resize: vertical;
+  max-width: 100%;
+}
+
+a {
+  color: var(--accent-hover);
+}
+
+code,
+.mono {
+  font-family: var(--font-mono);
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* Scrollbars, dark-theme friendly */
+* {
+  scrollbar-color: #333850 transparent;
+  scrollbar-width: thin;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #333850;
+  border-radius: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+/* Shared badge/pill primitives, usable from any component via :global() */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.9rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+.btn-primary:hover {
+  background: var(--accent-strong);
+}
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+.btn-ghost:hover {
+  border-color: var(--accent-border);
+  color: var(--text);
+}
+
+/* Row actions in settings tables (#301): small outlined buttons, the
+   destructive ones in red. */
+.btn-sm {
+  padding: 0.28rem 0.6rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+.btn-danger {
+  background: transparent;
+  border-color: rgba(248, 113, 113, 0.4);
+  color: var(--danger);
+}
+.btn-danger:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+.btn-danger-solid {
+  background: #dc2626;
+  color: #fff;
+}
+.btn-danger-solid:hover {
+  background: #ef4444;
+}
+.btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.row-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+/* Label above field, in popup forms. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+/* Setup warnings at the top of a Settings page (SystemWarningBanner). */
+.system-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-bottom: 1.25rem;
+}
+.system-warnings.flush {
+  margin-bottom: 0;
+}
+
+/* A help section's content (the Help page and the help panel). */
+.help-html {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.help-html :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.4rem 0 0.5rem;
+  line-height: 1.3;
+  scroll-margin-top: 1rem;
+}
+.help-html :is(h1, h2, h3, h4, h5, h6):focus {
+  outline: none;
+}
+.help-html :is(h1, h2, h3, h4, h5, h6):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.help-html h3 {
+  font-size: 1.05rem;
+}
+.help-html h4 {
+  font-size: 0.95rem;
+}
+.help-html code {
+  padding: 0.05rem 0.3rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated-2);
+  font-size: 0.88em;
+}
+.help-html pre {
+  overflow: auto;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.help-html pre code {
+  padding: 0;
+  background: none;
+}
+.help-html table {
+  display: block;
+  max-width: 100%;
+  overflow: auto;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+.help-html :is(th, td) {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  /* Cells break between words, not inside them (.help-html breaks anywhere,
+     for long paths and links in running text). */
+  overflow-wrap: break-word;
+}
+/* A setting's or variable's name in a cell stays whole: a table too wide
+   for the space scrolls sideways instead (display: block; overflow: auto). */
+.help-html :is(td, th) code {
+  overflow-wrap: normal;
+  word-break: normal;
+  white-space: nowrap;
+}
+.help-html th {
+  background: var(--bg-elevated-2);
+}
+.help-html img {
+  max-width: 100%;
+  height: auto;
+}
+.help-html blockquote {
+  margin: 0.8rem 0;
+  padding: 0.1rem 0.9rem;
+  border-left: 3px solid var(--border);
+  color: var(--text-muted);
+}
+
+.card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+}
+
+.input {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 0.5rem 0.6rem;
+}
+.input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* iOS-style toggle switch, built on a real checkbox for accessibility/forms —
+   wrap: <label class="switch"><input type="checkbox" .../><span class="switch-track"></span></label> */
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  width: 34px;
+  height: 20px;
+  flex: 0 0 auto;
+}
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+.switch-track {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  transition: background 0.15s ease;
+}
+.switch-track::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  transition:
+    transform 0.15s ease,
+    background 0.15s ease;
+}
+.switch input:checked + .switch-track {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.switch input:checked + .switch-track::before {
+  background: var(--accent);
+  transform: translateX(14px);
+}
+.switch input:disabled + .switch-track {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* The system settings blocks (Settings -> Source defaults, Sign-in security,
+   Explorer and limits, Alerts, Backups and updates, Monitoring, and the
+   settings on the Audit log page): cards of setting rows. */
+.settings-blocks .card {
+  display: flex;
+  flex-direction: column;
+}
+.settings-blocks .hint {
+  font-size: 0.85rem;
+  color: var(--text-faint);
+  margin: 0;
+  line-height: 1.5;
+}
+.settings-blocks .error {
+  color: var(--danger);
+  margin: 0;
+}
+/* A card's own hint, below its title: inset like the title and the rows,
+   as Settings -> Redaction does. */
+.settings-blocks .section-hint {
+  margin: 0 1.5rem 0.6rem;
+}
+.settings-blocks .warning {
+  color: var(--warning);
+  margin: 0.35rem 0 0;
+  font-size: 0.85rem;
+}
+.settings-blocks .section-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin: 0.9rem 1.1rem 0.2rem;
+}
+.settings-blocks .setting-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 1.1rem 1.5rem;
+  border-bottom: 1px solid var(--border-soft);
+}
+.settings-blocks .setting-row:last-child {
+  border-bottom: none;
+}
+.settings-blocks .setting-name {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 0.25rem;
+}
+.settings-blocks .setting-row .switch {
+  flex: 0 0 auto;
+  margin-top: 0.1rem;
+}
+.settings-blocks .setting-row.column {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+.settings-blocks .setting-row.column .btn {
+  align-self: flex-start;
+}
+.settings-blocks .retention-row,
+.settings-blocks .interval-row,
+.settings-blocks .limit-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.settings-blocks .retention-input,
+.settings-blocks .interval-input,
+.settings-blocks .limit-input {
+  width: 6rem;
+}
+.settings-blocks .view-select {
+  width: auto;
+  min-width: 7rem;
+}
