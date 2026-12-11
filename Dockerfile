@@ -28,6 +28,12 @@ RUN groupadd --system --gid 10001 perchtail \
         --shell /usr/sbin/nologin perchtail \
     && mkdir -p /data && chown perchtail:perchtail /data
 
+# No setuid or setgid programs (su, passwd, mount...): nothing in the image
+# needs them, and the entrypoint drops root with setpriv, which needs neither.
+# Without them, a flaw in one of those programs or in what they load (glibc)
+# can't give the app's user more rights, even where no-new-privileges isn't set.
+RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} +
+
 COPY backend/requirements.txt .
 # Every package is pinned with its hashes, so a package that changed on the
 # index (or a dependency missing from the pins) fails the build instead of

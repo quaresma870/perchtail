@@ -43,7 +43,7 @@ Sign in at `http://localhost:8080` as `admin` with that password, choose a new o
 
 ## Running it for real
 
-- **A fixed version.** Use the image of one release (`ghcr.io/quaresma870/perchtail:1.0.0`) instead of `:latest`, so it only changes when you upgrade, after a backup ([verifying releases](docs/verifying-releases.md), [upgrading](docs/upgrade.md)).
+- **A fixed version.** Use the image of one release (`ghcr.io/quaresma870/perchtail:1.0.1`) instead of `:latest`, so it only changes when you upgrade, after a backup ([verifying releases](docs/verifying-releases.md), [upgrading](docs/upgrade.md)).
 - **Behind TLS.** Never expose PerchTail without TLS and a reverse proxy in front: it holds every source's credentials. Port 8080 is published on `127.0.0.1` only; the [hardening checklist](docs/hardening.md) has the nginx configuration, `PUBLIC_BASE_URL`, `TRUSTED_PROXIES` and running the container as an unprivileged user.
 - **PostgreSQL.** `docker-compose.postgres.yml` runs PerchTail with a PostgreSQL 18 service ([configuration](docs/configuration.md#docker-compose-with-postgresql)); a SQLite installation moves over with `python -m app.migrate_database` ([upgrading](docs/upgrade.md#moving-from-sqlite-to-postgresql)).
 - **Kubernetes.** The Helm chart is at `oci://ghcr.io/quaresma870/charts/perchtail` ([Kubernetes](docs/kubernetes.md)).

@@ -21,7 +21,7 @@ Every release's image is signed with [cosign](https://docs.sigstore.dev/cosign/)
 Proves the image was built by this repository's release workflow from a release tag or the `dev`, `main` or a `hotfix/` branch:
 
 ```bash
-cosign verify ghcr.io/quaresma870/perchtail:1.0.0 \
+cosign verify ghcr.io/quaresma870/perchtail:1.0.1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/quaresma870/perchtail/\.github/workflows/release\.yml@refs/(tags/v[0-9].*|heads/(dev|main|hotfix/.+))$'
 ```
@@ -37,7 +37,7 @@ image: ghcr.io/quaresma870/perchtail@sha256:<digest>
 Records the repository, commit and workflow that built the image; check it with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-gh attestation verify oci://ghcr.io/quaresma870/perchtail:1.0.0 --repo quaresma870/perchtail
+gh attestation verify oci://ghcr.io/quaresma870/perchtail:1.0.1 --repo quaresma870/perchtail
 ```
 
 ### The signed image manifest
@@ -45,7 +45,7 @@ gh attestation verify oci://ghcr.io/quaresma870/perchtail:1.0.0 --repo quaresma8
 `perchtail-image.json.sig` is the Ed25519 signature of `perchtail-image.json` with the release key. With the public key from the release's tag and OpenSSL 3.0+:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/quaresma870/perchtail/v1.0.0/agent/internal/agent/upgrade_signing_key.pub
+curl -fsSLO https://raw.githubusercontent.com/quaresma870/perchtail/v1.0.1/agent/internal/agent/upgrade_signing_key.pub
 openssl pkeyutl -verify -pubin -inkey upgrade_signing_key.pub -rawin \
   -in perchtail-image.json -sigfile perchtail-image.json.sig
 ```
@@ -58,7 +58,7 @@ Checksums, their signature, then (optionally) the binary's provenance:
 sha256sum --ignore-missing -c SHA256SUMS
 openssl pkeyutl -verify -pubin -inkey upgrade_signing_key.pub -rawin \
   -in SHA256SUMS -sigfile SHA256SUMS.sig
-gh attestation verify perchtail-agent-1.0.0-linux-amd64 --repo quaresma870/perchtail
+gh attestation verify perchtail-agent-1.0.1-linux-amd64 --repo quaresma870/perchtail
 ```
 
 Agents check this signature themselves, with their built-in key, before a portal upgrade.
@@ -68,7 +68,7 @@ Agents check this signature themselves, with their built-in key, before a portal
 From 1.0.0 on, every release (release candidates included) publishes the chart ([kubernetes.md](kubernetes.md)) at `oci://ghcr.io/quaresma870/charts/perchtail` and as `perchtail-<version>.tgz`. Check its provenance in the registry, or on the file (`helm pull` gives the same file; examples use `1.0.0`):
 
 ```bash
-gh attestation verify oci://ghcr.io/quaresma870/charts/perchtail:1.0.0 --repo quaresma870/perchtail
+gh attestation verify oci://ghcr.io/quaresma870/charts/perchtail:1.0.1 --repo quaresma870/perchtail
 helm pull oci://ghcr.io/quaresma870/charts/perchtail --version 1.0.0
 gh attestation verify perchtail-1.0.0.tgz --repo quaresma870/perchtail
 ```

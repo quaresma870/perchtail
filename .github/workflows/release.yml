@@ -53,7 +53,7 @@ on:
       target:
         description: "Branch or commit to tag when the tag doesn't exist yet"
         required: false
-        default: dev
+        default: main
   release:
     types: [published]
 

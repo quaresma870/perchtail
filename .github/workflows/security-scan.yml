@@ -5,8 +5,9 @@ name: Security scan
 # failed run is the alert: it reaches the maintainers like any failed
 # workflow. Covers everything that ships -- the backend's Python packages,
 # the frontend's npm packages, the push agent's Go modules and standard
-# library, and the published image with its OS packages -- plus the
-# dev-only tooling, which is fixed on dev without a release.
+# library, and the published image with its OS packages -- on main, the
+# code of the latest release, plus its dev-only tooling. Changes on their way
+# to a release are checked before they are merged, outside this repository.
 
 on:
   schedule:
@@ -24,27 +25,18 @@ jobs:
         with:
           persist-credentials: false
           ref: main
-          path: main
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: dev
-          path: dev
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - name: pip-audit (main and dev)
+      - name: pip-audit
         run: |
-          pip install --require-hashes -r dev/.github/requirements/pip-audit.txt
+          pip install --require-hashes -r .github/requirements/pip-audit.txt
           status=0
-          for ref in main dev; do
-            for req in requirements.txt requirements-dev.txt; do
-              echo "== $ref $req"
-              pip-audit -r "$ref/backend/$req" || status=1
-            done
+          for req in requirements.txt requirements-dev.txt; do
+            echo "== $req"
+            pip-audit -r "backend/$req" || status=1
           done
           exit "$status"
 
@@ -55,13 +47,6 @@ jobs:
         with:
           persist-credentials: false
           ref: main
-          path: main
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: dev
-          path: dev
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -69,16 +54,10 @@ jobs:
           package-manager-cache: false
 
       # Every severity, dev dependencies included: the lockfile is all
-      # npm audit needs, nothing is installed. Both branches are checked
-      # with dev's script and dev's exceptions (.github/npm-audit-exceptions.json).
-      - name: npm audit (main and dev)
-        run: |
-          status=0
-          echo "== main"
-          python3 dev/.github/scripts/npm_audit.py --level low --other-branch main/frontend || status=1
-          echo "== dev"
-          python3 dev/.github/scripts/npm_audit.py --level low dev/frontend || status=1
-          exit "$status"
+      # npm audit needs, nothing is installed. The accepted advisories are in
+      # .github/npm-audit-exceptions.json.
+      - name: npm audit
+        run: python3 .github/scripts/npm_audit.py --level low frontend
 
   agent-source:
     runs-on: ubuntu-latest
@@ -86,11 +65,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: dev
+          ref: main
 
       # The Go release the agent is built with (see ci.yml and release.yml),
       # at its latest patch.
-      - name: govulncheck (dev)
+      - name: govulncheck (source)
         uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
           go-version-input: "1.27"
@@ -132,7 +111,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: dev
+          ref: main
       - name: Check the Grype exceptions' review dates
         run: python3 .github/scripts/grype_exceptions.py
 
