@@ -55,27 +55,31 @@ ignore:
     package:
       name: python
     reason: "Python 3.12 has no fix yet; pkgutil.get_data(); never called. Review by 2027-01-31."
+  - vulnerability: CVE-2026-107784
+    package:
+      name: python
+    reason: "Python 3.12 has no fix yet; tarfile extraction filters and Windows drive-relative names (C:foo); the image runs on Linux. Review by 2027-01-31."
   - vulnerability: GHSA-4xh5-x5gv-qwph
     package:
       name: pip
-    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image from 0.7.0 on. Review by 2026-12-31."
+    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image; only ensurepip's bundled wheel is left, never installed or run. Review by 2027-03-31."
   - vulnerability: GHSA-wf93-45jw-7689
     package:
       name: pip
-    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image from 0.7.0 on. Review by 2026-12-31."
+    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image; only ensurepip's bundled wheel is left, never installed or run. Review by 2027-03-31."
   - vulnerability: GHSA-qwm4-qh6w-59xr
     package:
       name: pip
-    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image from 0.7.0 on. Review by 2026-12-31."
+    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image; only ensurepip's bundled wheel is left, never installed or run. Review by 2027-03-31."
   - vulnerability: GHSA-jp4c-xjxw-mgf9
     package:
       name: pip
-    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image from 0.7.0 on. Review by 2026-12-31."
+    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image; only ensurepip's bundled wheel is left, never installed or run. Review by 2027-03-31."
   - vulnerability: GHSA-58qw-9mgm-455v
     package:
       name: pip
-    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image from 0.7.0 on. Review by 2026-12-31."
+    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image; only ensurepip's bundled wheel is left, never installed or run. Review by 2027-03-31."
   - vulnerability: GHSA-6vgw-5pg2-w6jp
     package:
       name: pip
-    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image from 0.7.0 on. Review by 2026-12-31."
+    reason: "pip runs only while the image is built, with hashed requirements, and is removed from the image; only ensurepip's bundled wheel is left, never installed or run. Review by 2027-03-31."
