@@ -1,4 +1,4 @@
-"""Scheduled jobs with a record (#327) and a bounded shutdown (#335).
+"""Scheduled jobs with a record and a bounded shutdown.
 
 Every job is added through `register`, which gives it a stable id and name
 and wraps it so each run stores its start, finish, result and error in
@@ -50,6 +50,21 @@ def error_text(exc: BaseException) -> str:
     return text[:MAX_ERROR]
 
 
+class JobSkipped:
+    """What a job returns when a run had nothing to do: the record keeps the
+    result of the last run that did something, so a failure stays until the
+    work succeeds. With `turned_off`, the run counts as working (an earlier
+    failure is cleared: a job that is off isn't failing) but isn't a new last
+    success."""
+
+    def __init__(self, *, turned_off: bool = False):
+        self.turned_off = turned_off
+
+
+NOTHING_TO_DO = JobSkipped()
+TURNED_OFF = JobSkipped(turned_off=True)
+
+
 def _engine():
     from app.db import engine  # deferred, so tests can patch app.db.engine
 
@@ -74,21 +89,25 @@ def run_recorded(job_id: str, func: Callable, kwargs: dict | None = None) -> boo
     started = utcnow()
     clock = time.monotonic()
     _write(job_id, last_started_at=started)
-    ok, error = True, None
+    ok, error, result = True, None, None
     try:
-        func(**(kwargs or {}))
+        result = func(**(kwargs or {}))
     except Exception as exc:  # noqa: BLE001 - recorded and logged here
         ok, error = False, error_text(exc)
         logger.exception("job.failed", job_id=job_id)
     finished = utcnow()
     values = {
         "last_finished_at": finished,
-        "last_ok": ok,
-        "last_error": error,
         "last_duration_ms": int((time.monotonic() - clock) * 1000),
     }
-    if ok:
-        values["last_success_at"] = finished
+    if not isinstance(result, JobSkipped):
+        values.update(last_ok=ok, last_error=error)
+        if ok:
+            values["last_success_at"] = finished
+    elif result.turned_off:
+        # True rather than None: monitoring drops a null, and would keep the
+        # failure it read last.
+        values.update(last_ok=True, last_error=None)
     _write(job_id, **values)
     return ok
 

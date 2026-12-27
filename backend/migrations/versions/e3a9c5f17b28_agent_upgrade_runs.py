@@ -4,7 +4,7 @@ Revision ID: e3a9c5f17b28
 Revises: f2b8d4c61e93
 Create Date: 2026-11-11 21:00:00.000000
 
-Upgrading push agents from the portal (#319): every attempt is stored in
+Upgrading push agents from the portal: every attempt is stored in
 agent_upgrade_run, and each source gets its own upgrade policy ("inherit"
 follows Settings -> Agents) and its count of consecutive failed upgrades.
 """

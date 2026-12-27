@@ -1,4 +1,4 @@
-"""Password recovery by email for local accounts (#244).
+"""Password recovery by email for local accounts.
 
 Off by default. It works only while the system setting
 `password_reset_enabled` is on (a super admin's choice, Settings -> Sign-in

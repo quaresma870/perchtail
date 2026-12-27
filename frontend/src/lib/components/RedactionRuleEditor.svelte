@@ -18,7 +18,7 @@
   } from '../redaction-rules'
   import type { RedactionRule, RedactionTestResult } from '../types'
 
-  // Custom redaction rules (#382, #249) of one scope: the system's
+  // Custom redaction rules of one scope: the system's
   // (rulesUrl="/redaction-rules", whose built-in rules are listed apart) or
   // a source's (`/sources/${id}/redaction-rules`). Super admins only; the
   // server refuses anyone else.

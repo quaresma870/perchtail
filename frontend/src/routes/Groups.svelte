@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Settings -> Groups (#246): user groups, with their members and grants.
+  // Settings -> Groups: user groups, with their members and grants.
   // Groups and their grants need manage_roles; a delegated admin only gets
   // the groups within their own access.
   import { onMount } from 'svelte'

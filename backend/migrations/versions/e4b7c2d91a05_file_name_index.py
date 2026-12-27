@@ -4,7 +4,7 @@ Revision ID: e4b7c2d91a05
 Revises: d9a4b2e61f08
 Create Date: 2026-11-07 23:00:00.000000
 
-The file-name index (#304): one row per rule-visible file of a source
+The file-name index: one row per rule-visible file of a source
 (path, size, modification time, never content), an FTS5 table with the
 trigram tokenizer over the paths, kept in step by triggers, and per-source
 state (on by default, last pass, file count, why the last pass stopped).

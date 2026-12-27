@@ -89,7 +89,7 @@ def _utf8_safe(text: str) -> str:
 
 
 class _Glob:
-    """A compiled glob: RE2 underneath (#347), so matching is linear in
+    """A compiled glob: RE2 underneath, so matching is linear in
     the path's length whatever the pattern (a glob with many `*` made
     Python's backtracking engine slow down sharply)."""
 
@@ -165,7 +165,13 @@ def _rule_matches(path: str, rule: Rule, ignore_case: bool) -> bool:
             # Fail closed: a broken include shows nothing, a broken exclude
             # hides everything it might have been written to cover.
             return rule.type == RuleType.exclude
-        return compiled.search(path) is not None
+        try:
+            return compiled.search(path) is not None
+        except UnicodeEncodeError:
+            # Fail closed, as for a broken pattern: a path RE2 can't search
+            # (a lone surrogate, from a name that isn't UTF-8) matches no
+            # include and every exclude, so it is never shown.
+            return rule.type == RuleType.exclude
     return _compile_glob(rule.pattern, ignore_case).match(path) is not None
 
 
@@ -338,7 +344,7 @@ def is_linked_entry_visible(
 
 def rules_case_insensitive(source: Source) -> bool:
     """Windows filesystems ignore case, so rules do too: SMB and WinRM
-    sources, and agents that reported running on Windows (#189)."""
+    sources, and agents that reported running on Windows."""
     if source.protocol in _WINDOWS_PROTOCOLS:
         return True
     return source.protocol == Protocol.agent and source.agent_os == "windows"
@@ -358,10 +364,12 @@ def is_safe_relative_path(path: str) -> bool:
     the path *as written*: `./secret/x`, `secret//x` or (on Windows, where a
     backslash is a separator) `secret\\x` all reach the same file as
     `secret/x` but wouldn't match an exclude rule written as `secret/**`.
-    Every path a listing produces is already canonical, so legitimate
-    browsing never sends anything this rejects. Also rules out absolute and
-    drive-letter paths (`/etc`, `C:\\...`) and NTFS alternate data streams
-    (`file:stream`)."""
+    Most listed paths are canonical, so legitimate browsing rarely sends
+    anything this rejects, but a listing doesn't guarantee it: a name on a
+    Linux source can hold a backslash or a control character and is listed
+    as it is (is_safe_archive_name is what a ZIP checks). Also rules out
+    absolute and drive-letter paths (`/etc`, `C:\\...`) and NTFS alternate
+    data streams (`file:stream`)."""
     if path == "":
         return True
     if "\\" in path or ":" in path:
@@ -369,6 +377,23 @@ def is_safe_relative_path(path: str) -> bool:
     if _has_control_character(path):
         return False
     return all(segment not in ("", ".", "..") for segment in path.split("/"))
+
+
+_DRIVE_SEGMENT = re.compile(r"^[A-Za-z]:")
+
+
+def is_safe_archive_name(name: str) -> bool:
+    """Whether `name`, a relative path as a listing gives it, is safe as the
+    name of an archive entry on every system: `/`-separated segments that
+    are not empty, `.` or `..`, no backslash (a separator to some
+    extractors), not absolute, no segment shaped like a drive letter
+    (`C:`), and no control character. A `:` anywhere else is fine."""
+    if "\\" in name or name.startswith("/") or _has_control_character(name):
+        return False
+    return all(
+        segment not in ("", ".", "..") and not _DRIVE_SEGMENT.match(segment)
+        for segment in name.split("/")
+    )
 
 
 def is_safe_windows_relative_path(path: str) -> bool:
@@ -381,3 +406,22 @@ def is_safe_windows_relative_path(path: str) -> bool:
         if segment.endswith((".", " ")) or _SHORT_NAME_ALIAS.match(segment):
             return False
     return True
+
+
+# The longest name (one path segment) Windows file systems accept.
+MAX_SEGMENT_CHARS = 255
+
+_WINDOWS_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{n}" for n in range(1, 10)}
+    | {f"LPT{n}" for n in range(1, 10)}
+)
+
+
+def is_windows_device_name(segment: str) -> bool:
+    """Whether a path segment names a Windows device (CON, PRN, AUX, NUL,
+    COM1-COM9, LPT1-LPT9), which Windows opens as the device whatever the
+    case and with or without an extension (`NUL.txt`); trailing dots and
+    spaces are ignored. `console` or `connect.txt` aren't devices."""
+    stem = segment.rstrip(". ").split(".", 1)[0].rstrip(" ")
+    return stem.upper() in _WINDOWS_DEVICE_NAMES

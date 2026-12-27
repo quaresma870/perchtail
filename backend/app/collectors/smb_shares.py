@@ -1,5 +1,5 @@
 """Lists the disk shares on an SMB server (the share picker for an SMB
-source's Base path, #159) with a minimal DCE/RPC client for SRVSVC
+source's Base path) with a minimal DCE/RPC client for SRVSVC
 NetrShareEnum (MS-SRVS 3.1.4.8, opnum 15, level 1) over the `\\srvsvc`
 named pipe -- smbprotocol has no share enumeration of its own, and pulling
 in impacket for one call isn't worth it.

@@ -1,6 +1,6 @@
 # Rotating CREDENTIAL_ENCRYPTION_KEY
 
-`CREDENTIAL_ENCRYPTION_KEY` (see [`.env.example`](../.env.example)) protects everything PerchTail encrypts at rest. Rotate it after a suspected exposure, when it is reported weak (`startup.weak_credential_encryption_key`), or as routine. One transaction re-encrypts source credentials, SSO provider settings (client secrets included), users' MFA secrets, the SMTP password and alert webhook URLs, and re-signs every audit log row under the new key.
+`CREDENTIAL_ENCRYPTION_KEY` (see [`.env.example`](../.env.example)) protects everything PerchTail encrypts at rest. Rotate it after a suspected exposure, when it is reported weak (`startup.weak_credential_encryption_key`), or as routine. One transaction re-encrypts source credentials, SSO provider settings (client secrets included), users' MFA secrets, the SMTP password and the notification channels' configuration (webhook and Slack URLs, email recipients), and re-signs every audit log row under the new key.
 
 The audit chain is verified under the old key first; if it doesn't verify, nothing is written: resolve the audit log's integrity banner first. Success adds a `credential_key.rotate` audit entry with the counts.
 
@@ -46,7 +46,7 @@ If a row fails to decrypt (wrong old key, or already rotated), nothing is writte
 
 Set `CREDENTIAL_ENCRYPTION_KEY` to the new value (`.env`, or `/etc/perchtail/perchtail.env` from source) and start PerchTail. The old key no longer works.
 
-**Alerts read their files again from the top**, so lines that matched before can be sent to the webhooks again.
+**Alerts read their files again from the top**, so lines that matched before can be sent to their channels again.
 
 **Older backups still need the old key** (and their files are encrypted with it unless `BACKUP_ENCRYPTION_KEY` is set): keep it, dated, as long as those backups, and make a new backup now ([backup-and-restore.md](backup-and-restore.md#the-key)).
 

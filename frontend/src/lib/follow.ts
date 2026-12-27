@@ -1,7 +1,7 @@
-// Incremental follow (#254): the viewer asks only for what was appended
+// Incremental follow: the viewer asks only for what was appended
 // since the bytes it holds (GET /sources/{id}/follow), and appends it.
 
-// How often Tail polls is a System setting (#283), one of these.
+// How often Tail polls is a System setting, one of these.
 export const TAIL_INTERVALS_SECONDS = [1, 2, 5, 10] as const
 export const DEFAULT_TAIL_INTERVAL_SECONDS = 2
 
@@ -55,7 +55,7 @@ export function readFollowHeaders(headers: Headers, previousOffset: number): Fol
   }
 }
 
-/** Redaction (#382, #249): what the server says about content it redacted
+/** Redaction: what the server says about content it redacted
  * (/open and /follow). Offsets stay in bytes of the original file, so the
  * Tail goes on from `sourceOffset`, not from the length received; the last
  * `partialBytes` of the body stand for an unfinished last line, which the

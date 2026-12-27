@@ -16,12 +16,16 @@ Every function:
 
 - accepts only paths under the folders in `%ProgramData%\PerchTail\jea-roots.txt`, after resolving `..`;
 - refuses a path that goes through a junction or symbolic link below one of those folders, without following it, and lists none;
+- checks, on the handle of each file it opens to read, that the file opened is the path asked for (`GetFinalPathNameByHandle`); the module defines that call once, with `Add-Type`, when the endpoint loads it;
+- says when a path asked for as a file is a folder, and answers a file deleted between that check and its open as not found;
 - only reads: files are opened with `FileShare.ReadWrite | Delete`, so a log a service is still writing can be read, and nothing is ever written;
 - runs as the connecting account (no virtual account), so that account's own NTFS permissions still apply.
 
 The endpoint runs in `NoLanguage` mode (`RestrictedRemoteServer`): PerchTail calls the functions by name, with typed parameters, and can't run anything else.
 
 ## Install
+
+The host must allow `Add-Type`, which the module runs as the endpoint loads it: where AppLocker, WDAC or an antivirus blocks it, PerchTail can't read files through the endpoint. Allow it before you register the role, or [move the source](../../source-setup.md#moving-a-winrm-source).
 
 On the Windows host, as an administrator, from a copy of this folder:
 
@@ -33,7 +37,7 @@ On the Windows host, as an administrator, from a copy of this folder:
 - `-Roots`: the folders PerchTail may read. A source's **Base path** must be one of them or inside one.
 - `-Name` (default `PerchTail`): the endpoint name to put in the source's **JEA endpoint** field.
 
-Run it again to change the folders or the group. Remove it with (use the `-Name` you chose, if not `PerchTail`):
+Run it again to change the folders or the group, and after upgrading PerchTail when the [upgrade notes](../../upgrade.md) say the role changed: an endpoint keeps the module it was registered with until then. `Get-Module -ListAvailable PerchTail.Jea` shows the version installed (1.1.0 for this one). Remove it with (use the `-Name` you chose, if not `PerchTail`):
 
 ```powershell
 Unregister-PSSessionConfiguration -Name PerchTail

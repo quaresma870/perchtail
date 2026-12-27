@@ -3,8 +3,8 @@
   import { formatAuditTime } from '../audit-format'
   import { CAPABILITY_HINTS, CAPABILITY_LABELS } from '../capabilities'
 
-  /** One customer or folder of a user's access in Settings -> Access review
-   * (#384), collapsed unless `expand` (set while searching), with the
+  /** One customer or folder of a user's access in Settings -> Access review,
+   * collapsed unless `expand` (set while searching), with the
    * folders below it and the sources in it. */
   export let group: AccessGroup
   export let expand = false

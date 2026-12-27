@@ -4,14 +4,14 @@ Revision ID: a3f5c8e17b42
 Revises: e4b7c2d91a05
 Create Date: 2026-11-08 16:00:00.000000
 
-The content index and its Search page go (#303): the FTS5 table, the
+The content index and its Search page go: the FTS5 table, the
 per-file index state, the per-source opt-in and the Search toggle are
-dropped, so the space they took comes back. Alerts read new lines live
-(#305): they gain a scope (folder or customer besides a source), a file
+dropped, so the space they took comes back. Alerts read new lines live:
+they gain a scope (folder or customer besides a source), a file
 glob, regex matching and delivery state, positions move from line numbers
 in the index to byte offsets in the files (existing alerts start again at
 the end of each file), and failed webhook calls wait in alert_delivery to
-be retried (#328).
+be retried.
 """
 
 from collections.abc import Sequence

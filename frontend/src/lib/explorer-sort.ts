@@ -1,4 +1,4 @@
-// How the explorer orders a folder (#273). Folders always come first; the
+// How the explorer orders a folder. Folders always come first; the
 // order inside each group is the user's choice (or the System default).
 import type { BrowseEntry, ExplorerSort } from './types'
 

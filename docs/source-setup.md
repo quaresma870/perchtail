@@ -23,7 +23,7 @@ All five ways read the same files under the same rules and send nothing ahead of
 
 - **No inbound port and no login account.** The agent dials out over `wss://`. PerchTail keeps only a hash of a per-source enrollment token, shown once; regenerating it disconnects the old agent.
 - **It reads only its folder**, `PERCHTAIL_BASE_PATH`, checked on the host for every path, and never sends files on its own.
-- **Content leaves the host redacted** when redaction applies; the server rejects any answer not redacted with the rules it sent.
+- **Content leaves the host redacted** when redaction applies; the server rejects any answer not redacted with the rules it sent and by the same redaction engine version as the server's (agents from 1.1.0; see [Where content is redacted](redaction.md#where-content-is-redacted)).
 - **Only what is asked for travels**: archives are listed and extracted on the host.
 - **Links are checked where they lead**, so a link swapped in between isn't followed.
 - **Signed upgrades from the portal** (Settings → Agents), only to a newer release signed with the release key; `PERCHTAIL_REMOTE_UPGRADE=false` turns this off on a host.
@@ -55,7 +55,8 @@ See [Agent](#agent-push-agent-for-hosts-not-reachable-inbound) below and [agent-
 - **Include rules follow the source's filesystem**: case-insensitive on SMB, WinRM and Windows agents, case-sensitive elsewhere. Exclude rules ignore case everywhere. Non-canonical paths (`./x`, `a//b`, backslashes; on Windows trailing dots or spaces and 8.3 names like `PROGRA~1`) are refused, so an exclude rule can't be sidestepped.
 - **Rules decide which folders show up.** A folder appears only if a file below it could be visible: `exclude secret/**` hides `secret` entirely, and with no rules nothing shows. To hide a folder reliably use a glob exclude like `folder/**` (regex rules are treated conservatively).
 - **Rules reach inside archives**, by path through the archive (`logs/old.zip/app.log`). An archive holding a file an exclude rule hides can't be opened or downloaded whole (its other files still can, one by one), and a folder ZIP leaves it out and lists it in `SKIPPED.txt`; the audit log records why. Archives that can't be read, or that hold another archive, are refused whole when the source has an exclude rule.
-- **Links are judged by where they lead.** On SSH, local and agent sources, a link is listed and read only when it leads inside the base path to something the rules show; otherwise it answers 404, audited with the reason `link_target_hidden`. SMB and WinRM never follow a junction or symlink.
+- **Links are judged by where they lead.** On SSH, local and agent sources, a link is listed and read only when it leads inside the base path to something the rules show; otherwise it answers 404, audited with the reason `link_target_hidden`. After opening a file or folder, PerchTail checks that it is still the one the rules were checked on, and refuses it the same way otherwise, audited with the reason `changed_during_read`. On SSH this narrows, but doesn't close, the window of a change made on the server during a read, as SFTP has no way to open a file without following a link: where someone who must not see some files can write to a folder PerchTail reads, use the push agent. SMB and WinRM never follow a junction or symlink: besides checking every folder of the path before opening it, they check the file they opened, on its handle, and refuse one that isn't the path asked for, with a 404 audited as `link_target_hidden` (before SMB 3.1.1 the check can't cover the folders above the file: see [SMB](#4-protocol-version-and-auth)).
+- **Rules are by path, so a hard link counts as the file it names.** A hard link in a visible folder to a hidden file on the same filesystem shows that file's content. Treat anyone who can create links in a visible folder as someone who can read whatever the source's account can read.
 - **SSH, SMB and WinRM need inbound access** from PerchTail on their port. If the host can't accept inbound connections, use the [agent](#agent-push-agent-for-hosts-not-reachable-inbound).
 - **The credential lives only in PerchTail**, encrypted with a key derived from `CREDENTIAL_ENCRYPTION_KEY` ([credential-key-rotation.md](credential-key-rotation.md)). Don't reuse it, and rotate it like any service account credential.
 
@@ -177,7 +178,9 @@ icacls "C:\ProgramData\AppName\Logs" /grant "DOMAIN\svc-perchtail:(OI)(CI)RX"
 
 ### 4. Protocol version and auth
 
-- Require SMB 3; disable SMBv1.
+- Require SMB 3; disable SMBv1. Prefer a server that speaks **SMB 3.1.1** (Windows Server 2016 and later, Windows 10 and later): only there can PerchTail ask the server, on the file it opened, where that file really is.
+- Links: PerchTail refuses junctions and symlinks below the share, checking each folder of a path before opening the file, then the opened file itself, which must not be a link. On SMB 3.1.1 it also asks the server for the opened file's real name and refuses it unless it is the path asked for (404, audited as `link_target_hidden`). Before SMB 3.1.1 PerchTail can't ask, so the check doesn't cover the folders above the file: a junction created in one of them during a read isn't noticed. Don't let others create links in the shared folder, or use the [push agent](#agent-push-agent-for-hosts-not-reachable-inbound), which checks where every file really is on the same open file.
+- A server that negotiates SMB 3.1.1 must answer that question (FileNormalizedNameInformation) on every file PerchTail opens. Windows does; a Samba server must implement it too. One that answers with an error instead reads nothing: the viewer says "The SMB server didn't confirm where the opened file is (FileNormalizedNameInformation, NT status …)", and PerchTail's log has `smb.normalized_name_unavailable` with the NT status. Update the server, or reach the host with the [push agent](#agent-push-agent-for-hosts-not-reachable-inbound).
 - PerchTail authenticates with NTLM (never Kerberos): require NTLMv2 at least.
 - **Require signing** (under **SMB security**, `smb_require_signing` in a bulk import) is on by default; turn it off only for a server that can't sign (the source page then warns). **Encrypt (SMB 3)** (`smb_encrypt`) asks for encryption and refuses a server that can't; it starts ticked in the editor, and is off when an API call or bulk import doesn't set it.
 
@@ -193,6 +196,10 @@ Allow TCP 445 inbound from the PerchTail connector's IP only.
 >
 > - **The read-only JEA endpoint (recommended).** Set **JEA endpoint (optional)**. The endpoint only lists and reads files under the folders you allow, refusing links; the account needs no admin rights and no remote shell. See step 2, option A.
 > - **A WinRS remote shell** (JEA endpoint empty). The account must be a local **Administrator** or be granted in the WinRM `RootSDDL` (`GXGR`): either way it has a **full remote shell**. See step 2, option B.
+
+Either way, every folder of a path is checked for junctions and symlinks before a file is opened, and the file opened is checked on its handle (`GetFinalPathNameByHandle`) to be the path asked for; one that isn't is refused with a 404 audited as `link_target_hidden`. Over a WinRS shell each read, each Tail poll included, defines that call with `Add-Type`, which compiles it on the host: its PowerShell must allow `Add-Type`, and the C# compiler and the account's `%TEMP%` folder must not be blocked (by AppLocker, WDAC or an antivirus), or the source can't read files. The JEA role defines it the same way, once, when the endpoint loads, so its host must allow it too. Over a WinRS shell that compilation takes about half a second per read, so Tail is slow; the [push agent](#agent-push-agent-for-hosts-not-reachable-inbound) has none of this. Each command goes to the host on cmd.exe's command line (about 8,000 characters once encoded), which still leaves room for a Windows path (base path included) of at least 353 characters, however long the base path is, past the usual 260: a longer path answers as a file that isn't there, audited with the reason `path_too_long`.
+
+Over WinRM, a path longer than Windows' classic limit (260 characters, base path included) can't be read with Windows PowerShell 5.1: it answers as one that isn't there. An SMB source reads longer paths.
 
 ### 1. Enable WinRM over HTTPS
 
@@ -212,7 +219,7 @@ A dedicated account such as `svc-perchtail`, for this host only, with NTFS read 
 .\Register-PerchTailJea.ps1 -Group 'CONTOSO\PerchTail Readers' -Roots 'D:\Logs', 'C:\inetpub\logs'
 ```
 
-This registers the endpoint `PerchTail`, allowed to read only those folders. Set **JEA endpoint** to `PerchTail`; the **Base path** must be one of those folders or inside one. The account needs nothing else. Details: [`docs/examples/jea/README.md`](examples/jea/README.md).
+This registers the endpoint `PerchTail`, allowed to read only those folders. Set **JEA endpoint** to `PerchTail`; the **Base path** must be one of those folders or inside one. The account needs nothing else. Its functions refuse junctions and links below those folders, and check on each file they open that it is the path asked for. Run the script again after an upgrade whose notes say the role changed: an endpoint keeps the role it was registered with. Details: [`docs/examples/jea/README.md`](examples/jea/README.md).
 
 **Option B -- a WinRS shell.** Leave **JEA endpoint** empty (the editor warns). The account needs either membership of local **Administrators**, or read and execute (`GXGR`) in the WinRM `RootSDDL`:
 

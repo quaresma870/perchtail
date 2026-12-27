@@ -5,7 +5,11 @@
   import { canOpenAuditLogPage, showsAlertsMenu } from './lib/settings-nav'
   import { currentHash } from './lib/hash'
   import { serverReachable } from './lib/server-status'
-  import { closeAllTabs } from './lib/viewer-tabs'
+  import { closeAllTabs, viewerState } from './lib/viewer-tabs'
+  import { maintenanceActive } from './lib/maintenance'
+  import { startMaintenanceWatch } from './lib/maintenance-watch'
+  import { saveOpenTabs } from './lib/reopen-tabs'
+  import Maintenance from './routes/Maintenance.svelte'
   import { refreshSystemSettings, refreshSystemSettingsIfStale, systemSettings } from './lib/settings'
   import Login from './routes/Login.svelte'
   import ForgotPassword from './routes/ForgotPassword.svelte'
@@ -32,6 +36,7 @@
   import SignInSecuritySettings from './routes/SignInSecuritySettings.svelte'
   import ExplorerSettings from './routes/ExplorerSettings.svelte'
   import AlertsSettings from './routes/AlertsSettings.svelte'
+  import NotificationsSettings from './routes/NotificationsSettings.svelte'
   import BackupsSettings from './routes/BackupsSettings.svelte'
   import MonitoringSettings from './routes/MonitoringSettings.svelte'
   import SeverityIndicatorsSettings from './routes/SeverityIndicatorsSettings.svelte'
@@ -80,6 +85,7 @@
     '/settings/sign-in-security': SignInSecuritySettings,
     '/settings/explorer': ExplorerSettings,
     '/settings/alerts': AlertsSettings,
+    '/settings/notifications': NotificationsSettings,
     '/settings/backups': BackupsSettings,
     '/settings/monitoring': MonitoringSettings,
     '/settings/severity-indicators': SeverityIndicatorsSettings,
@@ -89,10 +95,28 @@
     '/settings/import-export': ImportExportSettings,
   }
 
-  onMount(async () => {
-    await refreshCurrentUser()
-    await refreshSystemSettings()
+  onMount(() => {
+    // In the background, signed in or not: the maintenance page shows within
+    // 10 seconds, and the page reloads once maintenance is over.
+    const stopWatch = startMaintenanceWatch({ onEnd: () => window.location.reload() })
+    void (async () => {
+      try {
+        await refreshCurrentUser()
+        await refreshSystemSettings()
+      } catch {
+        // Answered 503 maintenance (the maintenance page shows) or not at
+        // all (the connection banner shows).
+      }
+    })()
+    return stopWatch
   })
+
+  // Entering maintenance: the open tabs are kept, to reopen afterwards.
+  let tabsSaved = false
+  $: if ($maintenanceActive && !tabsSaved) {
+    tabsSaved = true
+    if ($currentUser) saveOpenTabs($currentUser.id, $viewerState.tabs, $viewerState.activeKey)
+  }
 
   // Re-read system settings on navigation and when the tab is shown again,
   // so a change an admin makes (e.g. the Connections view) applies without a
@@ -104,10 +128,13 @@
   }
 
   // Pages for someone who isn't signed in: the login and password recovery
-  // by email (#244). Every other page sends them to the login.
+  // by email. Every other page sends them to the login. The query
+  // (e.g. the login's ?sso_error=) doesn't change the page.
   const PUBLIC_PATHS = ['/login', '/forgot-password', '/reset-password']
-  const isPublicPath = (path: string) =>
-    PUBLIC_PATHS.some((prefix) => path === prefix || path.startsWith(prefix + '/'))
+  const isPublicPath = (hash: string) => {
+    const path = hash.split('?')[0]
+    return PUBLIC_PATHS.some((prefix) => path === prefix || path.startsWith(prefix + '/'))
+  }
   $: if ($authChecked && !$currentUser && !isPublicPath($currentHash)) {
     push('/login')
   }
@@ -134,7 +161,7 @@
   $: if ($authChecked && $currentUser && ($currentHash === '/' || $currentHash === '')) {
     push('/viewer')
   }
-  // Settings -> Security and Sessions moved to My profile (#243); old links
+  // Settings -> Security and Sessions moved to My profile; old links
   // still land there for a release.
   $: if ($currentHash === '/settings/security' || $currentHash === '/settings/sessions') {
     push('/profile')
@@ -158,7 +185,7 @@
     push('/settings')
   }
 
-  // Redaction (#382, #249) is configured by super admins only; the API
+  // Redaction is configured by super admins only; the API
   // refuses anyone else too.
   $: if (
     $authChecked &&
@@ -181,6 +208,9 @@
 <svelte:document on:visibilitychange={onVisibility} />
 
 <main>
+  {#if $maintenanceActive && !isPublicPath($currentHash)}
+    <Maintenance />
+  {:else}
   {#if $authChecked && $currentUser && !isPublicPath($currentHash)}
     <nav>
       <div class="brand">
@@ -212,6 +242,7 @@
       <Router {routes} />
     </div>
   {/if}
+  {/if}
   <ConfirmHost />
   {#if $currentUser}
     <HelpDrawer />
@@ -219,7 +250,7 @@
 </main>
 
 <style>
-  /* The window itself never scrolls (#154): the nav stays put, ordinary
+  /* The window itself never scrolls: the nav stays put, ordinary
      pages scroll inside .content, and the viewer fills .content and
      scrolls only its own panes. */
   main {

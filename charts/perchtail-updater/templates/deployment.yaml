@@ -1,0 +1,141 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "perchtail-updater.fullname" . }}
+  labels:
+    {{- include "perchtail-updater.labels" . | nindent 4 }}
+spec:
+  # One updater, and the old pod gone before the new one starts: its state
+  # volume is ReadWriteOnce and it runs one attempt at a time.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "perchtail-updater.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "perchtail-updater.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "perchtail-updater.fullname" . }}
+      # The one pod of the namespace that reads the ServiceAccount's token: the
+      # updater needs it to call the Kubernetes API and `helm` to upgrade.
+      automountServiceAccountToken: true
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: updater
+          image: {{ include "perchtail-updater.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: UPDATER_BACKEND
+              value: kubernetes
+            - name: UPDATER_HELM_RELEASE
+              value: {{ include "perchtail-updater.release" . | quote }}
+            - name: UPDATER_LISTEN
+              value: ":8080"
+            - name: UPDATER_STATE_DIR
+              value: /var/lib/perchtail-updater
+            # The token is a file from the Secret, never an environment
+            # variable.
+            - name: UPDATER_TOKEN_FILE
+              value: /etc/perchtail-updater/{{ .Values.token.existingSecretKey }}
+            {{- if .Values.gitops }}
+            - name: UPDATER_GITOPS
+              value: "true"
+            {{- end }}
+            - name: PERCHTAIL_UPDATER_READY_TIMEOUT
+              value: {{ .Values.readyTimeout | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # The API has no path without the token: probe the port.
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/perchtail-updater
+            # The root filesystem is read-only; helm's cache, config and data
+            # folders are made under it.
+            - name: tmp
+              mountPath: /tmp
+            - name: token
+              mountPath: /etc/perchtail-updater
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ include "perchtail-updater.fullname" . }}-state
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: token
+          secret:
+            secretName: {{ include "perchtail-updater.tokenSecret" . }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.token.existingSecretKey }}
+                path: {{ .Values.token.existingSecretKey }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

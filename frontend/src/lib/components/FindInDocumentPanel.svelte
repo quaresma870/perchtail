@@ -15,13 +15,13 @@
   import { contextMenuIntent, findAllMenu, isMenuKey } from '../context-menu'
   import ContextMenu from './ContextMenu.svelte'
 
-  /** Notepad++-style "Find All" (#155): one row per matching line with the
+  /** Notepad++-style "Find All": one row per matching line with the
    * whole line shown and every match highlighted; rows can be selected
    * (click, Ctrl/Cmd+click, Shift+click, Ctrl/Cmd+A) and a right-click menu
    * copies them, narrows the results further (search in results / exclude
    * matching, chainable with a way back), or jumps to the line. Purely
    * client-side over the already-fetched content. The search itself comes
-   * from the find bar (#299). */
+   * from the find bar. */
   export let content = ''
   export let spec: FindSpec
   /** Said next to the count, e.g. that only part of the file is loaded. */
@@ -43,7 +43,7 @@
 
   onMount(() => resultsEl?.focus())
 
-  // Resizable (#285): dragging the handle on top, or its arrow keys, sets
+  // Resizable: dragging the handle on top, or its arrow keys, sets
   // the height; null keeps the default share of the pane.
   let panelEl: HTMLDivElement
   let heightPx: number | null = loadPanelHeight()
@@ -156,7 +156,7 @@
   }
 
   // The menu opens with a right-click (Shift+right-click keeps the
-  // browser's), or with the Menu key or Shift+F10 on the results (#287).
+  // browser's), or with the Menu key or Shift+F10 on the results.
   let lastKeyOpen: number | null = null
 
   function openMenu(row: number | null, event: MouseEvent) {

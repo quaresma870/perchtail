@@ -10,7 +10,7 @@
   import { systemSettings } from '../lib/settings'
   import type { RedactionRule, SystemSettings } from '../lib/types'
 
-  // Redaction (#382, #249): super admins only (the route and the API both
+  // Redaction: super admins only (the route and the API both
   // refuse anyone else). Everything here applies to every user, super
   // admins included.
   // "How redaction works" opens the redaction guide in the help panel (a

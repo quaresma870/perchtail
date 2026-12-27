@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "perchtail-updater.fullname" . }}
+  labels:
+    {{- include "perchtail-updater.labels" . | nindent 4 }}
+# Only the updater's pod mounts the token (its pod spec says so); nothing else
+# in the namespace needs this account.
+automountServiceAccountToken: false
+---
+# What `helm upgrade` and `helm rollback` of the PerchTail release change, in
+# this namespace only, and what the updater reads to follow the new pod
+# (docs/updater.md, "The updater's Role"). No pods/exec, pods/log, attach,
+# portforward or ephemeralcontainers, no creating or deleting pods directly and
+# no Jobs. It can create Deployments (so pods, with any ServiceAccount of the
+# namespace), Services, Ingresses and NetworkPolicies, and read every Secret of
+# the namespace: keep PerchTail in a namespace of its own.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "perchtail-updater.fullname" . }}
+  labels:
+    {{- include "perchtail-updater.labels" . | nindent 4 }}
+rules:
+  # Helm keeps each revision in a Secret named sh.helm.release.v1.<release>.v<N>,
+  # which no resourceNames can list, and the chart's Secret of the encryption
+  # key when the values hold it.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # PerchTail's Deployment: a name can't restrict list, watch and create.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["list", "watch", "create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: [{{ include "perchtail-updater.perchtailFullname" . | quote }}]
+    verbs: ["get", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+  # The chart keeps its claim (helm.sh/resource-policy: keep): never deleted.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "create", "update", "patch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses", "networkpolicies"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+  # To find the pod of the new revision and see how it is doing.
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "perchtail-updater.fullname" . }}
+  labels:
+    {{- include "perchtail-updater.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "perchtail-updater.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "perchtail-updater.fullname" . }}
+    namespace: {{ .Release.Namespace }}

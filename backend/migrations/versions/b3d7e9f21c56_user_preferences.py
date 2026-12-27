@@ -4,7 +4,7 @@ Revision ID: b3d7e9f21c56
 Revises: a8e2f6c10d49
 Create Date: 2026-11-06 20:00:00.000000
 
-Per-user display preferences (#273): a JSON object on the user, null for
+Per-user display preferences: a JSON object on the user, null for
 "the System defaults".
 """
 

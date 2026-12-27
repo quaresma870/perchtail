@@ -1,0 +1,65 @@
+# The one-click upgrade for PerchTail on Docker Compose (docs/updater.md).
+# It adds the updater, the only container with the Docker socket, and points
+# PerchTail at it. Kept in a file of its own, so that an install without it
+# never has the socket mounted. Turn it on in .env, next to the file you
+# already use:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.updater.yml
+#   (or docker-compose.postgres.yml:docker-compose.updater.yml)
+#   PERCHTAIL_IMAGE=ghcr.io/quaresma870/perchtail@sha256:<digest of the running version>
+#   DOCKER_SOCKET_GID=<the group of /var/run/docker.sock: stat -c %g /var/run/docker.sock>
+#
+# and create the token both sides share, once:
+#
+#   openssl rand -base64 32 > secrets/updater_token
+#
+# Whoever controls the updater controls this host: keep the token as secret
+# as CREDENTIAL_ENCRYPTION_KEY. The updater publishes no port; only PerchTail
+# reaches it, on this project's network. To turn the one-click upgrade off
+# from the server, set ONE_CLICK_UPGRADE=off in .env, or take this file out
+# of COMPOSE_FILE.
+
+services:
+  perchtail:
+    image: ${PERCHTAIL_IMAGE:?set PERCHTAIL_IMAGE in .env to the running image, by digest}
+    environment:
+      UPDATER_URL: http://perchtail-updater:8080
+      UPDATER_TOKEN_FILE: /run/secrets/updater_token
+    secrets:
+      - updater_token
+
+  perchtail-updater:
+    image: ${PERCHTAIL_UPDATER_IMAGE:-ghcr.io/quaresma870/perchtail-updater:1.1.0}
+    restart: unless-stopped
+    # The image's own user, not root. It reaches the socket through the
+    # socket's group, and rewrites the PERCHTAIL_IMAGE line of .env, so .env
+    # must be writable by this user or group (docs/updater.md).
+    user: "65532:65532"
+    group_add:
+      - "${DOCKER_SOCKET_GID:?set DOCKER_SOCKET_GID in .env to the group of /var/run/docker.sock}"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      UPDATER_TOKEN_FILE: /run/secrets/updater_token
+      UPDATER_ENV_FILE: /compose/.env
+      UPDATER_SERVICE: perchtail
+    secrets:
+      - updater_token
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # This project's folder, only for the PERCHTAIL_IMAGE line of .env.
+      - .:/compose
+      # The updater's state and Sigstore's trusted root.
+      - perchtail-updater:/var/lib/perchtail-updater
+
+secrets:
+  # Read by PerchTail (uid 10001) and the updater (uid 65532): mode 0644
+  # inside a folder only you can open (mode 0700), as for the other secrets.
+  updater_token:
+    file: ./secrets/updater_token
+
+volumes:
+  perchtail-updater:

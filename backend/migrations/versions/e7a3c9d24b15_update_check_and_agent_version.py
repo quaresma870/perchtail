@@ -4,7 +4,7 @@ Revision ID: e7a3c9d24b15
 Revises: d2b8e4f17a63
 Create Date: 2026-11-06 12:00:00.000000
 
-The release check's state (#215) and the version an agent reports on
+The release check's state and the version an agent reports on
 connect. Null for existing sources until their agent reconnects with 0.6 or
 later.
 """

@@ -1,4 +1,4 @@
-"""Rotation and retention for the app's own log file (#172).
+"""Rotation and retention for the app's own log file.
 
 The active file rotates when it reaches LOG_MAX_FILE_MB or at midnight,
 whichever comes first. Each rotated file is gzipped as

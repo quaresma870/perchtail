@@ -16,7 +16,7 @@ For anything beyond a small fix, please open an issue or discussion first. This 
 
 ## Development setup
 
-You need Python 3.12 (backend), Node.js 22 (frontend) and Go (push agent). Before opening a pull request, run `ruff check backend` and `black --check backend` from the repository root, `npx svelte-check --tsconfig ./tsconfig.app.json` and `npm run build` from `frontend/`, and `go vet ./...` and `gofmt -l .` from `agent/`.
+You need Python 3.13 (backend), Node.js 22 (frontend) and Go (push agent). Before opening a pull request, run `ruff check backend` and `black --check backend` from the repository root, `npx svelte-check --tsconfig ./tsconfig.app.json` and `npm run build` from `frontend/`, and `go vet ./...` and `gofmt -l .` from `agent/`.
 
 ## Conventions
 

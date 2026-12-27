@@ -4,7 +4,7 @@ Revision ID: d4a8f2c61e35
 Revises: a8d3f5c27e14
 Create Date: 2026-11-14 18:00:00.000000
 
-Redaction (#382, #249, app/redaction_rules.py): the redaction_rule table
+Redaction (app/redaction_rules.py): the redaction_rule table
 (system rules with a null source_id, and each source's own rules), with
 AUTOINCREMENT so an override never points at a reused id, and the
 source_redaction_override table (a source turning a system rule off). The

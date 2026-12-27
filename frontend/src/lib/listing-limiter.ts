@@ -1,4 +1,4 @@
-// The advanced filter's recursive search (#284) lists folders live over
+// The advanced filter's recursive search lists folders live over
 // SSH, SMB, WinRM or an agent. A limiter keeps one tick from opening many
 // connections at once: at most PER_SOURCE listings at a time per source,
 // and GLOBAL across all of them.

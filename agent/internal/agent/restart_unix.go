@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-// execSelf replaces this process with the upgraded binary (#319): same PID,
+// execSelf replaces this process with the upgraded binary: same PID,
 // same arguments and environment, so systemd (or any supervisor) keeps
 // tracking it as the same service. It only returns on failure.
 func execSelf(exe string) error {

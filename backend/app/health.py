@@ -27,7 +27,7 @@ READY_DB_TIMEOUT_MS = 2000
 
 
 def _database_writable(engine) -> bool:
-    """A real write that's rolled back (#330): it needs SQLite's write lock,
+    """A real write that's rolled back: it needs SQLite's write lock,
     so a locked or read-only database fails it, and leaves nothing behind.
     On PostgreSQL the write waits at most READY_DB_TIMEOUT_MS for a lock
     (`lock_timeout`) and runs at most as long (`statement_timeout`), both set

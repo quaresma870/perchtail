@@ -17,6 +17,7 @@ Related guides: [User guide](user-guide.md), [Configuration](configuration.md), 
 - [Email](#email)
 - [Audit log](#audit-log)
 - [Alerts](#alerts)
+- [System events](#system-events)
 - [File-name index](#file-name-index)
 - [Background source checks and statuses](#background-source-checks-and-statuses)
 - [Agents](#agents)
@@ -44,7 +45,7 @@ Related guides: [User guide](user-guide.md), [Configuration](configuration.md), 
 | Audit | **Audit log** | roles with **View audit log**, while the **Audit log** switch is on; and roles with **Manage system settings (feature toggles)**, which see the audit log's settings below the log |
 | Audit | **Access review** | roles with **View access report** |
 
-A super admin sees every page. [Configuration](configuration.md#system-settings) describes each setting.
+A super admin sees every page. [Configuration](configuration.md#system-settings) describes each setting. A YAML file given to **Import / export** is refused if it uses aliases (`*name`), and accepts at most 5000 folders, nested at most 32 levels deep ([bulk-import.md](bulk-import.md#how-an-import-works)).
 
 Each page has a **Help** button next to its title: it opens the page's part of these guides in a panel on the right (a link to another part opens it in the panel, **Open in Help** opens the Help page of the user menu in a new browser tab, **Close** or Escape closes it). The panel never leaves the page, so a form being filled in stays as it is. Drag its left edge to make it wider or narrower (or focus the edge and use the arrow keys, Home and End); the width is remembered in this browser, and a double click on the edge goes back to the default. On a window narrower than 800 pixels the panel takes the whole window. A page whose part of the guides your role doesn't cover has no button.
 
@@ -102,7 +103,7 @@ These limits decide what the explorer lists and what can be downloaded; the [Use
 - A `.tar.gz` or `.tgz` is read only up to its first 50,000 entries and 8 MiB of names; a bigger one lists its first entries ("This archive has more entries than were read; showing the N read.") and its members past them can't be opened. Split such archives.
 - A `.zip` with more than 50,000 entries can't be read (409 `archive_unreadable`, audited). Split such archives.
 - An encrypted `.zip` member, or one compressed with a method PerchTail can't read, answers "This archive member is encrypted or compressed with a method PerchTail can't read, so it can't be opened.", audited as `file.open_denied` or `file.download_denied` with the reason `member_encrypted` or `member_unsupported_compression`.
-- A damaged archive, or one that isn't really an archive, answers "This archive can't be read: it is damaged, or it isn't really a .zip or .tar.gz file."; a bad `.gz` file "This compressed file can't be read: it is damaged, or it isn't really a .gz file." Both are 409 `archive_unreadable`, audited with the reason `archive_unreadable`. On SSH, SMB and WinRM sources, a `.zip` that changes size while it is read gets the same answer; try again once the file is stable.
+- A damaged archive, or one that isn't really an archive, answers "This archive can't be read: it is damaged, or it isn't really a .zip or .tar.gz file."; a bad `.gz` file "This compressed file can't be read: it is damaged, or it isn't really a .gz file." Both are 409 `archive_unreadable`, audited with the reason `archive_unreadable`. On SSH, SMB and WinRM sources, a `.zip` that changes size while it is read gets the same answer; try again once the file is stable. So does a `.zip` whose entries overlap, or whose member's own header names another member, on the server and on a push agent (from 1.1.0).
 - A folder ZIP is refused before it starts with "This folder has more entries than a ZIP can list; narrow it to a subfolder" (reason `listing_truncated`) or "This folder is nested too deeply for a ZIP; narrow it to a subfolder" (`too_deep`, 32 levels or more), both audited as `file.download_denied`, and with a message naming its size and the limit when its files add up to more than `MAX_FETCH_MB`.
 
 ### The built-in application-log source
@@ -118,7 +119,7 @@ Rules decide which files and folders of a source are visible. They are edited on
 - In a glob, `*` matches within one folder, `?` one character, `**/` any number of folders (`**/*.log` matches `app.log` and `var/log/app.log`), and `**` on its own anything. A glob must match the whole path; a regular expression matches anywhere unless anchored with `^` and `$`. Rules use RE2: backreferences and lookaround are refused when you save.
 - Rules are evaluated in order and the **last matching rule wins**. A path no rule matches is hidden, and a source with **zero rules shows nothing**.
 - Include rules ignore letter case on SMB and WinRM sources and on push agents running on Windows, and respect it elsewhere. Exclude rules ignore letter case on every source.
-- Links are judged by where they lead: on SSH, local and push-agent sources, a symlink (or a Windows junction) is listed and read only when both its own path and its target are visible and the target is inside the base path. Otherwise it answers as if it didn't exist, audited with the reason `link_target_hidden`. SMB and WinRM sources never follow links.
+- Links are judged by where they lead: on SSH, local and push-agent sources, a symlink (or a Windows junction) is listed and read only when both its own path and its target are visible and the target is inside the base path. Otherwise it answers as if it didn't exist, audited with the reason `link_target_hidden`. SMB and WinRM sources never follow links, and refuse the same way a file that isn't the path asked for once opened ([source-setup.md](source-setup.md#4-protocol-version-and-auth) for SMB before 3.1.1).
 - A file or folder whose name contains a control character (a newline, a tab) is never listed.
 - A source has at most 500 rules, and a pattern (with its `re:` prefix) at most 1000 characters. Rules saved before these limits keep working, but can't be changed or re-applied until they fit.
 
@@ -150,8 +151,8 @@ The role editor has **Name**; **Super-admin (bypasses all grants, reaches system
 | On screen | Key | What it allows |
 |---|---|---|
 | **Create new sources** | `create_source` | **Settings → Folders** and **Settings → Agents**. With `manage_source` where it applies: add, edit, move and delete sources, add, rename, move and delete folders, rename and delete customers, change credentials in bulk, regenerate agent tokens, use **Browse…** with a saved credential, and upgrade push agents. |
-| **Manage users** | `manage_users` | **Settings → Users**: create users, change their role, name and email, reset passwords, deactivate and reactivate. Also group members, each user's own grants (see [Groups and a user's own grants](#groups-and-a-users-own-grants)) and [temporary access](#temporary-access). |
-| **Manage roles** | `manage_roles` | **Settings → Roles** and **Settings → Groups**: roles, groups and their grants. Short of super admin, only those within your own access (see [Delegated administrators](#delegated-administrators)). |
+| **Manage users** | `manage_users` | **Settings → Users**: create users, change their role, name and email, reset passwords, deactivate and reactivate. Also group members, each user's own grants (see [Groups and a user's own grants](#groups-and-a-users-own-grants)) and [temporary access](#temporary-access). Short of super admin, not the account of another user whose role has **Manage users** or **Manage roles** (see [Delegated administrators](#delegated-administrators)). |
+| **Manage roles** | `manage_roles` | **Settings → Roles** and **Settings → Groups**: roles, groups and their grants. Short of super admin, only those within your own access, and not a role with **Manage users** or **Manage roles** that someone holds (see [Delegated administrators](#delegated-administrators)). |
 | **Manage SSO settings** | `manage_sso` | **Settings → Single sign-on**: the OIDC provider and the group-to-role mappings. With **Manage roles**, also which identity provider group fills a group (see [Groups filled by the identity provider](#groups-filled-by-the-identity-provider)). |
 | **Manage system settings (feature toggles)** | `manage_system_settings` | **Settings → Source defaults**, **Sign-in security**, **Severity indicators**, **Explorer and limits**, **Alerts**, **Backups and updates**, **Monitoring** (the monitoring token), the settings on **Audit log**, and the system-wide agent upgrade policy and window. |
 | **View audit log** | `view_audit_log` | **Settings → Audit log**, including **Verify now**. |
@@ -202,8 +203,8 @@ A delegated administrator has **Manage users**, **Manage roles** or **Manage SSO
 - They give a role only global capabilities they hold, and add a grant only when they hold its capabilities at that scope and below.
 - They assign a role, create a user with it, duplicate it or map an SSO group to it only when the whole role is within their own access.
 - They can't reset the password of, deactivate or edit a user whose role, groups, own grants or active temporary grants reach beyond their own access. Their own account is always within reach, but changing their own role is refused.
-- Only a super admin resets the password of, deactivates, changes the role of, changes the groups or own grants of, or gives or revokes temporary access for a user whose role has **Manage users** or **Manage roles**: refused as `access.denied` with the reason `peer_admin`. The rule also applies through a group: only a super admin gives, changes or removes a grant of, gives or revokes temporary access for, changes the identity provider group of, removes the identity provider members of, or deletes a group one of whose members has such a role; renaming it or changing its description stays open to delegated admins.
-- They see only roles and groups within their own access; others answer as if they didn't exist, on every action (reading, changing, duplicating, deleting, grants, members, temporary access), and in the access report and **Why can this user see…?** such a group is shown as "a group you can't manage", without its name. A change that would take a group or a user beyond their access is refused and undone.
+- Only a super admin changes the account (display name, e-mail address, role, active state) of, resets the password of, changes the groups or own grants of, or gives or revokes temporary access for another user whose role has **Manage users** or **Manage roles**; each of them still changes their own name and e-mail address (**My profile**, or their row in **Users**), but, short of super admin, can't deactivate their own account, reset its password or end its sessions from **Users**. Refused as `access.denied` with the reason `peer_admin`. The rule also applies through a group: only a super admin gives, changes or removes a grant of, gives or revokes temporary access for, changes the identity provider group of, removes the identity provider members of, or deletes a group one of whose members has such a role; renaming it or changing its description stays open to delegated admins. And it applies through the role: only a super admin changes, deletes or changes the grants of a role that has **Manage users** or **Manage roles** while an account holds it, deactivated ones included; duplicating it stays open, and a role nobody holds is as any other.
+- They see only roles and groups within their own access; others answer as if they didn't exist, on every action (reading, changing, duplicating, deleting, grants, members, temporary access), and in the access report and **Why can this user see…?** such a group is shown as "a group you can't manage" and such a role as "A role outside your access", without their names. A change that would take a group or a user beyond their access is refused and undone.
 - They can't change their own access: a group they are in, their own memberships or grants, or temporary access for themselves or their groups. Refused as `access.denied` with the reason `own_access`.
 
 The role editor's **Target** list shows the customers and folders within their reach and the sources they can view.
@@ -245,7 +246,7 @@ An administrator with **Manage users** can give a user or a group access to a cu
 - The end must be in the future and at most `temporary_access_max_hours` ahead (168 hours by default; 1 to 2160, see [configuration.md](configuration.md#settings--sign-in-security)).
 - It can't be given to a deactivated user; a group's later members hold it too. It never reaches the built-in application-log source.
 - The administrator gives no more than they hold there (role, groups and own grants, never their own temporary access), only to users and groups within their access, and, short of super admin, never to themselves, their groups or a user whose role has **Manage users** or **Manage roles** (`own_access`, `peer_admin`). The same applies to **Revoke**.
-- Once the end passes it gives nothing on the next request, cleaned up or not: a download already being sent finishes, the next poll of a Tail is refused. The `temporary_access_expiry` job deletes ended ones every minute.
+- Once the end passes it gives nothing on the next request, cleaned up or not: a download already being sent finishes, the next poll of a Tail is refused. A folder ZIP already started ends before its next file, incomplete: access and rules are checked again before each file. The `temporary_access_expiry` job deletes ended ones every minute.
 - It can't be extended: revoke it and give a new one. Deleting its scope or its group ends it.
 - Every step is audited: `access.temporary_granted`, `access.revoked` and `access.expired`, each with its reason (see [audit-events.md](audit-events.md)).
 
@@ -255,12 +256,12 @@ An administrator with **Manage users** can give a user or a group access to a cu
 
 **Settings → Users** lists every account with its role, status, sign-in type (**Local** or **SSO**) and last login, with filters and sortable columns.
 
-- **+ New user** creates a local account: **Username**, optional **Display name** and **Email**, a **Temporary password** that follows the password policy, and a **Role**. The user must choose a new password at first sign-in (**must change password** until then).
-- **Edit** changes a local account's display name and email, the role and **Active**; an SSO account's name and email come from the identity provider. Usernames can't be changed. The **Role** list in each row changes the role at once.
+- **+ New user** creates a local account: **Username** (up to 40 characters; accounts created before keep longer ones), optional **Display name** and **Email**, a **Temporary password** that follows the password policy, and a **Role**. The user must choose a new password at first sign-in (**must change password** until then).
+- **Edit** changes a local account's display name and email, the role and **Active**; an SSO account's name and email come from the identity provider. Usernames can't be changed. The **Role** list in each row changes the role at once. Only a super admin edits another account whose role manages users or roles.
 - **Access** opens the user's role, groups, own grants and temporary access, each changeable within your own access (see [Delegated administrators](#delegated-administrators)), and **Why can this user see…?** (see [Why can this user see a source?](#why-can-this-user-see-a-source)).
 - **Reset password** (local accounts only) creates a random temporary password, shows it once, signs the user out everywhere and makes them choose a new one at next sign-in.
 - **End sessions** signs the user out on every device, audited as `session.revoke` (`reason`: `admin`). Only a super admin can do it to an account whose role manages users or roles.
-- **Deactivate** ends all the user's sessions, stops them signing in and stops their alerts; their audit history is kept. **Reactivate** restores the account without the old sessions.
+- **Deactivate** ends all the user's sessions, stops them signing in and stops their alerts; their audit history is kept. **Reactivate** restores the account without the old sessions. Only a super admin deactivates or reactivates another account whose role manages users or roles.
 
 Users are never deleted, only deactivated. The last active super admin can't be deactivated or moved to a role without super admin.
 
@@ -329,6 +330,7 @@ A super admin's report covers every user and source, the built-in application-lo
 - every active user who holds something there (super admins included), with only that access; users without access there only when the reviewer also has **Manage users**;
 - folder names above the reviewer's own grant are left out (`folder_path_truncated` `true`, `…` in the CSV), and so are the id and name of a grant scope above it and a temporary grant's `reason` there;
 - `groups` lists only the groups within the reviewer's own access;
+- a role beyond the reviewer's own access (a user's role, or one an access comes from in `via`) is shown without its id or name: `role` is `{"id": null, "name": null, "outside_authority": true}`, its `via` entries have `principal_id` and `principal_name` `null`, and the page and **Why can this user see…?** show it as "A role outside your access" (`(a role outside your authority)` in the CSV); what it gives is still listed;
 - a source's customer is always shown, since the reviewer already sees it in the Sources list.
 
 ### CSV columns
@@ -400,7 +402,7 @@ A member added by SSO can't be removed alone (409): remove them at the identity 
 | **CA certificate** | Optional PEM certificates trusted besides the system's, for an internal CA. The certificate is always checked and must name the host in **SMTP server**. |
 | **Enabled** | Turns sending on or off without losing the settings. |
 
-The server can be on a private network or the internet, but not on loopback, a link-local address (cloud metadata services included), or a multicast, unspecified or reserved address. The name is checked when saved and before every message, and PerchTail connects to the address it checked.
+The server can be on a private network or the internet, but not on loopback, a link-local address (cloud metadata services included), or a multicast, unspecified or reserved address. The name is checked when saved and before every message, and PerchTail connects to the address it checked. A server that is refused always gets the same message ("The SMTP server can't be used: its name doesn't resolve, or resolves to a loopback, link-local, multicast, unspecified or reserved address"); the reason is in the server log (`smtp_host.refused`). An email address can't contain a comma, semicolon, angle bracket, parenthesis, square bracket, backslash, quote or colon, and every email goes to exactly the address it is for.
 
 **Remove** deletes the saved settings, password included, and stops all sending. **Send test message** (once settings are saved) sends `Test message from PerchTail` to the **Recipient**, or to your own email, and shows the result; at most 5 per minute for the whole installation. Errors never include the password or the server's reply.
 
@@ -424,26 +426,27 @@ Users must enter their current password to change their own email in **My profil
 
 ## Audit log
 
-**Settings → Audit log** lists every sign-in, every change to sources, rules, roles, users, customers, folders, SSO and system settings, every file open, Tail start, download and folder ZIP, and every alert change.
+**Settings → Audit log** lists every sign-in, every change to sources, rules, roles, users, customers, folders, SSO and system settings, every file open, Tail start, download and folder ZIP, and every change to alerts and notification channels.
 
 - Columns: **Time**, **User**, **Action**, **Target**, **From** (the client's address and User-Agent), **Session** (a short reference, never the token) and **Details**. Times are in your browser's time zone. **Time**, **User**, **Action** and **Target** sort every matching entry.
 - Filter by **Action**, by target and by **Date range**; **Clear filters** resets them.
 - Targets link to the object while it exists; a deleted one shows its id. Pages hold 50 entries.
+- **Export CSV** and **Export JSON Lines** download every entry the filters select, in the order of the hash chain, with each entry's hashes. The JSON Lines file ends in a summary signed with the audit chain's key and can be verified on the host with `python -m app.audit_verify_export`; each export is audited as `audit.export` ([Exporting](audit-events.md#exporting)).
 
 The **Audit log** switch (below the log) hides the log page and answers 404 to everyone except a super admin, whom the API still answers; events are still recorded, and whoever manages system settings still sees the page to turn it back on. **Audit folder listings** records every folder listed below a source's root; only a super admin can turn it off. Every event is listed in [audit-events.md](audit-events.md).
 
 ### Integrity
 
-Each audit entry is chained to the previous one with a keyed hash derived from `CREDENTIAL_ENCRYPTION_KEY`, so changing a row, or deleting a row other than the newest, breaks the chain from that row on. Deleting the most recent rows is not detected ([security-model.md](security-model.md)). [Rotating the key](credential-key-rotation.md) re-signs the chain.
+Each audit entry is chained to the previous one with a keyed hash derived from `CREDENTIAL_ENCRYPTION_KEY`, so changing or deleting a row breaks the chain from that row on. The newest entry's hash is also signed under the key and kept outside the entries, so deleting the most recent rows is detected too, and each new entry chains from that signed hash, so the deletion stays detected after new entries and restarts ([security-model.md](security-model.md)). [Rotating the key](credential-key-rotation.md) re-signs the chain.
 
 The banner shows the last check:
 
 - **Audit log integrity verified**, with the time.
 - **Tampering detected**, with the row where the chain breaks; nothing from there on can be trusted as unaltered.
-- A warning for breaks that PerchTail itself wrote through concurrent writes in versions before 0.5.2, shown as **the #213 race**: a super admin clicks **Mark as known**, then **Record as known**, and verification then accepts exactly those rows. Any other break is still tampering.
+- A warning for breaks that PerchTail itself wrote through concurrent writes in versions before 0.5.2, shown as from **the race of concurrent writes before 0.5.2**: a super admin clicks **Mark as known**, then **Record as known**, and verification then accepts exactly those rows. Any other break is still tampering.
 - **Audit log integrity has not been checked yet**.
 
-The check runs every `AUDIT_INTEGRITY_CHECK_INTERVAL_DAYS` days (1 by default). **Verify now** runs it at once. A broken chain turns `/monitoring/health` to `degraded` ([Monitoring](monitoring.md)).
+The check runs every `AUDIT_INTEGRITY_CHECK_INTERVAL_DAYS` days (1 by default). **Verify now** runs it at once, and, like the scheduled check, opens the `audit.chain_broken` [system event](#system-events) when it finds a break and closes it when the chain verifies. A broken chain turns `/monitoring/health` to `degraded` ([Monitoring](monitoring.md)).
 
 ### Retention
 
@@ -451,19 +454,21 @@ The check runs every `AUDIT_INTEGRITY_CHECK_INTERVAL_DAYS` days (1 by default). 
 
 ## Alerts
 
-An alert calls a webhook when a new line matching its query is written to the files it watches. **Alerts** in the top bar shows the alerts you own; each user sees only their own, super admins included. Someone else's alert can't be changed, tested or deleted: it answers as if it didn't exist, and the attempt is audited (`access.denied`, `alert_not_owned`).
+An alert notifies its [channels](#notification-channels) (webhook, email or Slack) when a new line matching its query is written to the files it watches. **Alerts** in the top bar shows the alerts you own; each user sees only their own, super admins included. Someone else's alert can't be changed, tested or deleted: it answers as if it didn't exist, and the attempt is audited (`access.denied`, `alert_not_owned`).
 
 ### Turning alerts on and off
 
-Alerts are off on a new install, so nothing calls a webhook until a super admin turns on **Allow alerts** on **Settings → Alerts** (`alerts_enabled`, see [configuration.md](configuration.md#settings--alerts)); an install upgraded from an earlier version keeps them on. Only a super admin changes it; whoever else manages system settings sees it but can't change it.
+Alerts are off on a new install, so no alert notification is sent until a super admin turns on **Allow alerts** on **Settings → Alerts** (`alerts_enabled`, see [configuration.md](configuration.md#settings--alerts)); an install upgraded from an earlier version keeps them on. Only a super admin changes it; whoever else manages system settings sees it but can't change it.
 
-- While off, the **Alerts** menu and page are gone (the page says "Alerts are turned off."), no file is read and no webhook is called. Existing alerts are kept but paused: they can still be listed and deleted through the API, while creating, changing or testing one is refused (409, `alerts_disabled`, audited as `access.denied`).
-- Turning it off asks first, then drops every webhook call waiting to be sent or retried; the `system_settings.update` entry records how many (`dropped_deliveries`).
+- While off, the **Alerts** menu and page are gone (the page says "Alerts are turned off."), no file is read and no notification is sent. Existing alerts are kept but paused: they can still be listed and deleted through the API, while creating, changing or testing one is refused (409, `alerts_disabled`, audited as `access.denied`).
+- Turning it off asks first, then drops every alert notification waiting to be sent or retried; the `system_settings.update` entry records how many (`dropped_deliveries`).
 - Turning it on again starts each alert at the current end of its files, as the [file-name index](#file-name-index) lists them: nothing written while alerts were off fires.
 
 ### Who can create alerts
 
 The **Alerts** menu shows only to super admins and roles with **Create and edit alerts (webhooks export log content)**, while alerts are on; anyone else opening the page is told "You can't use alerts.". Creating, editing, testing and turning alerts on or off needs that capability; without it you can still delete your own through the API. An alert runs only while its owner is active and holds that capability, and reads only sources its owner can currently view.
+
+The name of an alert or of a notification channel is a single line: line breaks and other control characters are refused. A failure while sending one notification counts as a failed delivery of that notification only; the others are still sent.
 
 ### Creating an alert
 
@@ -473,13 +478,42 @@ The **Alerts** menu shows only to super admins and roles with **Create and edit 
 - **Query**: plain text, or with **Regular expression** an RE2 regular expression, matched anywhere in a line, ignoring case.
 - **Watch**: one source, a folder with its subfolders, a customer, or **Every source I can view**; not the built-in application-log source.
 - **Files**: a glob over each source's visible files, `**/*.log` by default. `.gz` files and archives are never read.
-- **Webhook URL**: `https://` only, since calls carry log lines.
+- **Notify**: one to five of your [notification channels](#notification-channels), or **New channel…**, which makes a webhook channel named after the alert with the `https://` URL you give.
 
-The webhook URL is stored encrypted and never shown again: the list shows its scheme, host and port, and leaving the field empty when editing keeps it.
+The list shows each alert's scope, query, files, the channels it notifies, last check, last firing and failed deliveries, with **Test** (one sample call to each of its channels that is on, at most 5 a minute per user, audited as `alert.test`; it counts toward each Slack or email channel's 5 tests an hour, and a channel that already had them is left out as `rate_limited`; on an email channel it reaches only the recipients who can view a source the alert watches), **Edit**, an on/off switch and **Delete**. An account owns at most 100 alerts.
 
-The list shows each alert's scope, query, files, webhook host, last check, last firing and failed deliveries, with **Test** (one sample call, at most 5 a minute per user), **Edit**, an on/off switch and **Delete**. An account owns at most 100 alerts.
+An alert whose channel was saved with an `http://` URL before `https://` was required keeps sending, flagged as unencrypted in the list and logged as `alert.webhook_insecure` at each call; give the channel an `https://` URL.
 
-An alert saved with an `http://` URL before `https://` was required keeps sending, flagged as unencrypted in the list and logged as `alert.webhook_insecure` at each call; give it an `https://` URL.
+### Notification channels
+
+**Settings → Notifications** lists your channels: where your alerts send what they find. A channel belongs to one user and only their alerts use it; anyone who may create alerts makes their own. A **webhook** channel gets each alert's matches by `https://` `POST`, as described below; an **email** channel sends a plain-text email to each of its recipients; a **Slack** channel posts to a Slack channel through an Incoming Webhook.
+
+- **+ New channel**: a name and its kind. A webhook needs its URL, `https://` only; the URL is stored encrypted and never shown again: the list shows its scheme, host and port, and leaving the field empty when editing keeps it. An email channel needs its recipients: PerchTail users with an email address, anyone with **Manage users** (and super admins), otherwise only yourself. A Slack channel needs the Incoming Webhook URL Slack gives (**Apps → Incoming Webhooks** in Slack), which starts with `https://hooks.slack.com/services/`; it is stored encrypted like a webhook's.
+- **Test** sends the channel a fixed message, "PerchTail test notification", with no names or lines, by the same path as a real one: at most 5 an hour per channel, its alerts' tests included, its owner only, audited as `notification_channel.test`.
+- The list shows each channel's kind, where it sends, how many alerts use it, and its state: when it last delivered, or the error of its last failed delivery and how many deliveries were given up. An email channel says "Email isn't set up" while there is no SMTP server set up and on. A switch turns a channel off; an alert's notifications to it are then dropped.
+- While `PUBLIC_BASE_URL` is its default, the page warns that email and Slack messages go without a link to PerchTail ([configuration.md](configuration.md)).
+- **Delete** asks again when alerts use the channel: it is taken off them, and an alert left with no channel is turned off, with "Its only notification channel was deleted" as its error.
+- A super admin can show every user's channels, turn one off or delete it, but never see or change its URL, nor turn it on again: that is its owner's.
+- An account owns at most 100 channels, those made for an alert with **New channel…** included; deleting the alert keeps its channel.
+- A channel imported from a YAML file ([bulk-import.md](bulk-import.md#notification-channels)) arrives off, with no URL or recipient ("No URL yet", "No recipient yet"): it is turned on once its owner gives it one.
+
+Every change is audited (`notification_channel.create`, `.update`, `.delete`), with the URL's host only.
+
+#### Slack channels
+
+- A message has a header with the alert's name, a line saying how many lines matched with a link to PerchTail (when `PUBLIC_BASE_URL` is set), and, only with **Include the matching lines** or **Include source names and file paths**, up to 5 lines in a code block. Turning either on warns that they will be kept in Slack and is audited as `notification_channel.content_enabled`.
+- Everything from a log line or an alert's name is escaped, so it never becomes a link or a mention in Slack.
+- The URL must start with `https://hooks.slack.com/services/`, checked when saved and at each call, besides the public-address rule of webhooks. When Slack refuses a call, the channel keeps Slack's error code (`no_service`, `invalid_payload`, `channel_not_found`, …) or the HTTP status, never Slack's answer itself.
+- The limit of 30 messages every 10 minutes applies, as for email.
+
+#### Email channels
+
+- An email goes to one recipient at a time, never several addresses together, with the subject `[PerchTail] <alert name>`, which never holds names or lines.
+- By default it says only the alert's name, how many lines matched, and links to PerchTail (when `PUBLIC_BASE_URL` is set). **Include source names and file paths** and **Include the matching lines** add them, at most 5 lines of 500 characters, already redacted; turning either on warns that they will be kept outside this installation and is audited as `notification_channel.content_enabled`.
+- Each recipient gets only the lines of the sources they can view at that moment; one who can view none of them gets nothing. A recipient who was deactivated, lost their email address or turned these emails off (**My profile → Notifications sent to me**) is skipped without an error; the owner always gets the emails of their own channels.
+- Editing the channel keeps a recipient you could no longer choose (deactivated, without an email address, or chosen while you had **Manage users**): the form shows them marked "No longer receives these emails", so you can take them off; anyone new is checked as when the channel was made.
+- Without an SMTP server set up and on (**Settings → Email**), a delivery fails at once with `email_not_configured`, without retries.
+- A channel other than a webhook gets at most 30 messages every 10 minutes; beyond that an alert's matches are held, and the next pass sends one "N more matches" message once there is room. On an email channel each recipient is told only of the matches of the sources they can view, and one who can view none of them gets nothing. Webhooks get every call.
 
 ### How alerts read files
 
@@ -492,13 +526,39 @@ An alert saved with an `http://` URL before `https://` was required keeps sendin
 
 ### Webhook calls
 
-Each pass sends at most one call per alert: a JSON `POST` with `alert_id`, `alert_name`, `query`, `regex`, `matched_count` and up to 50 `hits`, each with `source_id`, `source_name`, `file_path`, `offset` (byte position) and `line` (cut at 2000 characters). A test call has `"test": true`.
+Each pass sends at most one call per alert and per channel: a JSON `POST` with `alert_id`, `alert_name`, `query`, `regex`, `matched_count` and up to 50 `hits`, each with `source_id`, `source_name`, `file_path`, `offset` (byte position) and `line` (cut at 2000 characters). A test call has `"test": true`.
 
-A failed call is retried with a growing delay for up to an hour, then dropped and counted on the alert with its error. Pending calls are dropped when the alert is turned off or its owner may no longer alert. Errors never include the webhook URL; the audit log records only its host.
+A failed call is retried with a growing delay for up to an hour, then dropped and counted on the channel and the alert with its error; each channel's calls are retried on their own, so one that fails holds back no other. Pending calls are dropped when the alert or the channel is turned off or its owner may no longer alert. Errors never include the webhook URL; the audit log records only its host.
 
 The webhook host must resolve only to public addresses: loopback, private, link-local, carrier-grade NAT, reserved, multicast and IPv4-carrying IPv6 addresses are refused when saved and at each call, and the call goes to the checked address. An unreachable receiver shows only "connection failed"; the reason is in the server log.
 
 Deleting a source, folder or customer deletes the alerts scoped to it.
+
+## System events
+
+PerchTail can tell its super admins when something goes wrong in PerchTail itself, through **system channels**: webhook, Slack or email channels that receive these events and never an alert's matches. Nothing is sent until a super admin turns on **Send system notifications** in **Settings → Notifications → System events** (`system_notifications_enabled`, off on new and upgraded installs, see [configuration.md](configuration.md#settings--notifications)) and subscribes a system channel to an event. Alerts don't depend on it, and it doesn't depend on alerts.
+
+| Event | Opens when | Reminded | Closes |
+|---|---|---|---|
+| `source.unreachable` | an enabled source has failed 3 background checks in a row | every 24 hours | its next successful check ("Source reachable again"); without a message when the source is deleted or disabled |
+| `agent.disconnected` | an enabled agent source that connected at least once has been disconnected for more than 10 minutes, counted from when it was last seen, when PerchTail saw it go, or PerchTail's start, whichever is latest | every 24 hours | the agent connects again ("Agent connected again"); without a message when the source is deleted, disabled or no longer an agent source |
+| `backup.failed` | a scheduled backup fails, with a short reason that never holds a path | every 24 hours | the next scheduled backup that succeeds ("Backups succeed again"), or turning scheduled backups off (no message) |
+| `audit.chain_broken` | the [integrity check](#integrity), scheduled or **Verify now**, finds a break, other than the known pre-0.5.2 race breaks; a break at another entry is announced again | every 7 days | a check that finds none ("Audit chain verified") |
+| `update.available` | the [update check](upgrade.md) finds a newer version; a still newer one is announced again | never | once PerchTail runs that version, without a message |
+| `security.weak_key` | PerchTail starts with a weak `CREDENTIAL_ENCRYPTION_KEY` (see [credential-key-rotation.md](credential-key-rotation.md)); another weak key is announced again | every 30 days | a start with a strong key ("Encryption key no longer weak") |
+
+An event is followed whether or not notifications are on: the **System events** tab shows, for each event, how many sources (or the installation) have it open and since when. Each opening is announced once, then reminded at its interval while it lasts; a closing is announced only when its opening was. An opening counts as announced only once it was queued for a subscribed system channel whose owner is still an active super admin: a channel subscribed after an event opened gets that opening within a minute. Turning **Send system notifications** off drops the system notifications waiting to be sent (`dropped_system_deliveries` in the `system_settings.update` entry); turning it on announces, within a minute, every event still open.
+
+### System channels
+
+- Only a super admin makes a system channel: **System channel** in **+ New channel**. Whether a channel is a system channel never changes. A system channel can't be chosen for an alert, and only system channels have subscriptions.
+- A system **email** channel goes to 1 to 20 email addresses typed one per line (an operations list, say), not PerchTail users; each address gets its own message, with the subject `[PerchTail] <event>`. The list shows how many addresses it has, each as its first letter, `…@` and its domain; the full addresses are never shown again. An address taken off the channel gets nothing more, even from a message already waiting.
+- What a message holds: the event, since when, a link to the Settings page that shows it (or, for a new version, to its release) when `PUBLIC_BASE_URL` is set, and never log content. A system email never names a source, only its number; a Slack system channel names it only with **Include source names**; a webhook always does.
+- In the **System events** tab, each system channel has a box per event: **Save** replaces its subscriptions, each added or removed one audited (`notification_subscription.create`, `.delete`). Any super admin manages every system channel's subscriptions.
+- Each message is sent and retried as alerts' are (up to an hour, or not retried when email isn't set up, then counted on the channel and audited as `notification.delivery_failed`). Slack and email system channels get at most 30 messages every 10 minutes; the rest go later as one "N more system notifications" message.
+- A system channel whose owner is no longer an active super admin sends nothing; it can still be turned off or deleted.
+
+A webhook system channel gets a JSON `POST`: `type` (`system_event`), `event`, `state` (`opened`, `reminder` or `resolved`), `subject` (`global`, or `source:<id>`), `since`, `occurred_at` (ISO 8601 UTC), `title`, `summary`, `url` (or `null`) and `data`: `source_id` and `source_name` for a source or agent, `reason` for a backup, `broken_row_id` for the audit chain, `version`, `current_version` and `release_url` for a new version, nothing for the key.
 
 ## File-name index
 

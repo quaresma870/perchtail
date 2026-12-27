@@ -6,8 +6,8 @@ from sqlalchemy import JSON, BigInteger, Column, Enum, Integer, String
 from sqlmodel import Field, Relationship, SQLModel, UniqueConstraint
 
 # Enum columns are VARCHAR on every engine (native_enum=False): on PostgreSQL
-# a native enum type would need ALTER TYPE in a migration for each new value
-# (#306). SQLite has no enum type, so nothing changes there.
+# a native enum type would need ALTER TYPE in a migration for each new value.
+# SQLite has no enum type, so nothing changes there.
 # Sizes and offsets in bytes can pass 2 GiB: BIGINT on PostgreSQL, where
 # INTEGER is 32 bits; SQLite's INTEGER already holds 64.
 BYTES = BigInteger().with_variant(Integer(), "sqlite")
@@ -100,18 +100,18 @@ class Source(SQLModel, table=True):
     # Encrypted at rest via app.crypto (SSH key, SMB/WinRM password, etc.);
     # null for the local protocol, which needs no credential.
     credential_ref: str | None = None
-    # When the credential was last set (#248), for its age; None when it
+    # When the credential was last set, for its age; None when it
     # was set before 0.7 or there is none.
     credential_updated_at: datetime | None = None
     base_path: str
     # Two or more {"label", "path"} entries when the source reads several
-    # folders (#161; see app/source_roots.py), else null. base_path then
+    # folders (see app/source_roots.py), else null. base_path then
     # mirrors the first root's path.
     roots: list[dict] | None = Field(default=None, sa_column=Column(JSON))
-    # WinRM only (#169): "https" or "http". Null keeps the pre-0.5.0 rule of
+    # WinRM only: "https" or "http". Null keeps the pre-0.5.0 rule of
     # inferring it from the port (HTTPS on 5986 or no port, HTTP otherwise).
     winrm_scheme: str | None = None
-    # WinRM only (#169): the PowerShell session configuration (JEA endpoint)
+    # WinRM only: the PowerShell session configuration (JEA endpoint)
     # to connect to. Set, the connector speaks PSRP and calls only the
     # reference read-only role's functions (docs/examples/jea); null keeps
     # the WinRS shell, which needs remote-shell rights.
@@ -139,23 +139,23 @@ class Source(SQLModel, table=True):
     # it's inherently per-process and shouldn't survive a restart.
     agent_last_seen_at: datetime | None = None
     # The OS the agent says it runs on (Go's runtime.GOOS: "windows",
-    # "linux", ...), sent on every connect (#189). Decides whether rules are
+    # "linux", ...), sent on every connect. Decides whether rules are
     # matched case-insensitively, as for SMB/WinRM. Null until an agent
     # that reports it (0.5.1 or later) has connected.
     agent_os: str | None = None
     # The agent's own version, from the X-PerchTail-Agent-Version header it
-    # sends on connect (#215). Null until an agent that reports it (0.6 or
+    # sends on connect. Null until an agent that reports it (0.6 or
     # later) has connected.
     agent_version: str | None = None
     # What the agent says it can do beyond the basic commands, from the
-    # X-PerchTail-Agent-Features header it sends on connect (#382, #249):
+    # X-PerchTail-Agent-Features header it sends on connect:
     # comma-separated, "redaction/1" when it redacts on its host. Kept so the
     # UI can say an agent doesn't redact on the host while it's offline too;
     # whether a request is redacted on the agent goes by the live
     # connection's features (app.agent_registry), never by this. Null until
     # an agent has connected, and for an agent that announces nothing.
     agent_features: str | None = None
-    # Remote upgrades (#319, app/agent_upgrades.py): this source's own
+    # Remote upgrades (app/agent_upgrades.py): this source's own
     # policy -- "inherit" (follow Settings -> Agents), "off", "manual" or
     # "automatic" -- and its consecutive failed upgrades. At the failure
     # limit automatic upgrades skip it until an admin resumes it.
@@ -163,7 +163,7 @@ class Source(SQLModel, table=True):
         default="inherit", sa_column_kwargs={"server_default": "inherit"}
     )
     agent_upgrade_failures: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
-    # Reachability (#276), shared by everyone: "ok" or "failing", when it was
+    # Reachability, shared by everyone: "ok" or "failing", when it was
     # last known, and the public reason when failing (never the raw error).
     # Set by the background check and by every real operation on the source
     # (app/source_status.py). Null until first known; agent sources use the
@@ -171,11 +171,11 @@ class Source(SQLModel, table=True):
     status: str | None = None
     status_checked_at: datetime | None = None
     status_message: str | None = None
-    # Background-check backoff (#343): consecutive failed background checks,
+    # Background-check backoff: consecutive failed background checks,
     # and until when they're skipped. Reset by any success.
     check_failures: int = 0
     check_backoff_until: datetime | None = None
-    # File-name index (#304, app/name_index.py): names, sizes and times of the
+    # File-name index (app/name_index.py): names, sizes and times of the
     # source's rule-visible files, never content. On by default; off here
     # leaves the source out (and drops what was indexed).
     name_index_enabled: bool = True
@@ -240,7 +240,7 @@ class SeverityPattern(SQLModel, table=True):
 
 
 class RedactionRule(SQLModel, table=True):
-    """A redaction rule (#382, #249, app/redaction_rules.py): what the
+    """A redaction rule (app/redaction_rules.py): what the
     redaction engine (app/redaction) replaces in file content before it
     leaves the server, when redaction is on (the `redaction_enabled` system
     setting). Only super admins configure them, and they apply to everyone.
@@ -272,7 +272,7 @@ class RedactionRule(SQLModel, table=True):
 
 
 class SourceRedactionOverride(SQLModel, table=True):
-    """A source turning one system redaction rule off (#382): the source's
+    """A source turning one system redaction rule off: the source's
     effective rules are the enabled system rules it doesn't turn off, then
     its own enabled rules."""
 
@@ -284,7 +284,7 @@ class SourceRedactionOverride(SQLModel, table=True):
 
 
 class FileNameEntry(SQLModel, table=True):
-    """One rule-visible file of a source, in the file-name index (#304): its
+    """One rule-visible file of a source, in the file-name index: its
     path, size and modification time as the last listing saw them. Never any
     content. The `file_name_fts` FTS5 table (trigram tokenizer, see
     app/name_index_store.py) indexes `path` for substring search."""
@@ -301,7 +301,7 @@ class FileNameEntry(SQLModel, table=True):
 
 
 class Alert(SQLModel, table=True):
-    """Live alerts (#305, app/alerts.py): a webhook is called when lines
+    """Live alerts (app/alerts.py): a webhook is called when lines
     matching `query` are written to files the alert watches. Each pass reads
     only what was appended to those files since the last pass, the way Tail
     does, so nothing of their content is kept.
@@ -316,9 +316,11 @@ class Alert(SQLModel, table=True):
     `query` is plain text matched anywhere in a line, ignoring case, or a
     regular expression (RE2, linear time) when `regex` is set.
 
-    Delivery (#328): a failed webhook is retried with backoff for up to an
-    hour (AlertDelivery); after that it's counted in `failed_deliveries`
-    with `last_error`, and the alert moves on."""
+    Delivery: matches go to the alert's notification channels (AlertChannel,
+    one to five, all the owner's), one delivery per channel
+    (NotificationDelivery); a failed one is retried with backoff for up to
+    an hour, then counted in `failed_deliveries` with `last_error`, here and
+    on its channel, and the alert moves on."""
 
     __tablename__ = "alert"
 
@@ -331,9 +333,6 @@ class Alert(SQLModel, table=True):
     folder_id: int | None = Field(default=None, foreign_key="folder.id")
     customer_id: int | None = Field(default=None, foreign_key="customer.id")
     file_glob: str = "**/*.log"
-    # The webhook URL, Fernet-encrypted (app/crypto.py): its path or query
-    # often carries the receiver's secret. The API never returns it.
-    webhook_url_encrypted: str = Field(sa_column=Column("webhook_url", String, nullable=False))
     enabled: bool = True
     last_checked_at: datetime | None = None
     last_fired_at: datetime | None = None
@@ -358,23 +357,113 @@ class AlertFileState(SQLModel, table=True):
     checked_at: datetime | None = None
 
 
-class AlertDelivery(SQLModel, table=True):
-    """A webhook call waiting to be sent or retried (#328). Sent right away;
-    when that fails, retried with backoff until it succeeds or is an hour
-    old, then dropped and counted on the alert."""
+class ChannelKind(StrEnum):
+    webhook = "webhook"
+    email = "email"
+    slack = "slack"
 
-    __tablename__ = "alert_delivery"
+
+class NotificationChannel(SQLModel, table=True):
+    """Where notifications go (app/notifications/): a channel of one owner,
+    used by their alerts. `kind` says how it sends; `config_encrypted` is
+    what it needs to, Fernet-encrypted (app/crypto.py) and never returned by
+    the API: for a `webhook`, the URL, whose path or query often carries the
+    receiver's secret; for an `email`, the JSON list of the ids of its
+    recipients, PerchTail users. `include_names` and `include_lines` say whether
+    source names, file paths and matching lines go out; a `webhook` always
+    sends both, as alerts always did. `system` channels receive PerchTail's
+    own events and are a super admin's only. The delivery state
+    (`last_delivered_at`, `last_error`, `failed_deliveries`) is the
+    channel's own, next to the alert's."""
+
+    __tablename__ = "notification_channel"
+    __table_args__ = NO_ID_REUSE
 
     id: int | None = Field(default=None, primary_key=True)
-    alert_id: int = Field(foreign_key="alert.id", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    name: str
+    kind: str = ChannelKind.webhook.value
+    enabled: bool = True
+    system: bool = False
+    config_encrypted: str = Field(sa_column=Column("config", String, nullable=False))
+    include_names: bool = True
+    include_lines: bool = True
+    last_delivered_at: datetime | None = None
+    last_error: str | None = None
+    failed_deliveries: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class AlertChannel(SQLModel, table=True):
+    """An alert's notification channels: one to five, all of its owner."""
+
+    __tablename__ = "alert_channel"
+
+    alert_id: int = Field(foreign_key="alert.id", primary_key=True)
+    channel_id: int = Field(foreign_key="notification_channel.id", primary_key=True, index=True)
+
+
+class NotificationDelivery(SQLModel, table=True):
+    """A notification waiting to be sent or retried, to one channel. Sent
+    right away; when that fails, retried with backoff until it succeeds or
+    is an hour old, then dropped and counted on the channel (and the
+    alert). `alert_id` is the alert whose matches it carries;
+    `recipient_user_id`, for an email channel, the one user it goes to
+    (no foreign key: a deleted user's deliveries are dropped at send)."""
+
+    __tablename__ = "notification_delivery"
+
+    id: int | None = Field(default=None, primary_key=True)
+    channel_id: int = Field(foreign_key="notification_channel.id", index=True)
+    alert_id: int | None = Field(default=None, foreign_key="alert.id", index=True)
+    recipient_user_id: int | None = None
+    # A system event's delivery (app/notifications/events.py): the event it
+    # announces, and for a system email channel the one address it goes to,
+    # encrypted (app/crypto.py). Empty for an alert's.
+    event: str | None = None
+    recipient_address_encrypted: str | None = None
     payload: dict = Field(sa_column=Column("payload", JSON, nullable=False))
     created_at: datetime
     attempts: int = 0
     next_attempt_at: datetime
 
 
+class NotificationSubscription(SQLModel, table=True):
+    """A system channel's subscription to one of PerchTail's own events
+    (app/notifications/events.py, EVENTS). Only system channels have
+    subscriptions; none by default."""
+
+    __tablename__ = "notification_subscription"
+
+    channel_id: int = Field(foreign_key="notification_channel.id", primary_key=True)
+    event: str = Field(primary_key=True)
+
+
+class NotificationEventState(SQLModel, table=True):
+    """Where a system event stands for one subject (`global`, or
+    `source:<id>`): open (`active`) since `first_at`, last announced at
+    `last_notified_at` (None while not announced yet), closed at
+    `resolved_at`. `fingerprint` tells a new occurrence from the same one
+    (the broken audit row, the version, the weak key's HMAC); `data` is
+    what its messages say (ids, a short reason, versions), never content."""
+
+    __tablename__ = "notification_event_state"
+    __table_args__ = (UniqueConstraint("event", "subject", name="uq_notification_event_state"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    event: str
+    subject: str
+    active: bool = False
+    first_at: datetime
+    last_notified_at: datetime | None = None
+    resolved_at: datetime | None = None
+    fingerprint: str | None = None
+    data: dict = Field(default_factory=dict, sa_column=Column("data", JSON, nullable=False))
+
+
 class UpdateCheckState(SQLModel, table=True):
-    """The last result of the release check (#215, app/update_check.py).
+    """The last result of the release check (app/update_check.py).
     Singleton by convention, like AuditChainState. Keeps the ETag so a
     check that finds nothing new is a 304 and doesn't count against
     GitHub's unauthenticated rate limit."""
@@ -393,10 +482,15 @@ class UpdateCheckState(SQLModel, table=True):
     # The newest version already logged as update_check.available, so it's
     # logged once per release, not once a day.
     notified_version: str | None = None
+    # latest_version's image digest from its signed perchtail-image.json, and
+    # the release key that signed it ("primary" or "reserve"); both None
+    # until the manifest has been verified (app/release_keys.py).
+    latest_digest: str | None = None
+    latest_verified_with: str | None = None
 
 
 class JobRun(SQLModel, table=True):
-    """The last run of each scheduled job (#327, app/jobs.py), so a job that
+    """The last run of each scheduled job (app/jobs.py), so a job that
     fails or never runs shows, and one overdue after a restart runs soon
     instead of waiting a full interval. last_error never holds a URL."""
 
@@ -412,7 +506,7 @@ class JobRun(SQLModel, table=True):
 
 
 class AgentUpgradeRun(SQLModel, table=True):
-    """One attempt to upgrade a push agent from the portal (#319,
+    """One attempt to upgrade a push agent from the portal (
     app/agent_upgrades.py), from the request to how it ended. The agent's
     progress updates the row; it only succeeds once the agent reconnects
     reporting the new version. Deleted with its source."""
@@ -457,7 +551,7 @@ class SystemSetting(SQLModel, table=True):
 
 
 class SmtpSettings(SQLModel, table=True):
-    """The system SMTP server (#244), set by a super admin from Settings ->
+    """The system SMTP server, set by a super admin from Settings ->
     Email (app/api/smtp_settings.py) and used by app/email_delivery.py.
     Singleton by convention, like MonitoringToken. Nothing is sent while
     there's no row or `enabled` is false. TLS is always on: `security` is

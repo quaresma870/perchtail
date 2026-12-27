@@ -26,7 +26,7 @@ The agent reports its operating system, version and features. **The server reads
 
 ## Limits
 
-- Listings (folders, `.tar.gz` members) stop at 50,000 entries or near 8 MiB, marked as cut short; a `.zip` with more than 50,000 entries is refused with `archive_unreadable`.
+- Listings (folders, `.tar.gz` members) stop at 50,000 entries or near 8 MiB, marked as cut short; a `.tar.gz` is read only up to its first 50,000 entries, so a member past them can't be opened; a `.zip` with more than 50,000 entries, whose entries overlap, or whose member's own header names another member is refused with `archive_unreadable`, as on the server.
 - At most 8 commands at once, at most 2 of them redacting.
 - Content goes in pieces of at most 1 MiB (a Tail read at most 1 MiB); the server's `MAX_FETCH_MB` and `MAX_DECOMPRESSED_MB` apply, and a refusal names the one passed.
 - Upgrade downloads: 256 MiB for the binary, 10 minutes each; an upgrade must be accepted or refused within 15 seconds.

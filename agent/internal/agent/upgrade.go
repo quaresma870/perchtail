@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-// Upgrades from the portal (#319). The server only ever says which version
+// Upgrades from the portal. The server only ever says which version
 // to upgrade to; everything else is fixed here, so a server an attacker
 // controls can't make the agent run anything but a genuine, newer
 // PerchTail release:

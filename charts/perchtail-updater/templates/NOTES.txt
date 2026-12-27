@@ -1,0 +1,18 @@
+The PerchTail updater {{ .Chart.AppVersion }} is starting as {{ include "perchtail-updater.fullname" . }} in {{ .Release.Namespace }}.
+It upgrades the Helm release "{{ include "perchtail-updater.release" . }}" ({{ include "perchtail-updater.perchtailFullname" . }}) of the perchtail chart, in this namespace only.
+{{- if .Values.gitops }}
+It is told the install is managed by GitOps: it refuses every upgrade.
+{{- end }}
+
+Connect PerchTail to it with two values of the perchtail chart, and upgrade
+that release with them (keep your other values: use --reset-then-reuse-values):
+
+  updater:
+    url: http://{{ include "perchtail-updater.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+    existingSecret: {{ include "perchtail-updater.tokenSecret" . }}
+
+Then turn the one-click upgrade on under Settings -> Backups and updates.
+
+The updater never upgrades itself: to upgrade it, run helm upgrade of this chart
+at the new version (docs/kubernetes.md, "One-click upgrade").
+`helm uninstall` keeps its state volume ({{ include "perchtail-updater.fullname" . }}-state).

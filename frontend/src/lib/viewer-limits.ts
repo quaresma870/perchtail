@@ -1,4 +1,4 @@
-// Bounds on what one browser tab holds (#347): open tabs, the lines Tail
+// Bounds on what one browser tab holds: open tabs, the lines Tail
 // keeps, and a warning before loading a very large file whole.
 
 /** The most files open at once in the viewer. */

@@ -1,4 +1,4 @@
-"""One PerchTail process per DATA_DIR (#334).
+"""One PerchTail process per DATA_DIR.
 
 Two instances on the same DATA_DIR would both run the scheduler, both
 migrate the database and both write to SQLite, which isn't built for it.
@@ -17,7 +17,7 @@ refusal can name it.
 Running several instances side by side, for high availability or load, is
 out of scope: they would share one SQLite database.
 
-On PostgreSQL (#306) two instances with different DATA_DIRs (two containers
+On PostgreSQL two instances with different DATA_DIRs (two containers
 with their own volumes) could still share one database, so both also take a
 session-level advisory lock in that database (acquire_database), held on a
 connection of its own until shutdown. PostgreSQL releases it when that

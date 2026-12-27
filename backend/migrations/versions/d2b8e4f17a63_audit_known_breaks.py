@@ -4,7 +4,7 @@ Revision ID: d2b8e4f17a63
 Revises: c3f9a2d4e815
 Create Date: 2026-11-05 18:00:00.000000
 
-Known breaks in the audit hash chain from the #213 race (#217). The cutoff
+Known breaks in the audit hash chain from the pre-0.5.2 race. The cutoff
 is the newest audit row at the time of this upgrade: only rows up to it can
 be marked as known breaks. On a fresh install the table is empty, so the
 cutoff stays null and nothing can be marked.

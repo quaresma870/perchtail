@@ -1,4 +1,4 @@
-"""Several base paths in one source (#161).
+"""Several base paths in one source.
 
 A source normally reads one folder, `Source.base_path`, and its tree is that
 folder. With two or more roots configured (`Source.roots`, a list of

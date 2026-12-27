@@ -1,4 +1,4 @@
-"""Encrypted online backups, their verification and restore (#334).
+"""Encrypted online backups, their verification and restore.
 
     python -m app.backup create [--reason manual|scheduled|pre-upgrade]
     python -m app.backup verify <file>
@@ -85,7 +85,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from app import instance_lock
+from app import instance_lock, jobs
 from app.config import Settings, get_settings
 from app.logging_config import get_logger
 from app.version import APP_VERSION
@@ -195,6 +195,10 @@ class DatabaseDialect(Protocol):
         """Whether the copy at path holds a started audit hash chain (a
         signed row or a purge anchor), and its lowest signed row."""
 
+    def establish_chain_tip(self, path: Path, key: bytes) -> bool:
+        """Stores the signed audit chain tip in the copy at path when it
+        has none; whether the copy holds one afterwards."""
+
     def check_restorable(self, revision: str | None) -> None:
         """Raises BackupError when a copy at this revision can't be
         restored on this engine."""
@@ -250,6 +254,48 @@ class _SqliteCopy:
         finally:
             connection.close()
         return first is not None or anchor is not None, first
+
+    def establish_chain_tip(self, path: Path, key: bytes) -> bool:
+        """Stores the signed audit chain tip (app.audit_hash_chain) in the
+        copy at path when it has none (a backup made before the tip
+        existed), from its newest signed row or its purge anchor, under the
+        chain key `key`. Returns whether the copy holds a tip afterwards;
+        False for a copy whose schema predates the tip, which the first
+        start after the restore establishes once migrated."""
+        from app.audit_hash_chain import compute_tip_mac
+
+        connection = sqlite3.connect(path)
+        try:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(audit_chain_state)")}
+            if not {"tip_hash", "tip_mac"} <= columns:
+                return False
+            state = connection.execute(
+                "SELECT id, tip_mac, anchor_hash FROM audit_chain_state ORDER BY id LIMIT 1"
+            ).fetchone()
+            if state is not None and state[1] is not None:
+                return True
+            newest = connection.execute(
+                "SELECT row_hash FROM auditlog WHERE row_hash IS NOT NULL ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            tip_hash = newest[0] if newest is not None else (state[2] if state else None)
+            if tip_hash is None:
+                return False
+            tip_mac = compute_tip_mac(key, tip_hash)
+            if state is None:
+                connection.execute(
+                    "INSERT INTO audit_chain_state (status, race_break_count, known_break_count, "
+                    "tip_hash, tip_mac) VALUES ('unknown', 0, 0, ?, ?)",
+                    (tip_hash, tip_mac),
+                )
+            else:
+                connection.execute(
+                    "UPDATE audit_chain_state SET tip_hash = ?, tip_mac = ? WHERE id = ?",
+                    (tip_hash, tip_mac, state[0]),
+                )
+            connection.commit()
+            return True
+        finally:
+            connection.close()
 
 
 _COMPANIONS = ("-wal", "-shm", "-journal")
@@ -341,8 +387,12 @@ class PostgresDialect(_SqliteCopy):
     # transaction) fails the restore instead of holding it forever.
     _lock_timeout = "30s"
 
-    def __init__(self, url: str):
+    def __init__(self, url: str, replace_newer_schema: bool = False):
         self._url = url
+        # Restore over a database a newer PerchTail migrated: its tables are
+        # dropped and this version's schema created in the restore's own
+        # transaction (_drop_newer_schema). Off unless asked for.
+        self.replace_newer_schema = replace_newer_schema
 
     def target(self) -> None:
         return None
@@ -500,13 +550,23 @@ class PostgresDialect(_SqliteCopy):
 
         current = MigrationContext.configure(target).get_current_revision()
         head = _head_revision()
-        if current is None:
+        if self.replace_newer_schema:
+            self._drop_newer_schema(target, current)
+            upgrade_to_head(target)
+        elif current is None:
             upgrade_to_head(target)
         elif current != head:
+            from app.schema_version import is_known_revision
+
+            hint = (
+                "; it was migrated by a newer PerchTail: add --replace-newer-schema to replace it"
+                if not is_known_revision(current)
+                else ""
+            )
             raise BackupError(
                 f"the PostgreSQL database is at revision {current}, not {head}: restore into a "
                 "new, empty database (drop and create it again), or start this version on it "
-                "once first"
+                f"once first{hint}"
             )
         target.execute(text(f"SET LOCAL lock_timeout = '{self._lock_timeout}'"))
         tables = db_copy.existing_tables(target)
@@ -528,17 +588,84 @@ class PostgresDialect(_SqliteCopy):
         if copied != expected or db_copy.table_counts(target) != expected:
             raise BackupError("the restored PostgreSQL database doesn't hold the backup's rows")
 
+    def _drop_newer_schema(self, target: Any, current: str | None) -> None:
+        """--replace-newer-schema: in target's open transaction, drops the
+        tables and sequences of the current schema that the connected role
+        owns, alembic_version included, so that this version's schema can be
+        created in their place. Refuses, changing nothing, when the database
+        isn't at a revision a newer PerchTail made (the normal restore is
+        for that), or when the schema holds a table or sequence of another
+        role. Objects that belong to an extension (pg_trgm's) are kept."""
+        from sqlalchemy import text
 
-def dialect_for(settings: Settings) -> DatabaseDialect:
+        from app.schema_version import is_known_revision
+
+        if current is None or is_known_revision(current):
+            raise BackupError(
+                f"the PostgreSQL database is at revision {current}, which PerchTail "
+                f"{APP_VERSION} knows: restore without --replace-newer-schema"
+            )
+        target.execute(text(f"SET LOCAL lock_timeout = '{self._lock_timeout}'"))
+        relations = target.execute(
+            text(
+                "SELECT c.relname, c.relkind, pg_get_userbyid(c.relowner) = current_user "
+                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'S') "
+                "AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass "
+                "AND d.objid = c.oid AND d.deptype = 'e') "
+                "ORDER BY c.relname"
+            )
+        ).all()
+        others = [name for name, _kind, ours in relations if not ours]
+        if others:
+            raise BackupError(
+                "the PostgreSQL schema holds tables or sequences of another role ("
+                + ", ".join(others[:10])
+                + "): --replace-newer-schema drops only a schema that is PerchTail's alone"
+            )
+        quote = target.dialect.identifier_preparer.quote
+        tables = [quote(name) for name, kind, _ours in relations if kind in ("r", "p")]
+        # No CASCADE: something else that depends on these tables (a view)
+        # fails the restore instead of being dropped with them.
+        if tables:
+            target.execute(text("DROP TABLE " + ", ".join(tables)))  # nosec B608
+        left = target.execute(
+            text(
+                "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = current_schema() AND c.relkind = 'S' "
+                "AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass "
+                "AND d.objid = c.oid AND d.deptype = 'e')"
+            )
+        ).scalars()
+        sequences = [quote(name) for name in left]
+        if sequences:
+            target.execute(text("DROP SEQUENCE " + ", ".join(sequences)))  # nosec B608
+        logger.warning(
+            "backup.restore_replaced_newer_schema",
+            revision=current,
+            tables=len(tables),
+            sequences=len(sequences),
+        )
+
+
+def dialect_for(settings: Settings, *, replace_newer_schema: bool = False) -> DatabaseDialect:
+    """The database the settings name. `replace_newer_schema` is
+    PostgreSQL's only (PostgresDialect._drop_newer_schema): on SQLite a
+    restore replaces the database file whatever its revision."""
     from app.config import is_postgresql_url
 
     url = settings.database_url
     if url.startswith("sqlite:///"):
         path = url.removeprefix("sqlite:///")
         if path and path != ":memory:":
+            if replace_newer_schema:
+                raise BackupError(
+                    "--replace-newer-schema is for PostgreSQL: a SQLite restore replaces the "
+                    "database file whatever its revision"
+                )
             return SqliteDialect(Path(path))
     if is_postgresql_url(url):
-        return PostgresDialect(url)
+        return PostgresDialect(url, replace_newer_schema=replace_newer_schema)
     raise BackupError("backups support a SQLite database file or PostgreSQL only")
 
 
@@ -1050,18 +1177,21 @@ def verify_backup(path: Path | str, settings: Settings | None = None) -> dict:
 
 def _first_encrypted_value(db: Path) -> str | None:
     """A Fernet token stored in the database (a source credential, an SSO
-    provider's settings, an MFA secret, the SMTP password or an alert's
-    webhook URL), or None if it holds none."""
+    provider's settings, an MFA secret, the SMTP password, a notification
+    channel's configuration or, in a backup from before channels, an
+    alert's webhook URL), or None if it holds none."""
     from app.auth.models import SSOProviderConfig, User
-    from app.models import Alert, SmtpSettings, Source
+    from app.models import NotificationChannel, SmtpSettings, Source
 
     queries = (
         (Source.__tablename__, "credential_ref"),
         (SSOProviderConfig.__tablename__, "config"),
         (User.__tablename__, "mfa_secret_encrypted"),
         (SmtpSettings.__tablename__, "password_encrypted"),
-        # Alert.webhook_url_encrypted is stored in the "webhook_url" column.
-        (Alert.__tablename__, "webhook_url"),
+        # NotificationChannel.config_encrypted is stored in the "config" column.
+        (NotificationChannel.__tablename__, "config"),
+        # Before notification channels, an alert held its webhook URL.
+        ("alert", "webhook_url"),
     )
     connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
@@ -1169,10 +1299,16 @@ class RestoreResult:
 
 
 def restore_backup(
-    path: Path | str, force: bool = False, settings: Settings | None = None
+    path: Path | str,
+    force: bool = False,
+    settings: Settings | None = None,
+    *,
+    replace_newer_schema: bool = False,
 ) -> RestoreResult:
     """Restores the backup at path into DATA_DIR, with PerchTail stopped.
     The previous DATA_DIR is kept as `<DATA_DIR>.before-restore-<time>`.
+    `replace_newer_schema` (PostgreSQL only) restores over a database a
+    newer PerchTail migrated (PostgresDialect._drop_newer_schema).
     Raises BackupError, having changed nothing, when it refuses, and
     RestoreFailedError when it fails once started (undone as far as it
     could be). Both are logged only: neither changed the current database,
@@ -1180,7 +1316,7 @@ def restore_backup(
     settings = settings or get_settings()
     path = Path(path)
     try:
-        return _restore(path, force, settings)
+        return _restore(path, force, settings, replace_newer_schema)
     except RestoreFailedError as exc:
         logger.error(
             "backup.restore",
@@ -1216,8 +1352,10 @@ def restore_backup(
         raise RestoreFailedError(_failure(exc), kind=type(exc).__name__) from None
 
 
-def _restore(path: Path, force: bool, settings: Settings) -> RestoreResult:
-    dialect = dialect_for(settings)
+def _restore(
+    path: Path, force: bool, settings: Settings, replace_newer_schema: bool = False
+) -> RestoreResult:
+    dialect = dialect_for(settings, replace_newer_schema=replace_newer_schema)
     data_dir = Path(settings.data_dir)
     try:
         lock = instance_lock.acquire(settings)
@@ -1261,6 +1399,19 @@ def _restore(path: Path, force: bool, settings: Settings) -> RestoreResult:
         if key_check is False:
             logger.warning("backup.restore_forced", file=path.name)
         chain_started, chain_first_row = dialect.audit_chain(opened.files[dialect.member])
+        # A restored chain keeps its signed tip; one from a backup made
+        # before the tip existed gets it here, with the backup's salt, so
+        # the restored marker can say it was established.
+        tip_established = False
+        if chain_started:
+            from app.crypto import audit_chain_key_for_salt
+
+            tip_established = dialect.establish_chain_tip(
+                opened.files[dialect.member],
+                audit_chain_key_for_salt(
+                    settings.credential_encryption_key, opened.files[SALT_NAME].read_bytes()
+                ),
+            )
 
         # Lay out the new DATA_DIR next to the current one, then swap.
         targets = {
@@ -1296,10 +1447,14 @@ def _restore(path: Path, force: bool, settings: Settings) -> RestoreResult:
         # has a chain, so a restored chain whose hashes are taken away is
         # still caught; left out when it has none (a backup from before the
         # chain), so the first start signs its rows once, as on an upgrade.
+        # It says the tip was established when the restored database holds
+        # one (ChainMarker.tip_established).
         if chain_started:
             from app.audit_hash_chain import CHAIN_MARKER_NAME, write_chain_marker
 
-            write_chain_marker(staging / CHAIN_MARKER_NAME, chain_first_row)
+            write_chain_marker(
+                staging / CHAIN_MARKER_NAME, chain_first_row, tip_established=tip_established
+            )
         staging_lock = instance_lock.acquire(settings.model_copy(update={"data_dir": str(staging)}))
 
         previous = data_dir.with_name(f"{data_dir.name}.before-restore-{stamp}")
@@ -1366,36 +1521,49 @@ _last_failed_attempt: datetime | None = None
 
 def run_scheduled_backup(
     settings: Settings | None = None, now: Callable[[], datetime] | None = None
-) -> Path | None:
+) -> Path | jobs.JobSkipped:
     """The job (every SCHEDULE_TICK): a `scheduled` backup once the
     interval set in Settings -> Backups and updates has gone by since the last one. Off
-    (None) with an interval of 0. After a failed attempt, the next one waits
-    min(interval, RETRY_AFTER_FAILURE); a success clears that wait."""
+    (jobs.TURNED_OFF) with an interval of 0, which also closes an open
+    `backup.failed` system event without a message. After a failed attempt, the next
+    one waits min(interval, RETRY_AFTER_FAILURE); a success clears that wait.
+    A tick with no backup to make (jobs.NOTHING_TO_DO) leaves the job's record
+    as the last attempt left it."""
     global _last_failed_attempt
     from sqlmodel import Session
 
     from app import system_settings
     from app.db import engine  # deferred, so tests can patch app.db.engine
+    from app.notifications import events
 
     settings = settings or get_settings()
     with Session(engine) as session:
         hours = system_settings.get_int(session, "backup_interval_hours")
     if hours <= 0:
-        return None
+        # Silently: nothing succeeded, there is just nothing to fail any more.
+        events.resolve_event(events.BACKUP_FAILED, engine=engine, silent=True)
+        return jobs.TURNED_OFF
     interval = timedelta(hours=hours)
     current = (now or (lambda: datetime.now(UTC)))()
     failed = _last_failed_attempt
     if failed is not None and current - failed < min(interval, RETRY_AFTER_FAILURE):
-        return None
+        return jobs.NOTHING_TO_DO
     latest = next((b for b in list_backups(settings) if b.reason == "scheduled"), None)
     if latest is not None and current - latest.created_at < interval:
-        return None
+        return jobs.NOTHING_TO_DO
+
     try:
         path = create_backup("scheduled", settings)
-    except Exception:
+    except Exception as exc:
         _last_failed_attempt = current
+        # The `backup.failed` system event (never raises), with a short
+        # reason that holds no path.
+        events.raise_event(
+            events.BACKUP_FAILED, engine=engine, data={"reason": events.short_reason(exc)}
+        )
         raise
     _last_failed_attempt = None
+    events.resolve_event(events.BACKUP_FAILED, engine=engine)
     return path
 
 
@@ -1435,6 +1603,12 @@ def main(argv: list[str] | None = None) -> int:
         help="restore even if the current CREDENTIAL_ENCRYPTION_KEY doesn't decrypt the "
         "backup's credentials (they then have to be re-entered)",
     )
+    restore.add_argument(
+        "--replace-newer-schema",
+        action="store_true",
+        help="PostgreSQL: restore over a database a newer PerchTail migrated, dropping its "
+        "tables in the restore's transaction (to roll an upgrade back)",
+    )
     commands.add_parser("list", help="list the backups in BACKUP_DIR")
     args = parser.parse_args(argv)
 
@@ -1462,7 +1636,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"{manifest.get('created_at')}, {manifest.get('reason')})."
             )
         elif args.command == "restore":
-            result = restore_backup(args.file, force=args.force, settings=settings)
+            result = restore_backup(
+                args.file,
+                force=args.force,
+                settings=settings,
+                replace_newer_schema=args.replace_newer_schema,
+            )
             if result.manifest.get("database") == "postgresql":
                 print(
                     f"Restored {Path(args.file).name} into the PostgreSQL database, whose "

@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -40,7 +40,7 @@ from app.auth.models import (
     UserGroup,
     UserGroupMember,
 )
-from app.auth.providers.local import create_local_user, set_password
+from app.auth.providers.local import MAX_LOCAL_USERNAME, create_local_user, set_password
 from app.auth.rbac import (
     OWN_ROLE_REFUSED,
     PRINCIPAL_USER,
@@ -48,6 +48,7 @@ from app.auth.rbac import (
     Principal,
     concealed,
     forbidden,
+    not_found,
     require_any_global_capability,
     require_global_capability,
     require_role_within_authority,
@@ -69,20 +70,20 @@ class UserPublic(BaseModel):
 
     id: int
     username: str
-    # #243: shown in the Users list; set by an admin or the user (local
+    # Shown in the Users list; set by an admin or the user (local
     # accounts), or from the IdP (SSO accounts).
     display_name: str | None
     email: str | None
     role_id: int
     active: bool
     must_change_password: bool
-    # For sorting and filtering the Users list (#238).
+    # For sorting and filtering the Users list.
     auth_provider: AuthProviderType
     last_login_at: datetime | None
 
 
 class UserCreate(BaseModel):
-    username: SingleLineText
+    username: SingleLineText = Field(max_length=MAX_LOCAL_USERNAME)
     password: SingleLineText
     role_id: int
     display_name: SingleLineText | None = None
@@ -220,7 +221,7 @@ def create_user(
 ):
     role = session.get(Role, payload.role_id)
     if role is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found")
+        raise not_found("Role not found", user=user)
     require_role_within_authority(session, user, role)
     if session.exec(select(User).where(User.username == payload.username)).first() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already in use")
@@ -230,7 +231,7 @@ def create_user(
         profile.check_email_available(session, email, user_id=None)
     except profile.ProfileError as exc:
         raise profile_error(exc) from exc
-    # The temporary password the admin picks follows the policy too (#245).
+    # The temporary password the admin picks follows the policy too.
     try:
         password_policy.check_password(
             payload.password,
@@ -259,20 +260,21 @@ def update_user(
     session: Session = Depends(get_session),
 ):
     target = _get_manageable_user(session, user, user_id)
-    # Changing one's own role is refused below with its own message.
-    changes_role = payload.role_id is not None and payload.role_id != target.role_id
-    if (changes_role and target.id != user.id) or (payload.active is False and target.active):
+    # Anything on another admin's account is a super admin's to change. On
+    # one's own, deactivating is too; changing the role is refused below with
+    # its own message.
+    if target.id != user.id or (payload.active is False and target.active):
         require_not_peer_admin(user, target)
 
     if payload.role_id is not None:
         new_role = session.get(Role, payload.role_id)
         if new_role is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found")
+            raise not_found("Role not found", user=user)
         require_role_within_authority(session, user, new_role)
         if target.id == user.id and new_role.id != target.role_id and not user.role.is_super_admin:
             # Only a super admin changes their own role: for anyone else it
             # would be a way to widen their own access.
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=OWN_ROLE_REFUSED)
+            raise forbidden(OWN_ROLE_REFUSED, reason="own_role", user=user)
         if not new_role.is_super_admin:
             _require_not_last_super_admin(session, target)
         if new_role.id != target.role_id:
@@ -346,7 +348,7 @@ def reset_password(
             detail="This account signs in through the identity provider and has no password here",
         )
 
-    # Random, but within the policy (#245): long enough, every character class.
+    # Random, but within the policy: long enough, every character class.
     policy = password_policy.get_policy(session)
     temporary_password = password_policy.generate_password(
         policy, user_identifiers=password_policy.user_identifiers(target)
@@ -402,7 +404,7 @@ def deactivate_user(
     session.commit()
 
 
-# --- A user's groups and own grants (#246) -----------------------------------
+# --- A user's groups and own grants -----------------------------------
 
 
 class UserGrantPublic(BaseModel):
@@ -628,13 +630,13 @@ def explain_user_source_access(
     whether the user exists or not. Each answer given is audited as
     `access_report.explain`, without its content."""
     if session.get(Source, source_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=SOURCE_NOT_FOUND)
+        raise not_found(SOURCE_NOT_FOUND, user=user)
     explainer = access_report.source_explainer(session, user, source_id)
     if explainer is None:
         raise concealed(SOURCE_NOT_FOUND, reason="source_out_of_reach", user=user)
     target = session.get(User, user_id)
     if target is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=USER_NOT_FOUND)
+        raise not_found(USER_NOT_FOUND, user=user)
     explanation = explainer.explain(target)
     if not _may_explain(session, user, target, explanation):
         raise concealed(USER_NOT_FOUND, reason="user_beyond_authority", user=user)

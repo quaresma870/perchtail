@@ -35,7 +35,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 async function requestWithHeaders<T>(path: string, init?: RequestInit): Promise<{ data: T; headers: Headers }> {
-  // trackedFetch: tells the connection banner whether PerchTail answers (#276).
+  // trackedFetch: tells the connection banner whether PerchTail answers.
   const response = await trackedFetch(path, {
     credentials: 'include',
     ...init,
@@ -72,7 +72,7 @@ async function requestWithHeaders<T>(path: string, init?: RequestInit): Promise<
 
 export const api = {
   get: <T>(path: string, options?: GetOptions) => request<T>(path, getInit(options)),
-  /** A GET whose response headers matter too (the listing cap, #347). */
+  /** A GET whose response headers matter too (the listing cap). */
   getWithHeaders: <T>(path: string, options?: GetOptions) =>
     requestWithHeaders<T>(path, getInit(options)),
   post: <T>(path: string, body?: unknown) =>

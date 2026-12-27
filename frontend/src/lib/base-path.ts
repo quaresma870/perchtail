@@ -2,7 +2,7 @@ import type { Protocol } from './types'
 
 // What a source's Base path means differs per protocol, and the wrong kind
 // of path (a drive path on SMB, a relative one on WinRM) used to fail only
-// at connection time (#159). These drive the editor's placeholder and hint.
+// at connection time. These drive the editor's placeholder and hint.
 
 // The part of the source setup guide about local sources, which the hint of
 // a local source's Base path opens in the help panel. A help section id (the

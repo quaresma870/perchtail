@@ -15,11 +15,11 @@ A checklist for running PerchTail in production. The defaults are already the sa
 
 - [ ] **Terminate TLS (1.2 or later) at a reverse proxy** and redirect HTTP to HTTPS, with Mozilla's "intermediate" profile ([TLS settings](#tls-settings)), as in the [nginx example](#reverse-proxy-and-tls-with-nginx).
 - [ ] **Set HSTS on the proxy**: `Strict-Transport-Security: max-age=31536000; includeSubDomains`. PerchTail doesn't set it, as it doesn't terminate TLS. Leave out `includeSubDomains` only if a subdomain of PerchTail's host name must still be reached over plain HTTP.
-- [ ] **Limit request rates per client address at the proxy** ([Rate limiting](#rate-limiting)). PerchTail limits sign-ins, SSO sign-in starts, password-recovery requests, webhook tests, alerts (100 per account) and connector work, but not how many requests a signed-in user sends.
+- [ ] **Limit request rates per client address at the proxy** ([Rate limiting](#rate-limiting)). PerchTail limits sign-ins, SSO sign-in starts, password-recovery requests, webhook and channel tests, alerts and notification channels (100 of each per account), messages to a Slack or email channel (30 per 10 minutes) and connector work, but not how many requests a signed-in user sends.
 - [ ] **Give downloads and folder ZIPs a read timeout of at least 600 seconds at the proxy** ([Timeouts for downloads](#timeouts-for-downloads)).
 - [ ] **Make PerchTail reachable only through the proxy.** `docker-compose.yml` publishes it on `127.0.0.1` only; with the proxy in another container, publish no port and share a Docker network. A source install listens where its `ExecStart` line says ([install-from-source.md](install-from-source.md)). On Kubernetes, reach the `ClusterIP` Service through the ingress and turn on the chart's NetworkPolicy ([kubernetes.md](kubernetes.md#ingress-tls-and-the-clients-address)).
 - [ ] **Set `TRUSTED_PROXIES`** to the proxy's address when it isn't on the same host (on Kubernetes, the ingress controller pods' network). Otherwise every audit entry carries the proxy's address, and everyone's failed sign-ins count against that one address. Never set it to a range that holds clients ([audit-events.md](audit-events.md#client-address)). An `X-Forwarded-For` or `Forwarded` header from an untrusted address logs `client_address.untrusted_forwarded_header` once and sets `trusted_proxies_suspect: true` in `/monitoring/health` until the next restart.
-- [ ] **Allow only the outbound connections you use** from the PerchTail host: the sources (SSH 22, SMB 445, WinRM 5986), the identity provider, the SMTP server, your alert webhooks and `api.github.com` for the release check. Inbound, only the proxy reaches PerchTail, and push agents reach the proxy. Full list: [data-and-retention.md](data-and-retention.md#what-leaves-the-installation).
+- [ ] **Allow only the outbound connections you use** from the PerchTail host: the sources (SSH 22, SMB 445, WinRM 5986), the identity provider, the SMTP server, your alert webhooks, `hooks.slack.com` when an alert notifies a Slack channel, and `api.github.com`, `github.com` and GitHub's release asset hosts for the release check. Inbound, only the proxy reaches PerchTail, and push agents reach the proxy. Full list: [data-and-retention.md](data-and-retention.md#what-leaves-the-installation).
 - [ ] **Set `UPDATE_CHECK=false` on networks without internet access**, so the release check is never made.
 - [ ] **Limit who can call the monitoring endpoints**: keep the monitoring token in your monitoring system only and set `MONITORING_ALLOWED_NETWORKS` to its addresses (and `PROBE_ALLOWED_NETWORKS`, only for a load balancer or orchestrator that can't send the token) ([monitoring.md](monitoring.md)).
 - [ ] **Leave `API_DOCS` off.** The API is internal to the web interface.
@@ -206,7 +206,7 @@ Caddy's `reverse_proxy` and Traefik set no such limit by default. If you set one
 
 - [ ] **Use read-only service accounts** with access to the log folders only ([source-setup.md](source-setup.md)).
 - [ ] **SSH: use `SSH_HOST_KEY_POLICY=strict`** once hosts are known, adding new keys to `DATA_DIR/ssh_known_hosts` by hand. The default `tofu` pins a key on first connection and refuses a changed one.
-- [ ] **SMB: leave Require signing on**, and turn **Encrypt** on where servers support SMB 3.
+- [ ] **SMB: leave Require signing on**, turn **Encrypt** on where servers support SMB 3, and prefer servers that speak SMB 3.1.1 ([source-setup.md](source-setup.md#4-protocol-version-and-auth)).
 - [ ] **WinRM: use HTTPS** (default, port 5986) with the certificate checked, and a **JEA endpoint** with the read-only role in [examples/jea](examples/jea/README.md).
 - [ ] **Push agents: keep `wss://`** (never `PERCHTAIL_ALLOW_INSECURE=true` outside a test), limit the base path to the log folders, and set `PERCHTAIL_REMOTE_UPGRADE=false` where upgrades must be manual ([agent/README.md](../agent/README.md)). Run agents of 0.7.0 or later: the server reads no file from an older one. Give each agent its own source and token, and regenerate a token when its page warns it may be shared ([agent-service.md](agent-service.md)).
 - [ ] **Rotate source credentials** regularly: Settings → Sources flags those older than the age in Settings → Source defaults (90 days by default), and **Update credentials** changes many at once.
@@ -219,8 +219,10 @@ Caddy's `reverse_proxy` and Traefik set no such limit by default. If you set one
 - [ ] **Grant the least access**: grants only on what a role needs, `download` and `manage_alerts` only where needed, global capabilities to few roles. Separate `view_audit_log` and `view_access_report` from administration.
 - [ ] **Review access periodically** in Settings → Access review (holdings, accounts without MFA, accounts that haven't signed in for a while). Deactivate accounts no longer needed; deactivating ends their sessions at once.
 - [ ] **Tighten the password policy** (Settings → Sign-in security) if needed; the defaults are 12 characters with simple and personal passwords refused.
+- [ ] **Bound sessions** (Settings → Sign-in security → Sessions): **Sessions last** as short as your users' working day allows, and **Most sessions per user** if accounts shouldn't be signed in on many devices at once. Keep the server's clock in time with NTP: sessions end by it.
+- [ ] **Set a sign-in banner** (Settings → Sign-in security → Sign-in banner) if your policy asks users to be told the rules before they sign in.
 - [ ] **Leave password recovery by email off** unless needed; it never serves administrators or SSO accounts.
-- [ ] **Use `https://` webhook URLs.** New and edited alerts require it; one saved with `http://` earlier keeps sending unencrypted, flagged in the alerts list and logged as `alert.webhook_insecure`.
+- [ ] **Use `https://` webhook URLs.** New channels, and any whose URL is changed, require it; one saved with `http://` earlier keeps sending unencrypted, flagged in the alerts list and logged as `alert.webhook_insecure`.
 - [ ] **Turn redaction on** (Settings → Redaction) when logs hold secrets or personal data, and check it on real files: it is best effort ([redaction.md](redaction.md)).
 
 ## Logging and monitoring
@@ -251,7 +253,7 @@ PerchTail writes the same JSON lines to standard output and to `LOG_DIR/perchtai
   The `journald`, `gelf` and `fluentd` drivers work the same way, towards journald, Graylog or Fluentd.
 - **Kubernetes**: the cluster's log collector (Fluent Bit, Vector or the platform's own) reads the pod's standard output; nothing to set in PerchTail.
 - **Install from source**: forward the systemd journal with rsyslog or `systemd-journal-upload`, or have a collector read `LOG_DIR/perchtail.log` and its rotated `.gz` files.
-- **SIEM**: each line is a JSON object with `timestamp` (ISO 8601, UTC), `level`, `event`, and `request_id` on HTTP requests; audit lines add `user_id`, `target_type`, `target_id`, `client_ip` and `session_id`. No custom parser needed.
+- **SIEM**: each line is a JSON object with `timestamp` (ISO 8601, UTC), `level`, `event`, and `request_id` on HTTP requests; audit lines add `user_id`, `username`, `target_type`, `target_id`, `client_ip` and `session_id`. With `LOG_FORMAT=ecs` the lines follow the Elastic Common Schema instead ([log-shipping.md](log-shipping.md)). No custom parser needed.
 
 Push agents log to standard error on their hosts ([agent-service.md](agent-service.md)): forward those with the host's tooling.
 
@@ -259,8 +261,16 @@ Push agents log to standard error on their hosts ([agent-service.md](agent-servi
 
 - [ ] **Keep the scheduled backup on** (every 24 hours on a new install; Settings → Backups and updates → Backups) and **copy backups off the host** ([backup-and-restore.md](backup-and-restore.md)).
 - [ ] **Test a restore** now and then on another host.
-- [ ] **Back up before every upgrade** (`python -m app.backup create --reason pre-upgrade`) and apply security releases promptly ([SECURITY.md](../SECURITY.md) says which releases get fixes and how fast).
+- [ ] **Back up before every upgrade** (`python -m app.backup create --reason pre-upgrade`, with maintenance mode on from 1.1.0; the one-click upgrade makes this backup itself) and apply security releases promptly ([SECURITY.md](../SECURITY.md) says which releases get fixes and how fast).
 - [ ] **Verify a release before running it**: the image's signature and provenance, and the agents' signed checksums ([verifying-releases.md](verifying-releases.md)).
+- [ ] **Treat the updater as root on its host**, if you install it for the one-click upgrade: it holds the Docker socket, so whoever controls it or its token controls the host. Leave `docker-compose.updater.yml` out of `COMPOSE_FILE` where you don't want it, or set `ONE_CLICK_UPGRADE=off` to keep the one-click upgrade off whatever the portal says ([updater.md](updater.md)). Where you run it:
+  - **Socket**: only the updater mounts `/var/run/docker.sock`, through the socket's group (`DOCKER_SOCKET_GID`); never add it to the `perchtail` service or any other container.
+  - **User**: keep what `docker-compose.updater.yml` sets: uid 65532, not root, a read-only root filesystem, every capability dropped and `no-new-privileges`. Make `.env` writable by that user or group only, not by everyone.
+  - **Project folder**: the updater mounts the Compose project's folder read-write at `/compose`, but its user only writes `.env`, as the installation steps leave it; it rewrites that file in place, so its owner, group and mode never change. Keep only the Compose files, `.env` and `secrets/` in that folder.
+  - **State volume**: while it writes `.env`, the updater keeps the file's new content in `env-write.json` (mode 0600) in its own state volume, so that a write cut short is finished when it starts again; that copy holds whatever `.env` holds, `CREDENTIAL_ENCRYPTION_KEY` included if it is there, and is deleted as soon as the write is over.
+  - **Token**: `secrets/updater_token` from `openssl rand -base64 32`, kept as secret as `CREDENTIAL_ENCRYPTION_KEY`, in a `secrets/` folder only you can open; a new token means restarting both services.
+  - **Network**: publish no port for it; only PerchTail reaches it, on the project's network. It needs outbound HTTPS to GitHub, `ghcr.io` and Sigstore's TUF repository only ([updater.md](updater.md#network-access)); allow nothing else if your egress is filtered.
+  - **Image**: pin `PERCHTAIL_UPDATER_IMAGE` by the digest that the signed `perchtail-updater-image.json` names, after checking its signature with the release key ([updater.md](updater.md#docker-compose)), and repeat it when you install a newer updater.
 - [ ] **Rotate `CREDENTIAL_ENCRYPTION_KEY`** if it may have been exposed, with `python -m app.rotate_credential_key` ([credential-key-rotation.md](credential-key-rotation.md)).
 
 ## Security-related settings
@@ -273,7 +283,7 @@ Push agents log to standard error on their hosts ([agent-service.md](agent-servi
 | `BACKUP_ENCRYPTION_KEY` | empty (uses `CREDENTIAL_ENCRYPTION_KEY`) | A second random key |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | The `https://` address users use |
 | `SESSION_COOKIE_SECURE` | `true` | `true` |
-| `SESSION_TTL_HOURS` | `12` | As short as your users' working day allows |
+| `SESSION_TTL_HOURS` | `12` | As short as your users' working day allows; only until **Sessions last** is saved in Settings → Sign-in security, which then decides it |
 | `SSO_ALLOW_HTTP_LOCALHOST` | `false` | `false` |
 | `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCKOUT_SECONDS` | `5`, `300` | Keep, or lower the attempts |
 | `TRUSTED_PROXIES` | `127.0.0.0/8, ::1` | The reverse proxy's address only |
@@ -282,6 +292,7 @@ Push agents log to standard error on their hosts ([agent-service.md](agent-servi
 | `LOCAL_SOURCE_ROOTS` | empty (local sources off) | Empty, or read-only log folders |
 | `API_DOCS` | `false` | `false` |
 | `UPDATE_CHECK` | `true` | `false` on networks without internet access |
+| `ONE_CLICK_UPGRADE` | `allowed` (the switch in Settings, off by default, decides) | `off` where the one-click upgrade must never run; `allowed` with an updater you run as above |
 | `AUDIT_INTEGRITY_CHECK_INTERVAL_DAYS` | `1` | `1` |
 | `LOG_LEVEL` | `INFO` | `INFO` |
 | `MAX_FETCH_MB`, `MAX_DECOMPRESSED_MB`, `REMOTE_READ_TIMEOUT_SECONDS` | `2048`, `2048`, `60` | Lower if your logs are smaller, to bound what one request can take |

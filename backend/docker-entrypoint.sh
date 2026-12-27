@@ -23,6 +23,9 @@ fi
 # Moves a pre-0.5.0 /data layout into DATA_DIR before anything opens the
 # database (app/data_layout.py).
 python -m app.data_layout
+# A one-click upgrade that came back to this version restores its
+# pre-upgrade backup before anything migrates (app/upgrade_rollback.py).
+python -m app.upgrade_rollback
 python -m alembic upgrade head
 # --no-proxy-headers: the app's own ClientAddressMiddleware (TRUSTED_PROXIES,
 # app/request_context.py) is the only thing that reads X-Forwarded-For.

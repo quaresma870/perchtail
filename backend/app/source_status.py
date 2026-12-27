@@ -1,4 +1,4 @@
-"""Source reachability (#276): each source's last known status, kept on the
+"""Source reachability: each source's last known status, kept on the
 server so every user sees the same thing.
 
 - `record` is called by the connector wrapper (collectors/errors.py) after
@@ -13,7 +13,7 @@ server so every user sees the same thing.
   every second doesn't write every second.
 - `run_source_checks` is the APScheduler job: every minute it checks the
   sources whose status is older than the System interval (10 minutes by
-  default, 0 = off), stalest first, WORKERS at a time (#343). A check that
+  default, 0 = off), stalest first, WORKERS at a time. A check that
   runs past check_deadline() is given up on and counts as failing, so one
   stalled source only holds its own worker. Push-agent sources are
   skipped: their status is the live connection.

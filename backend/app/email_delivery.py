@@ -1,4 +1,4 @@
-"""Sends email through the system SMTP server (#244), configured by a super
+"""Sends email through the system SMTP server, configured by a super
 admin in Settings -> Email (app.models.SmtpSettings, app/api/smtp_settings.py).
 
 Nothing is sent while there's no configuration or it's turned off. Every
@@ -23,6 +23,7 @@ password, the message or the server's own reply text.
 
 import smtplib
 import ssl
+import unicodedata
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 
@@ -33,7 +34,11 @@ from app import profile
 from app.crypto import decrypt_secret
 from app.logging_config import get_logger
 from app.models import SmtpSettings
-from app.webhook_safety import UnsafeSmtpHostError, resolve_validated_smtp_ips
+from app.webhook_safety import (
+    SMTP_HOST_REFUSED,
+    UnsafeSmtpHostError,
+    resolve_validated_smtp_ips,
+)
 
 logger = get_logger(__name__)
 
@@ -90,11 +95,20 @@ def tls_context(ca_pem: str | None) -> ssl.SSLContext:
     return context
 
 
+def _single_line_subject(subject: str) -> str:
+    """A name stored before names were limited to one line may still hold
+    line breaks or controls; each becomes a space so the send never fails."""
+    return "".join(
+        " " if ch in "\x85\u2028\u2029" or unicodedata.category(ch) == "Cc" else ch
+        for ch in subject
+    )
+
+
 def _build_message(config: SmtpSettings, to: str, subject: str, body_text: str) -> EmailMessage:
     message = EmailMessage()
     message["From"] = formataddr((config.from_name or "", config.from_address))
     message["To"] = to
-    message["Subject"] = subject
+    message["Subject"] = _single_line_subject(subject)
     message["Date"] = formatdate(usegmt=True)
     message["Message-ID"] = make_msgid(domain=config.from_address.rsplit("@", 1)[-1])
     # RFC 3834: tells autoresponders not to answer.
@@ -103,7 +117,9 @@ def _build_message(config: SmtpSettings, to: str, subject: str, body_text: str) 
     return message
 
 
-def _deliver(config: SmtpSettings, pinned_ip: str, password: str | None, message) -> None:
+def _deliver(
+    config: SmtpSettings, pinned_ip: str, password: str | None, message, recipient: str
+) -> None:
     context = tls_context(config.tls_ca_pem)
     if config.security == "tls":
         client = _PinnedSMTPSSL(
@@ -151,7 +167,7 @@ def _deliver(config: SmtpSettings, pinned_ip: str, password: str | None, message
                 # an error escaping the caller's handling. Not chained, as
                 # it could carry the credentials.
                 raise EmailDeliveryError("Authentication with the SMTP server failed") from None
-        client.send_message(message)
+        client.send_message(message, to_addrs=[recipient])
     finally:
         try:
             client.quit()
@@ -185,7 +201,13 @@ def send_email(session: Session, to: str, subject: str, body_text: str) -> None:
     """Sends one plain-text email to `to`. Raises EmailNotConfiguredError
     when there's no SMTP server or it's turned off (no connection is made),
     and EmailDeliveryError for anything else that stops it."""
-    config = get_smtp_settings(session)
+    send_with_settings(get_smtp_settings(session), to, subject, body_text)
+
+
+def send_with_settings(config: SmtpSettings | None, to: str, subject: str, body_text: str) -> None:
+    """`send_email` with the settings already read, so the caller can end
+    its database transaction before the SMTP server is reached
+    (app/notifications/send.py)."""
     if config is None:
         raise EmailNotConfiguredError("Email isn't configured")
     if not config.enabled:
@@ -202,7 +224,7 @@ def send_email(session: Session, to: str, subject: str, body_text: str) -> None:
         pinned_ip = resolve_validated_smtp_ips(config.host)[0]
     except UnsafeSmtpHostError as exc:
         logger.warning("email.failed", error="smtp_host_refused")
-        raise EmailDeliveryError(str(exc)) from exc
+        raise EmailDeliveryError(SMTP_HOST_REFUSED) from exc
 
     password = None
     if config.password_encrypted:
@@ -213,9 +235,13 @@ def send_email(session: Session, to: str, subject: str, body_text: str) -> None:
             raise EmailDeliveryError(
                 "The saved SMTP password can't be decrypted; enter it again"
             ) from exc
-    message = _build_message(config, recipient, subject, body_text)
     try:
-        _deliver(config, pinned_ip, password, message)
+        message = _build_message(config, recipient, subject, body_text)
+    except ValueError as exc:
+        logger.warning("email.failed", error="message_invalid")
+        raise EmailDeliveryError("The message couldn't be built") from exc
+    try:
+        _deliver(config, pinned_ip, password, message, recipient)
     except EmailDeliveryError as exc:
         logger.warning("email.failed", error=str(exc))
         raise

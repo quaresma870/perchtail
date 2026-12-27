@@ -1,10 +1,10 @@
-"""A user's display name and email (#243): validation and the uniqueness
+"""A user's display name and email: validation and the uniqueness
 check, shared by My profile (PATCH /auth/me), the Users admin API and the
 SSO claim sync.
 
 Emails are stored lowercased, so uniqueness is case-insensitive. The email
 isn't verified with a confirmation link, only well-formed. It's where a
-password-reset link goes (#244, app/auth/password_reset.py), so a user
+password-reset link goes (app/auth/password_reset.py), so a user
 changing their own needs their current password (PATCH /auth/me)."""
 
 import re
@@ -22,7 +22,9 @@ MAX_DISPLAY_NAME = 100
 MAX_EMAIL = 254  # RFC 5321's limit for a forward path
 # Deliberately simple: one @, something on each side, a dot in the domain,
 # no spaces. The real test of an email is delivering to it.
-_EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s.]+$")
+# Address specials (, ; < > ( ) [ ] \ " :) are refused, so one value is one
+# address wherever it is parsed.
+_EMAIL = re.compile(r'^[^@\s,;<>()\[\]\\":]{1,64}@[^@\s,;<>()\[\]\\":]+\.[^@\s.,;<>()\[\]\\":]+$')
 
 
 class ProfileError(ValueError):
@@ -97,7 +99,7 @@ def apply_profile(session: Session, user: User, *, actor_id: int | None, changes
     if email != user.email:
         # A user changing their own is told at the old address when email
         # is on (PATCH /auth/me). Pending password-reset links stop working,
-        # as they were issued for the old address (#244).
+        # as they were issued for the old address.
         record_audit_event(
             session,
             user_id=actor_id,

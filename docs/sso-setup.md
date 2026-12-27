@@ -40,7 +40,8 @@ The redirect URI, to register at the IdP exactly, is always `{PUBLIC_BASE_URL}/a
 
 ### Sessions and the identity provider
 
-- An SSO sign-in starts an ordinary PerchTail session (`SESSION_TTL_HOURS`, 12 hours; **End unused sessions after**, Settings → Sign-in security, 60 minutes by default); PerchTail doesn't check back with the IdP.
+- An SSO sign-in starts an ordinary PerchTail session (**Sessions last**, Settings → Sign-in security, `SESSION_TTL_HOURS` or 12 hours until saved there; **End unused sessions after**, 60 minutes by default); PerchTail doesn't check back with the IdP.
+- **Most sessions per user** counts SSO sessions as it counts local ones: at the limit, the sign-in ends the user's session used longest ago, or is refused back to the sign-in page with "You already have the most sessions allowed. Sign out of one of them, or wait for it to end." (`#/login?sso_error=session_limit`, `user.sso_login_failed` with `reason` `session_limit`). The sign-in at the IdP has already happened by then: the account's name, email, role and groups are updated as at any sign-in.
 - Signing out of PerchTail doesn't sign out of the IdP; on a shared computer, sign out of the IdP too.
 - Signing out of the IdP, or being disabled there, takes effect at the next sign-in; to end access at once, deactivate the account or **End sessions** in **Settings → Users**.
 - PerchTail doesn't read `acr` or `amr`: require MFA for its client at the IdP (Entra ID Conditional Access, an Okta sign-on policy, Keycloak's authentication flows).
@@ -102,12 +103,14 @@ Test with a test user before announcing it, keeping a local super admin session 
 - **"SSO sign-in failed"** (`#/login?sso_error=1`): the reason is only in the log (`docker compose logs perchtail`, `LOG_DIR`, or the **PerchTail application logs** system source for a super admin) and audited as `user.sso_login_failed`:
   - `sso.callback.idp_error`: the IdP returned an error (`error`, `error_description`, cut to 200 characters);
   - `sso.callback.state_cookie_mismatch`, `sso.callback.invalid_state`: over 10 minutes, or the state cookie was lost;
+  - `sso.callback.state_reused`: the sign-in answer was already used; start the sign-in again;
   - `sso.callback.login_failed` (`error` field): token exchange, invalid ID token, deactivated account or taken username;
   - `sso.callback.issuer_mismatch`, `sso.callback.config_unreadable` (`ERROR`): see the issuer check and the last item.
 - **The button returns at once with "SSO sign-in failed"**: `sso.login.discovery_failed` (check **Issuer URL** and that the host can reach the IdP), `sso.login.issuer_mismatch` (copy the IdP's `issuer` exactly), `sso.login.insecure_idp_url` (not `https://`).
 - **"Too many sign-in attempts. Try again later."**: over 20 sign-ins started from that address in a minute; wait.
+- **"You already have the most sessions allowed…"**: the account is at **Most sessions per user** and a sign-in past it is refused; see [troubleshooting.md](troubleshooting.md#you-already-have-the-most-sessions-allowed).
 - **`unexpected audience in ID token`**: wrong **Client ID** (e.g. Okta's API Access Management client instead of the web app's).
 - **A user's role reverts after a manual change**: expected; change the mappings or the user's IdP groups.
-- **"resolves to a disallowed address"** (`sso.login.discovery_failed`, or `sso.test.failed` with `UnsafeWebhookURLError`): the IdP or an endpoint resolves to a private, loopback or link-local address.
+- **"this URL can't be used: it must reach a public address"** (`sso.login.discovery_failed`, or `sso.test.failed` with `UnsafeWebhookURLError`): the IdP or an endpoint doesn't resolve, or resolves to a private, loopback or link-local address. The log line `webhook_url.refused` just before it names the host and which of the two it was.
 - **"The saved client secret can't be decrypted with the current key; enter it again"**: `CREDENTIAL_ENCRYPTION_KEY` or the salt changed outside `python -m app.rotate_credential_key`. Re-enter issuer URL, client ID, scopes, group claim and secret, and **Save** (an empty group claim gives every SSO user **No Access**). Until then SSO sign-ins fail (`secret_unreadable`).
 

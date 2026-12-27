@@ -4,8 +4,8 @@ Revision ID: d9a4b2e61f08
 Revises: c5e8a1f37b92
 Create Date: 2026-11-07 10:00:00.000000
 
-WinRM sources can name a JEA endpoint (PowerShell session configuration,
-#169); null keeps the WinRS shell, as before.
+WinRM sources can name a JEA endpoint (PowerShell session configuration);
+null keeps the WinRS shell, as before.
 """
 
 from collections.abc import Sequence

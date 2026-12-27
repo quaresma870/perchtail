@@ -16,14 +16,14 @@
     Source,
   } from '../lib/types'
 
-  /** Read-only overview of a source -- where creating one lands (#157),
+  /** Read-only overview of a source -- where creating one lands,
    * instead of back on its edit form. Shows what the source is, whether it
    * has rules (a source with none shows nothing), its rules, and the agent
    * token for agent sources; editing is one click away. */
   export let params: { id?: string } = {}
 
   // Reactive, not read once: going from one source's page to another's
-  // (a link, or back/forward) reuses this component with new params (#192).
+  // (a link, or back/forward) reuses this component with new params.
   $: sourceId = Number(params.id)
 
   let source: Source | null = null
@@ -39,7 +39,7 @@
   let generatingToken = false
   let tokenError = ''
 
-  // Go's GOOS values as people write them (#206).
+  // Go's GOOS values as people write them.
   const OS_NAMES: Record<string, string> = {
     linux: 'Linux',
     windows: 'Windows',
@@ -91,7 +91,7 @@
     }
   }
 
-  // "Index now" for the file-name index (#304).
+  // "Index now" for the file-name index.
   let indexing = false
   let indexNote = ''
   $: canIndexNow = source?.my_capabilities.includes('run_now') ?? false
@@ -141,7 +141,7 @@
     }
   }
 
-  // The last upgrade from the portal (#319); Settings -> Agents has the rest.
+  // The last upgrade from the portal; Settings -> Agents has the rest.
   let lastUpgrade: AgentUpgradeRun | null = null
 
   onDestroy(() => {

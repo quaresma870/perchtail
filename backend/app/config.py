@@ -89,7 +89,7 @@ def is_postgresql_url(url: str) -> bool:
 
 @lru_cache(maxsize=8)
 def parse_networks(raw: str) -> tuple[Network, ...]:
-    """A comma-separated list of addresses or CIDR blocks (#366). Raises
+    """A comma-separated list of addresses or CIDR blocks. Raises
     ValueError naming the entry that isn't one."""
     networks = []
     for entry in (part.strip() for part in raw.split(",")):
@@ -124,11 +124,14 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     log_level: str = "INFO"
+    # `json`: PerchTail's own field names; `ecs`: the Elastic Common Schema
+    # (app/ecs.py). Anything else stops startup.
+    log_format: Literal["json", "ecs"] = "json"
     log_dir: str = "./data/logs"
     log_retention_days: int = 30
     # The active log file rotates at this size or at midnight, whichever
     # comes first; all logs together are kept under LOG_MAX_TOTAL_MB by
-    # deleting the oldest archives (#172, app/log_rotation.py). 0 disables
+    # deleting the oldest archives (app/log_rotation.py). 0 disables
     # either limit.
     log_max_file_mb: float = 100
     log_max_total_mb: float = 2048
@@ -141,7 +144,7 @@ class Settings(BaseSettings):
     # and SSH known_hosts, unless DATABASE_URL / CREDENTIAL_SALT_PATH /
     # SSH_KNOWN_HOSTS_PATH point elsewhere. Kept apart from LOG_DIR and
     # SCRATCH_DIR so those can live on another disk and a runaway log can't
-    # fill the database's space (#172). Before 0.5.0 these files sat in
+    # fill the database's space. Before 0.5.0 these files sat in
     # DATA_DIR's parent; see app/data_layout.py for the move.
     data_dir: str = "./data/db"
     # Empty: SQLite in DATA_DIR/perchtail.db. postgresql:// (or postgres://)
@@ -236,7 +239,7 @@ class Settings(BaseSettings):
     # signal — deletes anything untouched past this, regardless of refcount.
     scratch_idle_seconds: int = 300
     scratch_sweep_interval_seconds: int = 60
-    # Free space to keep on the filesystem holding SCRATCH_DIR (#345): a new
+    # Free space to keep on the filesystem holding SCRATCH_DIR: a new
     # fetch is refused (507) once free space would drop below the larger of
     # SCRATCH_MIN_FREE_GB and SCRATCH_MIN_FREE_PERCENT of the filesystem, so
     # a full scratch can't stop the database and the logs sharing its disk.
@@ -252,27 +255,44 @@ class Settings(BaseSettings):
     # the scratch disk or (for WinRM/agent) memory.
     max_fetch_mb: float = 2048.0
     # Longest a remote source may go without answering once connected (SFTP
-    # channel reads, SMB requests) before the call fails (#343), so a server
+    # channel reads, SMB requests) before the call fails, so a server
     # that stalls after login can't hold a worker thread forever.
     remote_read_timeout_seconds: int = 60
     # How long shutdown waits for running background jobs and the worker
-    # pools to finish (#335). Keep the container's stop grace period above it.
+    # pools to finish. Keep the container's stop grace period above it.
     shutdown_timeout_seconds: int = 20
 
-    # SEARCH_INDEX_* settings went with the content index (#303); extra="ignore"
+    # SEARCH_INDEX_* settings went with the content index; extra="ignore"
     # above keeps an old .env that still sets them starting.
 
-    # Release check (#215): at most once a day, ask GitHub for the latest
+    # Release check: at most once a day, ask GitHub for the latest
     # release and show it to super admins under Settings -> Backups and
     # updates. On by default; false means no outbound request is ever made
     # (air-gapped installs), whatever the switch on that page says.
     update_check: bool = True
+    # One-click server upgrade (app/upgrade.py, docs/upgrade.md): the
+    # updater's address (http://perchtail-updater:8080 with
+    # docker-compose.updater.yml) and the token it expects, or a file holding
+    # the token (a Docker secret), never both. Empty: no updater, and the
+    # Updates card shows the manual steps.
+    updater_url: str = ""
+    updater_token: str = ""
+    updater_token_file: str = ""
+    # `off` (or `false`) turns the one-click upgrade off from outside,
+    # whatever the switch under Backups and updates says; `allowed` leaves
+    # it to that switch.
+    one_click_upgrade: str = "allowed"
+    # The access cache (app/auth/access_cache.py): each user's resolved
+    # access is kept between requests until something that decides access
+    # changes. false loads it again on every request, as before 1.1; for
+    # isolating a problem only (the startup log warns).
+    access_cache_enabled: bool = True
     # How this instance was installed, for the upgrade steps it shows. The
     # Docker image sets PERCHTAIL_INSTALL=docker and the Helm chart
     # PERCHTAIL_INSTALL=kubernetes; anything else counts as an install from
     # source.
     perchtail_install: str = ""
-    # Push-agent upgrades from the portal (#319): the folder holding the
+    # Push-agent upgrades from the portal: the folder holding the
     # signed agent binaries of this server's version (the release's
     # perchtail-agent-*, SHA256SUMS and SHA256SUMS.sig), served to connected
     # agents at /agent/binaries/. The Docker image sets /app/agent-binaries;
@@ -312,7 +332,7 @@ class Settings(BaseSettings):
     trusted_proxies: str = "127.0.0.0/8, ::1"
 
     # Who may call the monitoring endpoints without the monitoring token
-    # (#366, app/monitoring_access.py): comma-separated addresses or CIDR
+    # (app/monitoring_access.py): comma-separated addresses or CIDR
     # blocks. PROBE_ALLOWED_NETWORKS opens /healthz and /readyz to a load
     # balancer or kubelet that can't send a header; loopback without proxy
     # headers is always allowed. MONITORING_ALLOWED_NETWORKS, when set,
@@ -321,7 +341,7 @@ class Settings(BaseSettings):
     probe_allowed_networks: str = ""
     monitoring_allowed_networks: str = ""
 
-    # Online backups (#334, app/backup.py): where `python -m app.backup create`
+    # Online backups (app/backup.py): where `python -m app.backup create`
     # and the scheduled backup write their encrypted archives (by default
     # `backups` next to DATA_DIR, /data/backups in the image), how many
     # manual and scheduled ones to keep (the last 3 pre-upgrade ones are kept
@@ -382,6 +402,25 @@ class Settings(BaseSettings):
         self.credential_encryption_key = value_or_file(
             "CREDENTIAL_ENCRYPTION_KEY", explicit, self.credential_encryption_key_file
         )
+        return self
+
+    @model_validator(mode="after")
+    def _check_updater(self) -> "Settings":
+        choice = self.one_click_upgrade.strip().lower()
+        if choice == "false":
+            choice = "off"
+        if choice not in ("allowed", "off"):
+            raise ValueError("ONE_CLICK_UPGRADE must be allowed or off")
+        self.one_click_upgrade = choice
+        self.updater_token = value_or_file(
+            "UPDATER_TOKEN", self.updater_token, self.updater_token_file
+        ).strip()
+        url = self.updater_url.strip().rstrip("/")
+        if url and not url.startswith(("http://", "https://")):
+            raise ValueError("UPDATER_URL must start with http:// or https://")
+        if url and not self.updater_token:
+            raise ValueError("UPDATER_URL is set: set UPDATER_TOKEN or UPDATER_TOKEN_FILE too")
+        self.updater_url = url
         return self
 
     @model_validator(mode="after")

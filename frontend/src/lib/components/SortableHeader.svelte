@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A table header that sorts its list (#238): click to sort ascending,
+  // A table header that sorts its list: click to sort ascending,
   // again to flip. aria-sort tells screen readers the current order.
   import { createEventDispatcher } from 'svelte'
   import type { SortState } from '../table-view'

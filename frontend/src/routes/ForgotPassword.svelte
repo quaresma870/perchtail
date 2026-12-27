@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Password recovery by email (#244), step one: ask for a link. The answer
+  // Password recovery by email, step one: ask for a link. The answer
   // is the same whether or not an account matched, so the page never says.
   import { onMount } from 'svelte'
   import { api, ApiError } from '../lib/api'
@@ -14,7 +14,7 @@
   onMount(async () => {
     const options = await api
       .get<LoginOptions>('/auth/login-options')
-      .catch(() => ({ password_reset: false }))
+      .catch((): LoginOptions => ({ password_reset: false, signin_banner: null }))
     available = options.password_reset
   })
 

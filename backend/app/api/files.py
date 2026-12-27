@@ -1,4 +1,4 @@
-"""Search the file-name index (#304) across every source the user can view.
+"""Search the file-name index across every source the user can view.
 
 Only names, sizes and times from the index; nothing is listed on the
 servers. Results are paged (`after`, `limit`), with no cap on how many match
@@ -119,7 +119,7 @@ def search_files(
         for s in sources
     ]
 
-    # What was looked for, by whom (#300): the query, not the results. Each
+    # What was looked for, by whom: the query, not the results. Each
     # page is its own search, so a paged one is one entry per page fetched.
     record_audit_event(
         session,

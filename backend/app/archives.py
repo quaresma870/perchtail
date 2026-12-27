@@ -1,6 +1,7 @@
 import gzip
 import io
 import shutil
+import string
 import struct
 import tarfile
 import zipfile
@@ -76,6 +77,54 @@ class ZipTooManyEntriesError(zipfile.BadZipFile):
         self.entries = entries
 
 
+class ZipUnsupportedVersionError(zipfile.BadZipFile):
+    """A .zip whose central directory asks for a newer zip version than
+    zipfile reads (it raises NotImplementedError). A BadZipFile, so every
+    caller refuses it as an archive that can't be read (409
+    archive_unreadable), as it refuses a damaged one."""
+
+
+class ZipOverlappingEntriesError(zipfile.BadZipFile):
+    """A .zip whose central directory places two entries in the same bytes,
+    or an entry past the start of the central directory (_require_entries_apart).
+    A BadZipFile, so every caller refuses it as an archive that can't be
+    read (409 archive_unreadable), as it refuses a damaged one."""
+
+
+# The fixed part of a zip member's local header, and the general-purpose
+# flag saying its name is UTF-8 (otherwise code page 437).
+_ZIP_LOCAL_HEADER_BYTES = 30
+_ZIP_UTF8_NAME = 0x800
+
+
+def _require_entries_apart(zf: zipfile.ZipFile) -> None:
+    """Raises ZipOverlappingEntriesError unless every entry of the central
+    directory has bytes of its own. An entry takes at least its local
+    header's fixed part, its name and its compressed data from its header
+    offset (the local header's extra field only adds to that); taken in
+    header-offset order, none may start before the one before it ends (two
+    at the same offset included), and the last must end by the central
+    directory. Read from the central directory alone: no local header is
+    read. Otherwise an entry the rules show could point inside the data of
+    one they hide, at a local header forged with its name, and serve the
+    hidden member's bytes under the visible name -- zipfile only checks
+    the member it opens against the entry after it."""
+    spans = []
+    for info in zf.filelist:
+        encoding = "utf-8" if info.flag_bits & _ZIP_UTF8_NAME else "cp437"
+        name_bytes = len(info.orig_filename.encode(encoding))
+        start = info.header_offset
+        spans.append((start, start + _ZIP_LOCAL_HEADER_BYTES + name_bytes + info.compress_size))
+    spans.sort()
+    previous_end: int | None = None
+    for start, end in spans:
+        if previous_end is not None and start < previous_end:
+            raise ZipOverlappingEntriesError("the archive's entries overlap")
+        previous_end = end
+    if previous_end is not None and previous_end > zf.start_dir:
+        raise ZipOverlappingEntriesError("an entry runs into the central directory")
+
+
 def zip_entry_count(fp: BinaryIO) -> int | None:
     """How many entries the .zip `fp` says it holds, from its
     end-of-central-directory record, or from the ZIP64 record before it
@@ -122,7 +171,10 @@ def _open_zip(archive: str | Path | BinaryIO) -> zipfile.ZipFile:
     unless it holds more than MAX_ZIP_ENTRIES entries
     (ZipTooManyEntriesError): the count it states is checked before
     ZipFile reads its index, and the entries ZipFile found after, for an
-    archive whose record says fewer than it holds."""
+    archive whose record says fewer than it holds. One that needs a newer
+    zip version than zipfile reads raises ZipUnsupportedVersionError, and
+    one whose entries overlap ZipOverlappingEntriesError
+    (_require_entries_apart)."""
     if isinstance(archive, (str, Path)):
         with open(archive, "rb") as fp:
             stated = zip_entry_count(fp)
@@ -131,11 +183,20 @@ def _open_zip(archive: str | Path | BinaryIO) -> zipfile.ZipFile:
         archive.seek(0)
     if stated is not None and stated > MAX_ZIP_ENTRIES:
         raise ZipTooManyEntriesError(stated)
-    zf = zipfile.ZipFile(archive)
+    try:
+        zf = zipfile.ZipFile(archive)
+    except NotImplementedError as exc:
+        # "zip file version N": an entry needs a newer version to extract.
+        raise ZipUnsupportedVersionError(str(exc)) from exc
     if len(zf.filelist) > MAX_ZIP_ENTRIES:
         found = len(zf.filelist)
         zf.close()
         raise ZipTooManyEntriesError(found)
+    try:
+        _require_entries_apart(zf)
+    except BaseException:
+        zf.close()
+        raise
     return zf
 
 
@@ -154,7 +215,7 @@ class ArchiveMember:
     name: str
     size: int
     is_dir: bool
-    # Seconds since the epoch, as the archive records it (#273).
+    # Seconds since the epoch, as the archive records it.
     mtime: float | None = None
 
 
@@ -193,12 +254,29 @@ def is_transparent_gzip(filename: str) -> bool:
 
 def normalize_member_name(name: str) -> str:
     """The name a member is shown and opened under: `/`-separated, without
-    leading `/`, `./` or `..` segments. A crafted archive can name members
-    `../../evil` or `/etc/x`; those are only ever *displayed* under their
-    normalized name -- extraction streams the member's bytes and never
-    writes to a path derived from its name."""
-    parts = [p for p in name.replace("\\", "/").split("/") if p not in ("", ".", "..")]
+    empty, `.` or `..` segments, and without a Windows drive (an ASCII
+    letter and `:`) at the start of its first segment: `C:/x.log` and
+    `c:x.log` are `x.log`, while `a/C:/x.log` keeps its name. A crafted
+    archive can name members `../../evil`, `/etc/x` or `C:/x`; those are
+    only ever *displayed* under their normalized name, and a rebuilt
+    archive (rebuild_archive) is written with it -- extraction streams the
+    member's bytes and never writes to a path derived from its name."""
+    parts = [p for p in name.replace("\\", "/").split("/") if p not in _DROPPED_SEGMENTS]
+    while parts and _starts_with_drive(parts[0]):
+        rest = parts[0][2:]
+        if rest in _DROPPED_SEGMENTS:
+            parts.pop(0)
+        else:
+            parts[0] = rest
     return "/".join(parts)
+
+
+_DROPPED_SEGMENTS = ("", ".", "..")
+
+
+def _starts_with_drive(segment: str) -> bool:
+    """`segment` starts with a Windows drive: an ASCII letter and `:`."""
+    return len(segment) >= 2 and segment[1] == ":" and segment[0] in string.ascii_letters
 
 
 def tree_children(members: list[ArchiveMember], member_dir: str) -> list[ArchiveMember]:

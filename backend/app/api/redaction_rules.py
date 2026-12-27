@@ -1,4 +1,4 @@
-"""Redaction rules (#382, #249, app/redaction_rules.py). Every endpoint is
+"""Redaction rules (app/redaction_rules.py). Every endpoint is
 for super admins only: redaction decides what everyone, super admins
 included, sees of file content, so no delegated capability (not even
 manage_rules or manage_system_settings) reaches it. Every change is

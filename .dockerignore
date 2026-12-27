@@ -6,6 +6,8 @@ data/
 .env
 tests/
 .claude
+# Contributor notes, at the root and in each folder (** matches no folder too).
+**/CLAUDE.md
 # Test code and test doubles never go into the image: the backend's tests,
 # the fake WinRM connector loaded by the end-to-end run, and its admin seeder.
 backend/tests/

@@ -479,6 +479,45 @@ def decode_state(state: str) -> tuple[str, str]:
     return nonce, code_verifier
 
 
+# SSO states already used, in memory and per process like the rest of the SSO
+# sign-in state (app/login_throttle.py): the SHA-256 of the state's nonce (never
+# the value) -> when it stops being valid. Keyed by what a state carries, not by
+# its text: the same state can be written in more than one way (base64 decoding
+# skips characters outside its alphabet). A state is also refused once it is
+# older than STATE_TTL_SECONDS, so an entry only has to outlive that.
+MAX_CONSUMED_STATES = 50_000
+_consumed_states: dict[str, float] = {}
+_consumed_lock = threading.Lock()
+
+
+def _clock() -> float:
+    return time.monotonic()
+
+
+def consume_state(nonce: str) -> bool:
+    """Marks the state carrying `nonce` (decode_state) as used. True the first
+    time, False if it was used before, or if the register is full of states
+    still valid (fails closed rather than forgetting one). Starts of SSO are
+    limited per address, so the limit isn't reached in normal use."""
+    digest = hashlib.sha256(nonce.encode("utf-8")).hexdigest()
+    now = _clock()
+    with _consumed_lock:
+        if digest in _consumed_states and _consumed_states[digest] > now:
+            return False
+        for key in [k for k, expires in _consumed_states.items() if expires <= now]:
+            del _consumed_states[key]
+        if len(_consumed_states) >= MAX_CONSUMED_STATES:
+            return False
+        _consumed_states[digest] = now + STATE_TTL_SECONDS
+        return True
+
+
+def reset_consumed_states() -> None:
+    """Test-only: forgets the states already used."""
+    with _consumed_lock:
+        _consumed_states.clear()
+
+
 def email_is_verified(claims: dict) -> bool:
     """Whether the ID token says its `email` is verified: `email_verified`
     true (some IdPs send it as the string "true"). Missing means no."""
@@ -627,7 +666,7 @@ class OIDCProvider:
         if not user.active:
             raise ValueError("account is deactivated")
 
-        # Name and email follow the IdP (#243): read-only in My profile.
+        # Name and email follow the IdP: read-only in My profile.
         profile.sync_from_claims(session, user, claims)
 
         # Re-synced on every login, not just first provisioning -- see

@@ -6,15 +6,17 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path"
+	"unicode/utf8"
 )
 
 // ErrNotADirectory is returned when a list targets a file; the backend
-// answers 404 for it, as for SMB and WinRM (#206).
+// answers 404 for it, as for SMB and WinRM.
 var ErrNotADirectory = errors.New("not a directory")
 
-// Caps on one listing (#347), so a huge folder never makes a message over
+// Caps on one listing, so a huge folder never makes a message over
 // the backend's WebSocket limit (16 MiB in uvicorn by default), which
 // failed every time: at most MaxListEntries entries, and no more than
 // maxListBytes of them once JSON-encoded. A backend from 0.7 asks for its
@@ -54,7 +56,7 @@ type Listing struct {
 //
 // It stops at maxEntries entries (0, or anything above MaxListEntries,
 // means MaxListEntries) or once they would take more than maxListBytes,
-// and then reports truncated, in the directory's own order (#347).
+// and then reports truncated, in the directory's own order.
 //
 // Where a link leads is reported, not judged (FeatureLinks): the folder's
 // own real path when a link leads to it (Listing.RealDir), and each entry's
@@ -63,6 +65,9 @@ type Listing struct {
 func ListDirectory(basePath, relPath string, maxEntries int) (Listing, error) {
 	if !IsSafeRelativePath(relPath) {
 		return Listing{}, fmt.Errorf("unsafe path: %q", relPath)
+	}
+	if err := refuseDeviceName(relPath); err != nil {
+		return Listing{}, err
 	}
 	if maxEntries <= 0 || maxEntries > MaxListEntries {
 		maxEntries = MaxListEntries
@@ -78,7 +83,7 @@ func ListDirectory(basePath, relPath string, maxEntries int) (Listing, error) {
 	defer root.Close()
 	dir, err := root.Open(rootName(relPath))
 	if err != nil {
-		return Listing{}, err
+		return Listing{}, openRefused(relPath, err)
 	}
 	defer dir.Close()
 	if st, err := dir.Stat(); err != nil {
@@ -99,10 +104,24 @@ func ListDirectory(basePath, relPath string, maxEntries int) (Listing, error) {
 		listing.RealDir = &realDir
 	}
 
+	// A name that isn't valid UTF-8 (possible on Linux) would reach the
+	// server with U+FFFD in place of its bad bytes, a name that can't be
+	// opened: it is left out, as an SSH source does, and only how many are
+	// logged, never the names.
+	skipped := 0
+	defer func() {
+		if skipped > 0 {
+			log.Printf("agent: listing: %d names that are not valid UTF-8 left out", skipped)
+		}
+	}()
 	encoded := 0
 	for {
 		batch, readErr := dir.ReadDir(listBatch)
 		for _, entry := range batch {
+			if !utf8.ValidString(entry.Name()) {
+				skipped++
+				continue
+			}
 			wire, ok, err := listEntry(root, reals, relPath, realDir, moved, entry)
 			if err != nil {
 				return Listing{}, err
@@ -159,7 +178,7 @@ func listEntry(root *os.Root, reals *realPaths, relPath, realDir string, moved b
 	// type and size and where it really is (Target). One that leads out
 	// (escape -> /etc), is broken, can't be read or leads to something that
 	// is neither a file nor a folder is left out: opening it would be
-	// refused by os.Root anyway (#206), as SSH and local sources already do.
+	// refused by os.Root anyway, as SSH and local sources already do.
 	if entry.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 		name := path.Join(rootName(relPath), entry.Name())
 		resolved, err := root.Stat(name)
@@ -205,7 +224,8 @@ func linkTarget(root *os.Root, reals *realPaths, name string) (string, bool) {
 // the agent's half of collectors/agent.py's fetch_file. Base64-encoding
 // happens in the caller (handleCommand), not here, so this stays a plain
 // byte-reading function to unit test. The file must really be at
-// expectReal (openFile).
+// expectReal (openFile). It is read up to the size it had when it was
+// opened: what is written to it since is left to the Tail.
 func HandleFetch(basePath, relPath, expectReal string) ([]byte, error) {
 	return handleFetch(nil, basePath, relPath, expectReal)
 }
@@ -217,7 +237,11 @@ func handleFetch(meter *readMeter, basePath, relPath, expectReal string) ([]byte
 		return nil, err
 	}
 	defer closeFile()
-	return io.ReadAll(meter.meter(f))
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(meter.meter(f), st.Size()))
 }
 
 // Chunk sizes the agent accepts from the backend: small enough to keep
@@ -252,21 +276,26 @@ func (e *TooLargeError) Error() string {
 }
 
 // StreamFetch reads relPath under basePath in chunks of at most chunkSize
-// bytes and passes each one to send, in order (#205). Only one chunk is
-// held at a time, however large the file. maxBytes > 0 refuses a file
-// larger than that: up front from its size, and again while reading,
-// since a log can grow while it's being read. It returns the number of
-// chunks and bytes sent. An error from send is returned as is. The file
-// must really be at expectReal (openFile).
+// bytes and passes each one to send, in order. Only one chunk is
+// held at a time, however large the file. The file is read up to the size
+// it had when it was opened, without an error: what is written to it since
+// is left to the Tail; one that shrank is read to its end. maxBytes > 0
+// refuses a file larger than that: up front from its size, and again while
+// reading. It returns the number of chunks and bytes sent. An error from
+// send is returned as is. The file must really be at expectReal (openFile).
 func StreamFetch(
 	basePath, relPath, expectReal string, chunkSize, maxBytes int64, send func([]byte) error,
 ) (chunks int, size int64, err error) {
-	return streamFetch(nil, basePath, relPath, expectReal, chunkSize, maxBytes, send)
+	return streamFetch(nil, basePath, relPath, expectReal, chunkSize, maxBytes, nil, send)
 }
 
 // streamFetch is StreamFetch with its reads counted by meter (withProgress).
+// onSize, when not nil, gets the size of the file once it is open and passed
+// every check, before the first chunk (FeatureSize); an error from it is
+// returned as is, before anything is read.
 func streamFetch(
-	meter *readMeter, basePath, relPath, expectReal string, chunkSize, maxBytes int64, send func([]byte) error,
+	meter *readMeter, basePath, relPath, expectReal string, chunkSize, maxBytes int64,
+	onSize func(size int64) error, send func([]byte) error,
 ) (chunks int, size int64, err error) {
 	chunkSize = min(max(chunkSize, minChunkSize), maxChunkSize)
 	opened, closeFile, err := openFile(basePath, relPath, expectReal)
@@ -282,13 +311,19 @@ func streamFetch(
 	if maxBytes > 0 && st.Size() > maxBytes {
 		return 0, 0, &TooLargeError{Size: st.Size(), Limit: maxBytes, Kind: limitFetch}
 	}
+	if onSize != nil {
+		if err := onSize(st.Size()); err != nil {
+			return 0, 0, err
+		}
+	}
 
 	// A fixed-size allocation: chunkSize comes from the backend's message
 	// and only picks how much of the buffer each read uses, so no value it
 	// sends can make the agent allocate more.
 	buf := make([]byte, maxChunkSize)[:chunkSize]
+	content := io.LimitReader(f, st.Size())
 	for {
-		n, readErr := io.ReadFull(f, buf)
+		n, readErr := io.ReadFull(content, buf)
 		if n > 0 {
 			size += int64(n)
 			if maxBytes > 0 && size > maxBytes {
@@ -319,7 +354,7 @@ func rootName(relPath string) string {
 	return path.Clean(relPath)
 }
 
-// maxRangeLength caps one read_range (#254), whatever the backend asks:
+// maxRangeLength caps one read_range, whatever the backend asks:
 // the same 1 MiB as a fetch chunk (RANGE_MAX_BYTES on the backend), and
 // maxHeadLength the start of the file read along with it.
 const (
@@ -328,7 +363,7 @@ const (
 )
 
 // HandleReadRange reads up to length bytes of relPath from offset, and its
-// first headLength bytes, for the viewer's incremental follow (#254): only
+// first headLength bytes, for the viewer's incremental follow: only
 // what was appended since the viewer's last read crosses the connection,
 // plus the start of the file and its size, which tell the backend a file
 // that was rotated or truncated. Reading at or past the end returns no

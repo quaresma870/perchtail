@@ -21,11 +21,13 @@ from sqlmodel import Session, select
 
 from app import (
     auth_events,
+    maintenance,
     password_policy,
     password_reset_limits,
     preferences,
     profile,
     request_context,
+    system_settings,
 )
 from app.api.routing import ReleasingRoute
 from app.api.text_fields import SingleLineText
@@ -56,22 +58,25 @@ from app.auth.providers.oidc import (
     InsecureIdPURLError,
     IssuerMismatchError,
     OIDCProvider,
+    consume_state,
     decode_state,
     encode_state,
     generate_code_verifier,
     parse_oidc_settings,
     read_provider_config,
 )
-from app.auth.rbac import concealed, forbidden
+from app.auth.rbac import concealed, forbidden, not_found
 from app.auth.sessions import (
     create_session,
     delete_session,
     get_user_by_token,
     hash_token,
     list_sessions_for_user,
+    make_room_for_session,
     replace_session,
     revoke_all_sessions,
     revoke_session,
+    session_lifetime_hours,
 )
 from app.bootstrap import NO_ACCESS_ROLE_NAME
 from app.config import get_settings
@@ -80,10 +85,10 @@ from app.initial_admin_password import remove_initial_admin_password
 from app.logging_config import get_logger
 from app.login_throttle import (
     FailureOutcome,
-    record_failure,
-    record_success,
-    seconds_until_allowed,
+    Reservation,
+    Throttled,
     sso_login_from_address,
+    try_reserve,
 )
 from app.timeutils import utcnow
 
@@ -91,7 +96,7 @@ logger = get_logger(__name__)
 
 SESSION_COOKIE_NAME = "perchtail_session"
 # Binds the OAuth `state` param to the browser that started the SSO flow --
-# see sso_login/sso_callback below and issue #61. Lax, not Strict: it must
+# see sso_login/sso_callback below. Lax, not Strict: it must
 # still be sent on the top-level GET navigation the IdP uses to redirect
 # back to /auth/sso/callback, which is cross-site from the cookie's own
 # origin's perspective (Strict would never attach it there at all).
@@ -139,13 +144,24 @@ def read_sso_state_cookie(request: Request) -> str | None:
 router = APIRouter(prefix="/auth", tags=["auth"], route_class=ReleasingRoute)
 
 
+# The longest username a sign-in may carry, as the identifier of a password
+# recovery request. More than a new account takes (MAX_LOCAL_USERNAME):
+# older accounts keep their names, and a name can be an e-mail address.
+MAX_LOGIN_USERNAME = 254
+# A TOTP code is 6 digits and a backup code 11 characters; the rest is room
+# for the spaces and dashes auth/mfa.py ignores.
+MAX_MFA_CODE = 64
+
+
 class LoginRequest(BaseModel):
-    username: SingleLineText
+    username: SingleLineText = Field(max_length=MAX_LOGIN_USERNAME)
+    # At most password_length_limit, which login checks first
+    # (require_password_length), with an answer that says the limit.
     password: SingleLineText
     # Only required when the account has MFA enabled -- accepts either a
     # live 6-digit TOTP code or a backup code (see auth/mfa.py's
     # verify_mfa_code, which tries both).
-    mfa_code: SingleLineText | None = None
+    mfa_code: SingleLineText | None = Field(default=None, max_length=MAX_MFA_CODE)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -154,7 +170,7 @@ class ChangePasswordRequest(BaseModel):
 
 
 def password_policy_error(exc: password_policy.PasswordPolicyError) -> HTTPException:
-    """The 422 for a password the policy refuses (#245): the rule's message,
+    """The 422 for a password the policy refuses: the rule's message,
     never the password."""
     return HTTPException(
         status_code=422,
@@ -188,12 +204,14 @@ class PreferencesUpdate(BaseModel):
 
     explorer_sort: str | None = None
     connections_view: str | None = None
+    # "on" or "off": the notification emails other users' channels send.
+    notification_emails: str | None = None
 
 
 class ProfileUpdate(BaseModel):
     """PATCH /auth/me: an omitted field is left as it is; an empty string
     clears it. Changing the email needs the current password, since the
-    email is where a password-reset link goes (#244)."""
+    email is where a password-reset link goes."""
 
     display_name: SingleLineText | None = None
     email: SingleLineText | None = None
@@ -221,12 +239,12 @@ class UserPublic(BaseModel):
 
     id: int
     username: str
-    # My profile (#243). For an SSO account (auth_provider other than
+    # My profile. For an SSO account (auth_provider other than
     # local) they come from the IdP and are read-only.
     display_name: str | None
     email: str | None
     auth_provider: AuthProviderType
-    # The display choices this user made (#273); anything missing follows
+    # The display choices this user made; anything missing follows
     # the System default (explorer_sort_default, connections_view_default).
     preferences: dict[str, str]
     role_id: int
@@ -342,7 +360,10 @@ def require_super_admin(user: User = Depends(get_current_active_user)) -> User:
     return user
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
+def _set_session_cookie(response: Response, token: str, session: Session) -> None:
+    # The cookie lasts the session lifetime in force (session_lifetime_hours,
+    # SESSION_TTL_HOURS until one is stored); the server checks the expiry
+    # of the session itself on every request either way.
     settings = get_settings()
     response.set_cookie(
         key=session_cookie_name(),
@@ -350,9 +371,15 @@ def _set_session_cookie(response: Response, token: str) -> None:
         httponly=True,
         secure=settings.session_cookie_secure,
         samesite="strict",
-        max_age=settings.session_ttl_hours * 3600,
+        max_age=session_lifetime_hours(session) * 3600,
         path="/",
     )
+
+
+SESSION_LIMIT_REACHED = "session_limit_reached"
+SESSION_LIMIT_MESSAGE = (
+    "You already have the most sessions allowed. Sign out of one of them, or wait for it to end."
+)
 
 
 def _clear_sso_state_cookie(response: Response) -> None:
@@ -379,15 +406,16 @@ def _per_address_account(session: Session, username: str) -> bool:
 
 def _record_failed_login(
     session: Session,
+    reservation: Reservation,
     username: str,
     client_ip: str | None,
     reason: str,
     *,
     per_address_account: bool,
 ) -> None:
-    """Counts the failure toward the lockouts, audits it, and audits each
-    lockout this failure triggers."""
-    outcome = record_failure(username, client_ip, per_address_account=per_address_account)
+    """Turns the attempt's place into a failure toward the lockouts, audits
+    it, and audits each lockout this failure triggers."""
+    outcome = reservation.failed()
     auth_events.login_failed(session, username=username, client_ip=client_ip, reason=reason)
     _audit_lockouts(session, username, client_ip, outcome, per_address_account=per_address_account)
 
@@ -430,25 +458,24 @@ def _too_many_attempts(remaining: float, detail: str) -> HTTPException:
     )
 
 
-@router.post("/login", response_model=UserPublic)
-def login(
+def _check_login_credentials(
+    session: Session,
     payload: LoginRequest,
-    request: Request,
-    response: Response,
-    session_token: str | None = Depends(session_cookie),
-    session: Session = Depends(get_session),
-):
-    require_password_length(session, payload.password)
-    client_ip = request.client.host if request.client else None
-    per_address = _per_address_account(session, payload.username)
-    remaining = seconds_until_allowed(payload.username, client_ip, per_address_account=per_address)
-    if remaining is not None:
-        auth_events.login_throttled(session, username=payload.username, client_ip=client_ip)
-        raise _too_many_attempts(remaining, "Too many failed login attempts. Try again later.")
+    client_ip: str | None,
+    reservation: Reservation,
+    per_address: bool,
+) -> User:
+    """The password and, with MFA on, the code; settles the reservation
+    with the outcome, or raises the 401."""
 
     def failed(reason: str) -> None:
         _record_failed_login(
-            session, payload.username, client_ip, reason, per_address_account=per_address
+            session,
+            reservation,
+            payload.username,
+            client_ip,
+            reason,
+            per_address_account=per_address,
         )
 
     user = LocalPasswordProvider().authenticate(session, payload.username, payload.password)
@@ -482,8 +509,59 @@ def login(
                 },
             )
 
-    record_success(payload.username, client_ip, per_address_account=per_address)
-    # Expired password (#245): signed in, but only to change it.
+    reservation.succeeded()
+    return user
+
+
+@router.post("/login", response_model=UserPublic)
+def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    session_token: str | None = Depends(session_cookie),
+    session: Session = Depends(get_session),
+):
+    # Nobody signs in during maintenance (app/maintenance.py): the same 503
+    # for every name, before the password, the throttle or the audit.
+    maintenance.refuse_sign_in_during_maintenance()
+    require_password_length(session, payload.password)
+    client_ip = request.client.host if request.client else None
+    per_address = _per_address_account(session, payload.username)
+    # The attempt takes its place in the budget before the password is
+    # checked, so attempts sent at the same time share it
+    # (app/login_throttle.py); the place is given back if nothing settles it.
+    try:
+        reservation = try_reserve(payload.username, client_ip, per_address_account=per_address)
+    except Throttled as refused:
+        auth_events.login_throttled(
+            session,
+            username=payload.username,
+            client_ip=client_ip,
+            by_address=refused.by_address,
+        )
+        raise _too_many_attempts(
+            refused.seconds, "Too many failed login attempts. Try again later."
+        ) from None
+    with reservation:
+        user = _check_login_credentials(session, payload, client_ip, reservation, per_address)
+    # The session this browser had, whoever it was for, ends with this
+    # sign-in rather than linger until it expires; then the user's sessions
+    # are counted against session_max_per_user, before anything records the
+    # sign-in as done.
+    if session_token:
+        end_previous_session(session, session_token, signed_in=user)
+    if not make_room_for_session(session, user):
+        # The password (and code) were right: audited, but not counted
+        # toward the lockouts. The idle sessions found while counting go.
+        session.commit()
+        auth_events.login_failed(
+            session, username=payload.username, client_ip=client_ip, reason="session_limit"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": SESSION_LIMIT_MESSAGE, "error_code": SESSION_LIMIT_REACHED},
+        )
+    # Expired password: signed in, but only to change it.
     if password_policy.password_expired(user, password_policy.get_policy(session)):
         user.must_change_password = True
         logger.info("user.password_expired", user_id=user.id)
@@ -497,13 +575,10 @@ def login(
             target_id=user.id,
             metadata={"reason": "admin_account" if mfa_policy.admin_account(user) else "setting"},
         )
+    # Commits the sign-in with the sessions make_room_for_session ended.
     complete_login(session, user)
-    # The session this browser had, whoever it was for, ends with this
-    # sign-in rather than linger until it expires.
-    if session_token:
-        end_previous_session(session, session_token, signed_in=user)
     _, token = create_session(session, user, user_agent=request.headers.get("user-agent"))
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, session)
     return UserPublic.from_user(user, session)
 
 
@@ -603,7 +678,7 @@ def my_access(
     user: User = Depends(get_current_active_user), session: Session = Depends(get_session)
 ):
     """The groups the user is in and the temporary access they hold, given
-    to them or to one of their groups, that hasn't expired (#247): for My
+    to them or to one of their groups, that hasn't expired: for My
     profile. Read-only."""
     groups = session.exec(
         select(UserGroup)
@@ -668,7 +743,7 @@ def change_password_endpoint(
     _end_other_sessions(session, user, session_token, reason="password_change")
     new_token = replace_session(session, user, session_token)
     session.commit()
-    _set_session_cookie(response, new_token)
+    _set_session_cookie(response, new_token, session)
     session.refresh(user)
     # The first-run password file (app/initial_admin_password.py) goes with
     # the password it holds.
@@ -706,13 +781,13 @@ def update_my_profile(
     user: User = Depends(get_current_active_user),
     session: Session = Depends(get_session),
 ):
-    """My profile (#243): the user's own display name and email. An SSO
+    """My profile: the user's own display name and email. An SSO
     account's come from the IdP on every sign-in, so they can't be edited
     here.
 
     Changing the email takes the current password, throttled like the MFA
     calls: otherwise a stolen session could point the account at another
-    mailbox and take it over through password recovery (#244). The old
+    mailbox and take it over through password recovery. The old
     address is told, when email is set up and on."""
     changes = payload.model_dump(exclude_unset=True)
     current_password = changes.pop("current_password", None)
@@ -764,7 +839,7 @@ def update_my_preferences(
     user: User = Depends(get_current_active_user),
     session: Session = Depends(get_session),
 ):
-    """The signed-in user's own display preferences (#273). Not audited:
+    """The signed-in user's own display preferences. Not audited:
     they change nothing but how this user's screens look."""
     try:
         preferences.update(user, payload.model_dump(exclude_unset=True))
@@ -839,21 +914,24 @@ def _require_password_reconfirmation(
     A wrong password or code is audited as user.reauth_failed, naming what
     it was meant to allow (`action`) and nothing about what was sent."""
     require_password_length(session, password)
-    attempt = _ReconfirmationAttempt(session, user, action=action)
-    if not verify_password(user, password):
-        attempt.refuse("Current password is incorrect")
-    # Whatever the check records (user.mfa_secret_unreadable, a spent backup
-    # code) is committed with the refusal or with the caller's change.
-    if mfa_code is not None and not mfa.verify_mfa_code(session, user, mfa_code):
-        attempt.refuse("Invalid authentication code")
-    attempt.succeeded()
+    with _ReconfirmationAttempt(session, user, action=action) as attempt:
+        if not verify_password(user, password):
+            attempt.refuse("Current password is incorrect")
+        # Whatever the check records (user.mfa_secret_unreadable, a spent
+        # backup code) is committed with the refusal or the caller's change.
+        if mfa_code is not None and not mfa.verify_mfa_code(session, user, mfa_code):
+            attempt.refuse("Invalid authentication code")
+        attempt.succeeded()
 
 
 class _ReconfirmationAttempt:
     """One attempt at re-proving account ownership, on the same budget as
-    /auth/login (app/login_throttle.py): refused with 429 while locked out;
-    each failure counts, is audited as user.reauth_failed naming `action`,
-    and audits any lockout it triggers; success clears the failures."""
+    /auth/login (app/login_throttle.py): refused with 429 while locked out,
+    or while attempts in progress fill the budget; the attempt takes its
+    place before the check, and leaving the `with` block gives it back if
+    nothing settled it. Each failure counts, is audited as
+    user.reauth_failed naming `action`, and audits any lockout it triggers;
+    success clears the failures."""
 
     def __init__(self, session: Session, user: User, *, action: str):
         self.session = session
@@ -862,17 +940,24 @@ class _ReconfirmationAttempt:
         context = request_context.current()
         self.client_ip = context.client_ip if context is not None else None
         self.per_address = mfa_policy.emergency_account(user)
-        remaining = seconds_until_allowed(
-            user.username, self.client_ip, per_address_account=self.per_address
-        )
-        if remaining is not None:
-            raise _too_many_attempts(remaining, "Too many failed attempts. Try again later.")
+        try:
+            self.reservation = try_reserve(
+                user.username, self.client_ip, per_address_account=self.per_address
+            )
+        except Throttled as refused:
+            raise _too_many_attempts(
+                refused.seconds, "Too many failed attempts. Try again later."
+            ) from None
+
+    def __enter__(self) -> "_ReconfirmationAttempt":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.reservation.release()
 
     def refuse(self, detail: str, *, status_code: int = status.HTTP_401_UNAUTHORIZED) -> NoReturn:
         user, session = self.user, self.session
-        outcome = record_failure(
-            user.username, self.client_ip, per_address_account=self.per_address
-        )
+        outcome = self.reservation.failed()
         record_audit_event(
             session,
             user_id=user.id,
@@ -888,7 +973,7 @@ class _ReconfirmationAttempt:
         raise HTTPException(status_code=status_code, detail=detail)
 
     def succeeded(self) -> None:
-        record_success(self.user.username, self.client_ip, per_address_account=self.per_address)
+        self.reservation.succeeded()
 
 
 @router.post("/mfa/enroll", response_model=MfaEnrollResponse)
@@ -932,12 +1017,12 @@ def mfa_confirm(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="MFA is already enabled"
         )
-    attempt = _ReconfirmationAttempt(session, user, action="mfa_confirm")
-    try:
-        codes = mfa.confirm_enrollment(session, user, payload.code)
-    except ValueError:
-        attempt.refuse("Invalid authentication code", status_code=status.HTTP_400_BAD_REQUEST)
-    attempt.succeeded()
+    with _ReconfirmationAttempt(session, user, action="mfa_confirm") as attempt:
+        try:
+            codes = mfa.confirm_enrollment(session, user, payload.code)
+        except ValueError:
+            attempt.refuse("Invalid authentication code", status_code=status.HTTP_400_BAD_REQUEST)
+        attempt.succeeded()
 
     record_audit_event(
         session,
@@ -1075,7 +1160,9 @@ def revoke_session_endpoint(
     never saying whose it is, and the attempt is audited (`concealed`,
     `session_not_owned`)."""
     target = session.get(AuthSession, session_id)
-    if target is not None and target.user_id != user.id:
+    if target is None:
+        raise not_found(SESSION_NOT_FOUND, user=user)
+    if target.user_id != user.id:
         raise concealed(SESSION_NOT_FOUND, reason="session_not_owned", user=user)
     revoked_ref = request_context.session_ref(target.token_hash) if target is not None else None
     found = revoke_session(session, user_id=user.id, session_id=session_id)
@@ -1115,6 +1202,7 @@ def sso_status(session: Session = Depends(get_session)):
 
 @router.get("/sso/login")
 def sso_login(request: Request, session: Session = Depends(get_session)):
+    maintenance.refuse_sign_in_during_maintenance()
     provider = _get_enabled_provider(session)
     if provider is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SSO is not enabled")
@@ -1184,7 +1272,7 @@ def sso_login(request: Request, session: Session = Depends(get_session)):
     # Binds this flow to this browser (see SSO_STATE_COOKIE_NAME above) --
     # sso_callback rejects a state it can't match against this same cookie,
     # closing the "attacker replays their own valid code+state to a victim"
-    # login-CSRF gap (issue #61). Same TTL as the state token itself; no
+    # login-CSRF gap. Same TTL as the state token itself; no
     # point outliving what decode_state would accept anyway.
     response.set_cookie(
         key=sso_state_cookie_name(),
@@ -1217,6 +1305,7 @@ def sso_callback(
     session_token: str | None = Depends(session_cookie),
     session: Session = Depends(get_session),
 ):
+    maintenance.refuse_sign_in_during_maintenance()
     app_settings = get_settings()
     login_error_redirect = RedirectResponse(
         f"{app_settings.public_base_url}/#/login?sso_error=1", status_code=status.HTTP_302_FOUND
@@ -1226,13 +1315,16 @@ def sso_callback(
     # get its own real session cookie instead.
     _clear_sso_state_cookie(login_error_redirect)
     client_ip = request.client.host if request.client else None
+    # The ceiling its failures count against (app/auth_events.py); another
+    # one once the state is used.
+    ceiling = auth_events.SSO_BEFORE_STATE
 
     def failed(reason: str, error_detail: str | None = None) -> RedirectResponse:
         # Every way the callback can fail is audited (folded like failed
         # logins, since it needs no session); the browser only learns that
         # it failed.
         auth_events.sso_login_failed(
-            session, client_ip=client_ip, reason=reason, error=error_detail
+            session, client_ip=client_ip, reason=reason, error=error_detail, ceiling=ceiling
         )
         return login_error_redirect
 
@@ -1246,7 +1338,7 @@ def sso_callback(
         )
         return failed("idp_error", error)
 
-    # Login-CSRF / state-fixation guard (issue #61): `state` must match the
+    # Login-CSRF / state-fixation guard: `state` must match the
     # cookie /sso/login set in THIS browser. Without this, an attacker who
     # holds any valid IdP account can complete their own login, capture the
     # resulting code+state before their own browser follows it, and hand
@@ -1255,7 +1347,10 @@ def sso_callback(
     # forged URL carries a `state` value but never the matching cookie,
     # since setting that requires the victim's own browser to have visited
     # /sso/login itself.
-    if sso_state_cookie is None or not secrets.compare_digest(sso_state_cookie, state):
+    # Compared as bytes: compare_digest refuses text outside ASCII.
+    if sso_state_cookie is None or not secrets.compare_digest(
+        sso_state_cookie.encode(), state.encode()
+    ):
         logger.warning("sso.callback.state_cookie_mismatch")
         return failed("state_cookie_mismatch")
 
@@ -1264,6 +1359,13 @@ def sso_callback(
     except Exception:  # noqa: BLE001 - any decode failure means "start the login over"
         logger.warning("sso.callback.invalid_state")
         return failed("invalid_state")
+
+    # A state is good for one callback only, even if the code exchange fails
+    # after it: the user starts the sign-in again and gets a new one.
+    if not consume_state(nonce):
+        logger.warning("sso.callback.state_reused")
+        return failed("state_reused")
+    ceiling = auth_events.SSO_AFTER_STATE
 
     provider = _get_enabled_provider(session)
     if provider is None:
@@ -1309,16 +1411,29 @@ def sso_callback(
     # As at a local sign-in: the browser's previous session ends here.
     if session_token:
         end_previous_session(session, session_token, signed_in=user)
+    # As at a local sign-in: counted against session_max_per_user. Refused,
+    # the login page says why (sso_error=session_limit).
+    if not make_room_for_session(session, user):
+        session.commit()
+        auth_events.sso_login_failed(
+            session, client_ip=client_ip, reason="session_limit", ceiling=ceiling
+        )
+        limit_redirect = RedirectResponse(
+            f"{app_settings.public_base_url}/#/login?sso_error=session_limit",
+            status_code=status.HTTP_302_FOUND,
+        )
+        _clear_sso_state_cookie(limit_redirect)
+        return limit_redirect
     _, token = create_session(session, user, user_agent=request.headers.get("user-agent"))
     response = RedirectResponse(
         f"{app_settings.public_base_url}/", status_code=status.HTTP_302_FOUND
     )
     _clear_sso_state_cookie(response)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, session)
     return response
 
 
-# --- Password recovery by email (#244, app/auth/password_reset.py) -----------
+# --- Password recovery by email (app/auth/password_reset.py) -----------
 
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -1357,6 +1472,9 @@ class LoginOptions(BaseModel):
     # Whether the login page offers "Forgot password?": recovery is turned
     # on and email is ready for it.
     password_reset: bool
+    # The sign-in banner (signin_banner_text, Settings -> Sign-in security),
+    # shown above the form as plain text; null when there is none.
+    signin_banner: str | None = None
 
 
 class PasswordResetRequest(BaseModel):
@@ -1409,8 +1527,12 @@ def _invalid_reset_link() -> HTTPException:
 
 @_reset_router.get("/login-options", response_model=LoginOptions)
 def login_options(session: Session = Depends(get_session)):
-    """Public (no auth): what the login page offers besides signing in."""
-    return LoginOptions(password_reset=password_reset.is_active(session))
+    """Public (no auth): what the login page offers besides signing in, and
+    the banner it shows (meant for anyone who reaches the page)."""
+    banner = system_settings.get_text(session, "signin_banner_text")
+    return LoginOptions(
+        password_reset=password_reset.is_active(session), signin_banner=banner or None
+    )
 
 
 @_reset_router.post(
@@ -1437,7 +1559,11 @@ def request_password_reset(
     retry_after = password_reset_limits.request_from_address(client_ip)
     if retry_after is not None:
         auth_events.password_reset_requested(
-            session, client_ip=client_ip, result="rate_limited", identifier=identifier
+            session,
+            client_ip=client_ip,
+            result="rate_limited",
+            identifier=identifier,
+            by_address=True,
         )
         raise _too_many_attempts(retry_after, "Too many requests. Try again later.")
     background.add_task(password_reset.request_reset, session.get_bind(), identifier, client_ip)

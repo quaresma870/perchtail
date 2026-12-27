@@ -1,4 +1,4 @@
-"""Who may call the monitoring endpoints (#366).
+"""Who may call the monitoring endpoints.
 
 - The probes, GET /healthz and GET /readyz, answer a caller on loopback
   that came through no proxy (the Docker HEALTHCHECK runs inside the

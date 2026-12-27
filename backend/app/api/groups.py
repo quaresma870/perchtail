@@ -1,4 +1,4 @@
-"""User groups (#246): a group has members and grants of its own, and each
+"""User groups: a group has members and grants of its own, and each
 member holds the union of what their role, their groups and their own grants
 give (app/auth/rbac.py, `resolve_user_access`).
 
@@ -9,8 +9,10 @@ rbac.user_within_authority), checked again once a change is made and rolled
 back when it goes beyond it. Groups and their members are read with either
 capability. Short of a super admin, nobody changes a group they are in, adds
 or removes themselves, or changes their own grants: each would widen their
-own access; nor adds or removes an account whose role manages users or
-roles, or changes its own grants (`peer_admin`).
+own access; nor changes another account whose role manages users or roles
+(app/api/users.py), adds it to or removes it from a group or changes its own
+grants (`peer_admin`); nor, through app/api/roles.py, changes such a role
+while an account holds it.
 
 A group can name an identity provider group (`idp_group`): every SSO sign-in
 then makes the user a member of it while the token's group claim names that
@@ -31,7 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.api.auth import get_current_active_user
-from app.api.roles import _validate_scope_exists
+from app.api.roles import _validate_scope_exists, manages_users_or_roles
 from app.api.routing import ReleasingRoute
 from app.api.text_fields import MultiLineText, SingleLineText
 from app.audit import record_audit_event
@@ -54,6 +56,7 @@ from app.auth.rbac import (
     forbidden,
     grant_within_authority,
     group_within_authority,
+    not_found,
     record_temporary_revoked,
     require_any_global_capability,
     require_global_capability,
@@ -217,12 +220,9 @@ def validate_grant_scope(
             )
 
 
-_PEER_ADMIN_CAPABILITIES = (GlobalCapability.manage_users, GlobalCapability.manage_roles)
-
-
 def require_not_peer_admin(actor: User, target: User) -> None:
-    """Only a super admin resets the password of, deactivates, changes the
-    role, the groups or the own grants of an account whose role manages
+    """Only a super admin changes (name, email, role, active state), resets
+    the password of, or changes the groups or own grants of an account whose role manages
     users or roles: otherwise one delegated admin could take over another (a
     peer whose role is within their authority) and act as them, or change
     what they hold. Refused with a neutral 403, audited as access.denied
@@ -234,8 +234,7 @@ def require_not_peer_admin(actor: User, target: User) -> None:
 
 
 def _is_peer_admin(target: User) -> bool:
-    held = set(target.role.global_capabilities)
-    return any(capability in held for capability in _PEER_ADMIN_CAPABILITIES)
+    return manages_users_or_roles(target.role)
 
 
 def require_no_peer_admin_member(session: Session, actor: User, group: UserGroup) -> None:
@@ -315,17 +314,19 @@ def is_member(session: Session, group_id: int, user_id: int) -> bool:
     )
 
 
-def _get_group(session: Session, group_id: int) -> UserGroup:
+def _get_group(session: Session, user: User, group_id: int) -> UserGroup:
+    """The group, or a 404 audited as `not_found`: every route that names a
+    group also hides one beyond the caller's authority (`concealed`)."""
     group = session.get(UserGroup, group_id)
     if group is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=GROUP_NOT_FOUND)
+        raise not_found(GROUP_NOT_FOUND, user=user)
     return group
 
 
 def _get_readable_group(session: Session, user: User, group_id: int) -> UserGroup:
     """A group beyond the reader's authority answers like one that doesn't
     exist: its grants name customers, folders and sources they can't see."""
-    group = _get_group(session, group_id)
+    group = _get_group(session, user, group_id)
     if not group_within_authority(session, user, group):
         raise concealed(GROUP_NOT_FOUND, reason="group_beyond_authority", user=user)
     return group
@@ -342,7 +343,7 @@ def _get_editable_group(session: Session, actor: User, group_id: int) -> UserGro
     """The group must exist, be within the actor's authority and, short of a
     super admin, not be one the actor is in: changing it would change their
     own access."""
-    group = _get_group(session, group_id)
+    group = _get_group(session, actor, group_id)
     _require_group_within_authority(session, actor, group)
     if not actor.role.is_super_admin and is_member(session, group.id, actor.id):
         raise forbidden(OWN_ACCESS_REFUSED, reason="own_access", user=actor)
@@ -605,7 +606,7 @@ def duplicate_group(
 ):
     """A new group with the same description and grants, and no members. Its
     IdP group isn't copied: only one group matches each IdP group."""
-    source_group = _get_group(session, group_id)
+    source_group = _get_group(session, user, group_id)
     _require_group_within_authority(session, user, source_group)
     new_name = payload.name or f"{source_group.name} (copy)"
     if len(new_name) > MAX_NAME_CHARS or _name_taken(session, new_name):
@@ -807,7 +808,7 @@ def _get_member_change(
 ) -> tuple[UserGroup, User]:
     """The group within the actor's authority, the user within it too, not
     the actor themselves and not a peer admin (short of a super admin)."""
-    group = _get_group(session, group_id)
+    group = _get_group(session, actor, group_id)
     _require_group_within_authority(session, actor, group)
     target = session.get(User, user_id)
     if target is None:
@@ -892,7 +893,7 @@ def remove_sso_members(
     Each member is checked as for removing them one by one (not the actor,
     within the actor's authority, not a peer admin); if any of them isn't,
     nothing is removed. Each removal is audited as group_member.remove."""
-    group = _get_group(session, group_id)
+    group = _get_group(session, user, group_id)
     _require_group_within_authority(session, user, group)
     require_no_peer_admin_member(session, user, group)
     rows = session.exec(

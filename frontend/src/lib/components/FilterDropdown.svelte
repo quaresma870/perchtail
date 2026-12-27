@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, tick } from 'svelte'
 
-  /** A filter dropdown (#358): a button that shows what's picked, opening a
+  /** A filter dropdown: a button that shows what's picked, opening a
    * panel with a search box on top and a checkbox per option. Several can be
    * picked; none means "no filter". Closes on Escape or a click outside. */
   export let label: string

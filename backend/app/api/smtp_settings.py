@@ -1,4 +1,4 @@
-"""The system SMTP server (#244): Settings -> Email, super admins only.
+"""The system SMTP server: Settings -> Email, super admins only.
 
 The password is write-only: GET says whether one is saved (password_set),
 PUT replaces it only when the request carries one ("" removes it), and it's
@@ -38,7 +38,11 @@ from app.email_delivery import (
 )
 from app.models import SmtpSettings
 from app.timeutils import utcnow
-from app.webhook_safety import UnsafeSmtpHostError, resolve_validated_smtp_ips
+from app.webhook_safety import (
+    SMTP_HOST_REFUSED,
+    UnsafeSmtpHostError,
+    resolve_validated_smtp_ips,
+)
 
 router = APIRouter(prefix="/smtp-settings", tags=["smtp-settings"], route_class=ReleasingRoute)
 
@@ -166,7 +170,7 @@ def _validate_host(raw: str) -> str:
     try:
         resolve_validated_smtp_ips(host)
     except UnsafeSmtpHostError as exc:
-        raise _invalid(str(exc)) from exc
+        raise _invalid(SMTP_HOST_REFUSED) from exc
     return host
 
 

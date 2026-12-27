@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Line icons for the viewer toolbar (#286), drawn like the rest of the
+  // Line icons for the viewer toolbar, drawn like the rest of the
   // app's inline icons: 24x24, stroke currentColor.
   export let name:
     | 'copy'
@@ -9,6 +9,7 @@
     | 'alert'
     | 'refresh'
     | 'download'
+    | 'more'
 </script>
 
 <svg
@@ -41,6 +42,10 @@
     <path d="M12 3v12" />
     <path d="m6 11 6 6 6-6" />
     <path d="M5 21h14" />
+  {:else if name === 'more'}
+    <path d="M5 12h.01" stroke-width="3" />
+    <path d="M12 12h.01" stroke-width="3" />
+    <path d="M19 12h.01" stroke-width="3" />
   {/if}
 </svg>
 

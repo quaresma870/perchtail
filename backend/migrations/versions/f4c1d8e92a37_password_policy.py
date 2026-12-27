@@ -4,7 +4,7 @@ Revision ID: f4c1d8e92a37
 Revises: e7a3c9d24b15
 Create Date: 2026-11-06 15:00:00.000000
 
-Password policy (#245): when each local password was last set, for the
+Password policy: when each local password was last set, for the
 optional expiry, and the history of previous hashes for the optional
 no-reuse rule. Existing local passwords count as set at the upgrade, so
 turning expiry on doesn't lock everyone out at once.

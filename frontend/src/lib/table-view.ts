@@ -1,4 +1,4 @@
-// Sorting and filtering for the Settings lists (#238). Done in the browser:
+// Sorting and filtering for the Settings lists. Done in the browser:
 // the lists are small enough, and the API stays as it is.
 
 export type SortDir = 'asc' | 'desc'

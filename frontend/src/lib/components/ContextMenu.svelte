@@ -3,7 +3,7 @@
   import { isSeparator, placeInWindow, type MenuEntry } from '../context-menu'
   import { lastInputWasPointer } from '../input-modality'
 
-  /** The one right-click menu (#287), drawn from a list worked out in
+  /** The one right-click menu, drawn from a list worked out in
    * lib/context-menu.ts. It opens at (x, y), stays inside the window and
    * takes the focus; arrows (wrapping), Home and End move, Enter or Space
    * choose, Escape or Tab close. A click outside it, a scroll or the window

@@ -32,13 +32,13 @@
 
   $: expanded = forceExpand || expandedIds.has(node.id)
 
-  // Advanced filter (#284): this customer or folder as a scope, i.e. every
+  // Advanced filter: this customer or folder as a scope, i.e. every
   // source under it.
   $: ownScope = { groupId: node.id, name: node.name }
   $: inScope = $scopes.some((s) => scopeKey(s) === scopeKey(ownScope))
   $: coveredBy = coveringScope($scopes, ownScope, $scopeContext)
 
-  // Right-click menu (#287).
+  // Right-click menu.
   const menus = getContext<ExplorerMenus | undefined>(EXPLORER_MENUS)
   let rowButton: HTMLElement
 

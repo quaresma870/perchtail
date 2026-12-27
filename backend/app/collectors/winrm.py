@@ -14,7 +14,13 @@ from winrm.protocol import Protocol as WinRMProtocol
 from app import fetch_control
 from app.collectors import base as collector_base
 from app.collectors import winrm_jea
-from app.collectors.base import DirEntry, PathOutsideBaseError, SourceNotAFileError
+from app.collectors.base import (
+    DirEntry,
+    LinkTargetHiddenError,
+    PathOutsideBaseError,
+    SourceNotAFileError,
+    SourcePathTooLongError,
+)
 from app.collectors.ranged import RemoteFileChangedError, check_length, check_size
 from app.config import get_settings
 from app.crypto import decrypt_credential
@@ -50,7 +56,7 @@ _DEFAULT_PORTS = {"https": 5986, "http": 5985}
 
 
 def endpoint(source: Source) -> tuple[str, int]:
-    """(scheme, port) for a WinRM source. An explicit scheme (#169) picks
+    """(scheme, port) for a WinRM source. An explicit scheme picks
     its own default port; with none set, the pre-0.5.0 rule applies: HTTPS
     on 5986 or with no port, plain HTTP on any other port."""
     if source.winrm_scheme in _DEFAULT_PORTS:
@@ -161,10 +167,15 @@ _NOT_A_DIRECTORY = "PERCHTAIL_NOT_A_DIRECTORY"
 _NOT_FOUND = "PERCHTAIL_NOT_FOUND"
 _IS_A_DIRECTORY = "PERCHTAIL_IS_A_DIRECTORY"
 _CHANGED = "PERCHTAIL_CHANGED"
+_LINK_TARGET = "PERCHTAIL_LINK_TARGET"
 _END = "PERCHTAIL_END"
 
 
 def _raise_for_marker(out: str) -> None:
+    if _LINK_TARGET in out:
+        # The file opened isn't the one the containment guard checked
+        # (_confirm_opened); the same marker comes from the JEA role.
+        raise LinkTargetHiddenError("the file opened is not the path asked for")
     if _OUTSIDE_BASE in out:
         raise PathOutsideBaseError("path outside the base path")
     if _NOT_A_DIRECTORY in out:
@@ -180,6 +191,7 @@ def _raise_for_marker(out: str) -> None:
 
 
 def _run_ps_once(source: Source, script: str, envelope_size: int) -> str:
+    _require_command_fits(script)
     result = _session(source, envelope_size).run_ps(script)
     out = result.std_out.decode("utf-8", errors="replace")
     if result.status_code != 0:
@@ -200,36 +212,144 @@ def _run_ps(source: Source, script: str) -> str:
     return _run_ps_envelope(source, script)[0]
 
 
-def _require_file(path: str) -> str:
-    """PowerShell that stops the script when `path` (already quoted) isn't
-    a file. Without it a missing file failed only with non-terminating
-    errors, the script still exited 0 with no output, and the file read as
-    empty instead of "not found". A
-    folder is said apart (SourceNotAFileError), so its refusal is audited
-    as one, though answered the same way."""
+def _require_file() -> str:
+    """PowerShell that stops the script when `$__p` (the path, set by
+    _containment_guard) isn't a file. Without it a missing file failed only
+    with non-terminating errors, the script still exited 0 with no output,
+    and the file read as empty instead of "not found". A folder is said
+    apart (SourceNotAFileError), so its refusal is audited as one, though
+    answered the same way."""
     return (
-        f"if ([IO.Directory]::Exists({path})) {{ Write-Output '{_IS_A_DIRECTORY}'; exit 6 }}; "
-        f"if (-not [IO.File]::Exists({path})) {{ Write-Output '{_NOT_FOUND}'; exit 5 }}; "
+        f"if ([IO.Directory]::Exists($__p)) {{ Write-Output '{_IS_A_DIRECTORY}'; exit 6 }}; "
+        f"if (-not [IO.File]::Exists($__p)) {{ Write-Output '{_NOT_FOUND}'; exit 5 }}; "
     )
 
 
 def _containment_guard(source: Source, relative_path: str) -> str:
-    """PowerShell that stops the script when any component below the base
-    path is a junction or symlink. [IO.File]::GetAttributes reads the
-    attributes of the link itself rather than its target, so nothing is
-    followed. Get-ChildItem, Get-Item and [IO.File]::Open all follow them,
-    which let a junction in the log folder expose anything the account can
-    read. The base path itself is the operator's choice and not checked."""
-    parts = [p for p in relative_path.split("/") if p]
-    if not parts:
-        return ""
-    prefixes = [_remote_path(source, "/".join(parts[:i])) for i in range(1, len(parts) + 1)]
-    quoted = ", ".join(_ps_quote(p) for p in prefixes)
-    return (
-        f"foreach ($__c in @({quoted})) {{ "
+    """PowerShell that sets `$__b` to the base path and `$__p` to the path
+    asked for (`$__b` and what is below it), which the rest of the script
+    uses, so the base and the path are each written in it once and the
+    longest path it takes doesn't depend on the base's length (cmd.exe's
+    command line limit, _require_command_fits); and that stops the script
+    when any component below the base path is a junction or symlink.
+    [IO.File]::GetAttributes reads the attributes of the link itself rather
+    than its target, so nothing is followed. Get-ChildItem, Get-Item and
+    [IO.File]::Open all follow them, which let a junction in the log folder
+    expose anything the account can read. The base path itself is the
+    operator's choice and not checked. The components are taken from
+    `$__p` below the base and added to it one at a time. A link put in
+    place after this check is caught on the file opened (_confirm_opened)."""
+    base = _remote_path(source)
+    below = _remote_path(source, relative_path)[len(base) :]
+    script = f"$__b = {_ps_quote(base)}; $__p = $__b + {_ps_quote(below)}; "
+    if not any(relative_path.split("/")):
+        return script
+    return script + (
+        "$__c = $__b.TrimEnd('\\'); "
+        "foreach ($__s in $__p.Substring($__c.Length + 1)"
+        ".Split('\\', [StringSplitOptions]::RemoveEmptyEntries)) { $__c += '\\' + $__s; "
         "if ([IO.File]::GetAttributes($__c) -band [IO.FileAttributes]::ReparsePoint) "
         f"{{ Write-Output '{_OUTSIDE_BASE}'; exit 3 }} }}; "
     )
+
+
+# Where the file a script has open really is, asked of its handle with
+# GetFinalPathNameByHandle: Is(handle, root, path) is true only when the
+# handle's final path is `path` below the final path of `root`, compared
+# ignoring case. The base path or the JEA role's root may itself lead
+# elsewhere (the operator's choice); only what is below it must be what was
+# asked for. The JEA role (docs/examples/jea) defines the same type, and a
+# test keeps the two the same.
+FINAL_PATH_TYPE = r"""using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+namespace PerchTail {
+public static class FinalPath {
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern uint GetFinalPathNameByHandleW(
+SafeFileHandle file, StringBuilder path, uint size, uint flags);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern SafeFileHandle CreateFileW(
+string name, uint access, uint share, IntPtr security, uint disposition, uint flags,
+IntPtr template);
+static string Of(SafeFileHandle file) {
+StringBuilder path = new StringBuilder(32768);
+uint n = GetFinalPathNameByHandleW(file, path, 32768, 0);
+if (n == 0 || n >= 32768) return null;
+string p = path.ToString();
+if (p.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + p.Substring(8);
+if (p.StartsWith(@"\\?\", StringComparison.Ordinal)) return p.Substring(4);
+return p;
+}
+public static bool Is(SafeFileHandle file, string root, string path) {
+string top = root.TrimEnd('\\');
+if (!path.StartsWith(top + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+using (SafeFileHandle folder = CreateFileW(
+root, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+if (folder.IsInvalid) return false;
+string real = Of(file);
+string realTop = Of(folder);
+if (real == null || realTop == null) return false;
+return string.Equals(
+real, realTop.TrimEnd('\\') + path.Substring(top.Length),
+StringComparison.OrdinalIgnoreCase);
+}
+}
+}
+}"""
+
+
+# Opens `$__p` (_containment_guard) as `$f`, to read, sharing it with
+# writers.
+_OPEN = "$f = [IO.File]::Open($__p, 'Open', 'Read', 'ReadWrite'); "
+
+
+def _confirm_opened() -> str:
+    """PowerShell, placed right after the file is opened as `$f` (its path
+    in `$__p` and the base path in `$__b`, _containment_guard), that stops
+    the script with PERCHTAIL_LINK_TARGET when the file open isn't the one
+    the containment guard checked: a junction or symlink put in place
+    between the guard and the open, which [IO.File]::Open follows. It asks
+    the handle itself, so it is atomic with the read that follows."""
+    return (
+        "if (-not [PerchTail.FinalPath]::Is($f.SafeFileHandle, $__b, $__p)) "
+        f"{{ Write-Output '{_LINK_TARGET}'; exit 8 }}; "
+    )
+
+
+def compact_csharp(text: str) -> str:
+    """C# source without the whitespace it doesn't need: runs of whitespace
+    made one space, and none kept next to punctuation (but `@` and `"`,
+    which start strings). Every script carries the type on cmd.exe's
+    command line, so each character it saves is room for the path. No
+    string literal of FINAL_PATH_TYPE holds whitespace."""
+    return re.sub(r" ?([^\w\s@\"]) ?", r"\1", re.sub(r"\s+", " ", text)).strip()
+
+
+def _final_path_type() -> str:
+    """PowerShell that defines FINAL_PATH_TYPE (_confirm_opened), once per
+    script."""
+    return f"Add-Type -TypeDefinition {_ps_quote(compact_csharp(FINAL_PATH_TYPE))}; "
+
+
+# cmd.exe refuses a command line over 8191 characters ("The command line is
+# too long."), and every script goes to the WinRS shell as one; a little is
+# kept back for what the shell adds.
+_MAX_COMMAND_CHARS = 8000
+
+
+def _require_command_fits(script: str) -> None:
+    """Refuses, before anything is sent, a script whose command line the
+    shell would refuse: a path so long it can't be checked and read over
+    WinRS is answered as one that isn't there, and audited as
+    path_too_long (SourcePathTooLongError). Each script writes the base
+    and the path once, so every one takes a Windows path of 260 characters
+    and more, base included, whatever the base's length
+    (tests/test_confirm_opened_path.py measures it)."""
+    if len(_encoded_command(script)) > _MAX_COMMAND_CHARS:
+        logger.warning("winrm.path_too_long", script_chars=len(script))
+        raise SourcePathTooLongError("the path is too long to read over WinRS")
 
 
 # An absolute path on a drive (D:\Logs). Anything else -- a UNC path
@@ -267,20 +387,19 @@ def list_directory(source: Source, rules: list[Rule], relative_path: str = "") -
     The JSON comes back base64-encoded from UTF-8 bytes: PowerShell runs in
     a cmd shell whose stdout uses the console's OEM code page, so a single
     accented file name (`ação.log`) used to make the whole listing fail to
-    decode (#168). Base64 sidesteps the code page entirely, the same way
+    decode. Base64 sidesteps the code page entirely, the same way
     fetch_file already returns content."""
+    collector_base.require_valid_windows_name(relative_path)
     if source.winrm_configuration:
         return winrm_jea.list_directory(source, rules, relative_path)
-    path = _remote_path(source, relative_path)
     # Junctions and symlinks are left out of the listing (never followed),
     # and listing a file is "not found" rather than the file itself.
     script = (
-        _containment_guard(source, relative_path)
-        + f"if (-not [IO.Directory]::Exists({_ps_quote(path)})) "
+        _containment_guard(source, relative_path) + "if (-not [IO.Directory]::Exists($__p)) "
         f"{{ Write-Output '{_NOT_A_DIRECTORY}'; exit 4 }}; "
-        f"$j = Get-ChildItem -LiteralPath {_ps_quote(path)} | "
+        "$j = Get-ChildItem -LiteralPath $__p | "
         "Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | "
-        # MTime (#273): last write, in Unix milliseconds (UTC).
+        # MTime: last write, in Unix milliseconds (UTC).
         "Select-Object Name, PSIsContainer, Length, "
         "@{n='MTime';e={[DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeMilliseconds()}} "
         "| ConvertTo-Json -Compress; "
@@ -319,7 +438,7 @@ def parse_listing(output: str, relative_path: str, rules: list[Rule]) -> list[Di
 
 def list_drives(source: Source) -> list[str]:
     """The host's file-system drive roots (`C:\\`, `D:\\`), for the Base path
-    picker (#159). Behind a JEA endpoint (#169): the folders its role allows."""
+    picker. Behind a JEA endpoint: the folders its role allows."""
     if source.winrm_configuration:
         return winrm_jea.list_drives(source)
     script = (
@@ -353,18 +472,18 @@ def _read_script(source: Source, relative_path: str, size: int) -> str:
     """PowerShell that checks the path, opens the file once and writes it
     as base64 lines of up to _SUB_BLOCK_BYTES bytes each, up to `size` bytes,
     then `PERCHTAIL_END <bytes read>`. The containment guard runs before the
-    file is opened and the whole read goes through that one handle, so a
-    link swapped in afterwards can't divert it. Read() may return less than
+    file is opened; the handle is then checked to be the file the guard
+    looked at (_confirm_opened) and the whole read goes through it, so a
+    link swapped in meanwhile can't divert it. Read() may return less than
     asked, so each sub-block is read until it is full or the file ends; a
     file that shrank (rotated) ends the read early, and one that grew isn't
     read past `size`."""
-    path = _ps_quote(_remote_path(source, relative_path))
     return (
-        _containment_guard(source, relative_path)
-        + _require_file(path)
+        _final_path_type()
+        + _containment_guard(source, relative_path)
+        + _require_file()
         + (
-            f"$f = [IO.File]::Open({path}, 'Open', 'Read', 'ReadWrite'); "
-            f"try {{ $left = [long]{int(size)}; $t = [long]0; "
+            _OPEN + "try { " + _confirm_opened() + f"$left = [long]{int(size)}; $t = [long]0; "
             f"$b = New-Object byte[] {_SUB_BLOCK_BYTES}; "
             "while ($left -gt 0) { $want = [int][Math]::Min($left, [long]$b.Length); $n = 0; "
             "while ($n -lt $want) { $r = $f.Read($b, $n, $want - $n); "
@@ -461,6 +580,7 @@ def _command_output(session, shell_id: str, script: str, feed) -> tuple[int, int
     `feed` one Receive at a time (Protocol.get_command_output_raw). Returns
     how many Receives it took, the exit code and (the start of) stderr,
     for _raise_for_exit once the output's markers were looked at."""
+    _require_command_fits(script)
     protocol = session.protocol
     responses = 0
     stderr = b""
@@ -543,14 +663,14 @@ def fetch_file(source: Source, relative_path: str, destination: Path) -> None:
     file (_stream_read). The file is opened with FileShare.ReadWrite so a log
     another process is still writing can be read. Refuses anything over
     MAX_FETCH_MB before transferring a single block."""
+    collector_base.require_valid_windows_name(relative_path)
     if source.winrm_configuration:
         return winrm_jea.fetch_file(source, relative_path, destination)
-    path = _ps_quote(_remote_path(source, relative_path))
     guard = _containment_guard(source, relative_path)
     limit = collector_base.max_fetch_bytes()
     try:
         size_text, envelope_size = _run_ps_envelope(
-            source, guard + _require_file(path) + f"(Get-Item -LiteralPath {path}).Length"
+            source, guard + _require_file() + "(Get-Item -LiteralPath $__p).Length"
         )
     except PathOutsideBaseError:
         logger.warning("winrm.path_outside_base", source_id=source.id, path=relative_path)
@@ -589,15 +709,20 @@ def _ranged_read_script(
     """_read_script for a ranged read: up to `length` bytes from `offset`,
     streamed as base64 lines, and refused with PERCHTAIL_CHANGED when the
     file's length isn't `size` when it is opened, before each sub-block or
-    at the end."""
-    path = _ps_quote(_remote_path(source, relative_path))
-    changed = f"if ($f.Length -ne $size) {{ Write-Output '{_CHANGED}'; exit 7 }}; "
+    at the end. The check is a function written once (`exit` in a function
+    ends the whole script), which leaves room on the command line for the
+    path."""
+    changed = "__x; "
     return (
-        _containment_guard(source, relative_path)
-        + _require_file(path)
+        _final_path_type()
+        + _containment_guard(source, relative_path)
+        + _require_file()
+        + f"function __x {{ if ($f.Length -ne $size) {{ Write-Output '{_CHANGED}'; exit 7 }} }}; "
         + (
-            f"$f = [IO.File]::Open({path}, 'Open', 'Read', 'ReadWrite'); "
-            f"try {{ $size = [long]{int(size)}; "
+            _OPEN
+            + "try { "
+            + _confirm_opened()
+            + f"$size = [long]{int(size)}; "
             + changed
             + f"$f.Seek([long]{int(offset)}, 'Begin') | Out-Null; "
             f"$left = [long]{int(length)}; $t = [long]0; "
@@ -618,13 +743,12 @@ def _read_at_script(source: Source, relative_path: str, offset: int, length: int
     """PowerShell that writes "size before|size after|data" (data as
     base64): up to `length` bytes from `offset`, read until full or the end
     of the file, like read_range's script."""
-    path = _ps_quote(_remote_path(source, relative_path))
     return (
-        _containment_guard(source, relative_path)
-        + _require_file(path)
+        _final_path_type()
+        + _containment_guard(source, relative_path)
+        + _require_file()
         + (
-            f"$f = [IO.File]::Open({path}, 'Open', 'Read', 'ReadWrite'); "
-            "try { $len = $f.Length; "
+            _OPEN + "try { " + _confirm_opened() + "$len = $f.Length; "
             f"$b = New-Object byte[] {int(length)}; $n = 0; "
             f"if ({int(offset)} -lt $len) {{ $f.Seek([long]{int(offset)}, 'Begin') | Out-Null; "
             "while ($n -lt $b.Length) { $r = $f.Read($b, $n, $b.Length - $n); "
@@ -687,15 +811,15 @@ def open_ranged(source: Source, relative_path: str):
     the server refuses it. Checked as fetch_file checks it (no junction or
     symlink below the base path, a folder refused), on every read. Behind a
     JEA endpoint, the role's functions do the reading (winrm_jea)."""
+    collector_base.require_valid_windows_name(relative_path)
     if source.winrm_configuration:
         with winrm_jea.open_ranged(source, relative_path) as remote:
             yield remote
         return
-    path = _ps_quote(_remote_path(source, relative_path))
     size_script = (
         _containment_guard(source, relative_path)
-        + _require_file(path)
-        + f"(Get-Item -LiteralPath {path}).Length"
+        + _require_file()
+        + "(Get-Item -LiteralPath $__p).Length"
     )
 
     def attempt(envelope_size: int):
@@ -736,22 +860,22 @@ def open_ranged(source: Source, relative_path: str):
 def read_range(
     source: Source, relative_path: str, offset: int, length: int, head: int = 0
 ) -> collector_base.RangeRead:
-    """Incremental follow (#254): the file's size, its first `head` bytes and
+    """Incremental follow: the file's size, its first `head` bytes and
     up to `length` bytes from `offset`, in one PowerShell round trip that
     seeks before reading, so nothing else is transferred."""
+    collector_base.require_valid_windows_name(relative_path)
     if source.winrm_configuration:
         return winrm_jea.read_range(source, relative_path, offset, length, head)
-    path = _ps_quote(_remote_path(source, relative_path))
     guard = _containment_guard(source, relative_path)
     offset = max(int(offset), 0)
     length = max(min(int(length), collector_base.RANGE_MAX_BYTES), 0)
     head = max(min(int(head), collector_base.RANGE_MAX_HEAD_BYTES), 0)
     script = (
-        guard
-        + _require_file(path)
+        _final_path_type()
+        + guard
+        + _require_file()
         + (
-            f"$f = [IO.File]::Open({path}, 'Open', 'Read', 'ReadWrite'); "
-            "try { $len = $f.Length; "
+            _OPEN + "try { " + _confirm_opened() + "$len = $f.Length; "
             f"$h = New-Object byte[] {head}; $hn = 0; "
             # Read() may return less than asked: loop until the head is full or
             # the file ends, or a short head would look like a rotated file.

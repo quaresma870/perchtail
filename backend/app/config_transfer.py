@@ -1,5 +1,6 @@
-"""Bulk import and export of customers, folders, sources and rules as one
-YAML file (#179). See docs/bulk-import.md for the format.
+"""Bulk import and export of customers, folders, sources and rules, and of
+notification channels without their URLs or recipients, as one YAML file.
+See docs/bulk-import.md for the format.
 
 Import is declarative and idempotent: running the same file twice changes
 nothing the second time. Things are matched by name -- a customer by its
@@ -28,18 +29,22 @@ from typing import Any
 
 import yaml
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlmodel import Session, select
 
 from app import source_roots
 from app.agent_registry import disconnect_after_commit
 from app.alerts import forget_source
+from app.api.text_fields import has_line_break_or_control
 from app.audit import record_audit_event
+from app.auth.models import User
 from app.collectors import ssh
 from app.crypto import encrypt_credential
 from app.logging_config import get_logger
 from app.models import (
     Customer,
     Folder,
+    NotificationChannel,
     PatternKind,
     Protocol,
     RedactionRule,
@@ -49,6 +54,12 @@ from app.models import (
     SourceRedactionOverride,
 )
 from app.name_index import drop_source_names, prune_hidden_names
+from app.notifications.channels import KINDS as CHANNEL_KINDS
+from app.notifications.channels import MAX_NAME_CHARS as MAX_CHANNEL_NAME_CHARS
+from app.notifications.channels import (
+    has_room_for_another_channel,
+    new_channel,
+)
 from app.redaction_rules import (
     MAX_RULES_PER_SCOPE,
     RedactionRuleInvalid,
@@ -71,6 +82,31 @@ logger = get_logger(__name__)
 SCHEMA_VERSION = 1
 MAX_BYTES = 1_000_000
 MAX_SOURCES = 5000
+MAX_FOLDERS = 5000
+MAX_FOLDER_DEPTH = 32
+
+
+class _AliasRefused(yaml.MarkedYAMLError):
+    pass
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """A SafeLoader that refuses every alias, so a small file can't expand into a large one."""
+
+    def compose_node(self, parent, index):  # type: ignore[no-untyped-def]
+        if self.check_event(yaml.AliasEvent):
+            event = self.peek_event()
+            raise _AliasRefused(problem="alias", problem_mark=event.start_mark)
+        return super().compose_node(parent, index)
+
+
+class _NoAnchorDumper(yaml.SafeDumper):
+    """A SafeDumper that never writes anchors or aliases, so an export always imports again."""
+
+    def ignore_aliases(self, data):  # type: ignore[no-untyped-def]
+        return True
+
+
 _ENV_REF = re.compile(r"^\$\{env:(PERCHTAIL_IMPORT_[A-Za-z0-9_]+)\}$")
 _CREDENTIAL_PROTOCOLS = (Protocol.ssh, Protocol.smb, Protocol.winrm)
 _SOURCE_KEYS = {
@@ -93,9 +129,14 @@ _SOURCE_KEYS = {
     "redaction_disable",
 }
 _REDACTION_RULE_KEYS = {"name", "pattern", "max_length", "secret_group", "enabled", "notes"}
-# Push-agent sources only (#319): follow Settings -> Agents, or their own.
+# Push-agent sources only: follow Settings -> Agents, or their own.
 _AGENT_UPGRADE_POLICIES = ("inherit", "off", "manual", "automatic")
 _CONTAINER_KEYS = {"name", "folders", "sources"}
+# Notification channels travel without what makes them send: never a URL or
+# a recipient. An imported channel arrives turned off, and its owner gives
+# it a URL or recipients before turning it on. Channels the file doesn't
+# name, and those already there, are left as they are.
+_CHANNEL_KEYS = {"name", "owner", "kind", "include_names", "include_lines"}
 
 
 @dataclass
@@ -111,7 +152,7 @@ class PlanItem:
     key: str
     changes: list[str] = field(default_factory=list)
     # A source with no credential, in the file or saved: the import page
-    # asks for one. True for existing sources too (#196), so a second
+    # asks for one. True for existing sources too, so a second
     # preview after applying still offers it.
     needs_credential: bool = False
     protocol: str | None = None  # sources only, so the page can offer an SSH key
@@ -158,10 +199,24 @@ class _SourceSpec:
     smb_require_signing: bool | None = None
     smb_encrypt: bool | None = None
     agent_upgrade_policy: str = "inherit"
-    # Redaction (#382): the source's own rules, and the names of the system
+    # Redaction: the source's own rules, and the names of the system
     # rules it turns off. None (key left out) keeps what the source has.
     redaction_rules: list[_RedactionRuleSpec] | None = None
     redaction_disable: list[str] | None = None
+
+
+@dataclass
+class _ChannelSpec:
+    where: str
+    name: str
+    owner: str
+    kind: str
+    include_names: bool
+    include_lines: bool
+
+    @property
+    def key(self) -> str:
+        return f"{self.owner} / {self.name}"
 
 
 @dataclass
@@ -169,6 +224,7 @@ class Parsed:
     customers: list[str] = field(default_factory=list)
     folders: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
     sources: list[_SourceSpec] = field(default_factory=list)
+    channels: list[_ChannelSpec] = field(default_factory=list)
     problems: list[Problem] = field(default_factory=list)
     # Things the import goes ahead with but the file should change: they
     # don't stop it.
@@ -188,7 +244,15 @@ def parse(text: str) -> Parsed:
         parsed.problems.append(Problem("file", f"The file is larger than {MAX_BYTES} bytes"))
         return parsed
     try:
-        doc = yaml.safe_load(text)
+        # _NoAliasLoader subclasses SafeLoader, so it builds only plain data.
+        doc = yaml.load(text, Loader=_NoAliasLoader)  # noqa: S506  # nosec B506
+    except _AliasRefused as exc:
+        where = f"line {exc.problem_mark.line + 1}"
+        parsed.problems.append(Problem(where, "YAML anchors and aliases aren't supported"))
+        return parsed
+    except RecursionError:
+        parsed.problems.append(Problem("file", "The file is nested too deeply"))
+        return parsed
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f"line {mark.line + 1}" if mark is not None else "file"
@@ -197,7 +261,7 @@ def parse(text: str) -> Parsed:
     if not isinstance(doc, dict):
         parsed.problems.append(Problem("file", "Expected a mapping with version and customers"))
         return parsed
-    unknown = set(doc) - {"version", "customers", "sources"}
+    unknown = set(doc) - {"version", "customers", "sources", "notification_channels"}
     if unknown:
         parsed.problems.append(
             Problem("file", f"Unknown keys: {', '.join(sorted(map(str, unknown)))}")
@@ -230,7 +294,67 @@ def parse(text: str) -> Parsed:
         keys.setdefault(spec.key, spec.where)
     if len(parsed.sources) > MAX_SOURCES:
         parsed.problems.append(Problem("file", f"At most {MAX_SOURCES} sources per import"))
+    if len(parsed.folders) > MAX_FOLDERS:
+        parsed.problems.append(Problem("file", f"At most {MAX_FOLDERS} folders per import"))
+
+    channel_keys: dict[str, str] = {}
+    channel_nodes = _list(doc.get("notification_channels"), "notification_channels", parsed)
+    for k, node in enumerate(channel_nodes):
+        spec = _parse_channel(node, f"notification_channels[{k}]", parsed)
+        if spec is None:
+            continue
+        if spec.key in channel_keys:
+            parsed.problems.append(
+                Problem(spec.where, f"Same channel as {channel_keys[spec.key]} ({spec.key})")
+            )
+            continue
+        channel_keys[spec.key] = spec.where
+        parsed.channels.append(spec)
     return parsed
+
+
+def _parse_channel(node: Any, where: str, parsed: Parsed) -> _ChannelSpec | None:
+    if not isinstance(node, dict):
+        parsed.problems.append(Problem(where, "Expected a mapping"))
+        return None
+    unknown = set(node) - _CHANNEL_KEYS
+    if unknown:
+        parsed.problems.append(
+            Problem(
+                where,
+                f"Unknown keys: {', '.join(sorted(map(str, unknown)))} "
+                "(a channel's URL and recipients are never in the file)",
+            )
+        )
+        return None
+    texts = {}
+    for key in ("name", "owner", "kind"):
+        value = node.get(key)
+        if not isinstance(value, str) or not value.strip():
+            parsed.problems.append(Problem(f"{where}.{key}", f"{key} is required"))
+            return None
+        texts[key] = value.strip()
+    if has_line_break_or_control(texts["name"]):
+        parsed.problems.append(Problem(f"{where}.name", "name must not contain control characters"))
+        return None
+    if len(texts["name"]) > MAX_CHANNEL_NAME_CHARS:
+        parsed.problems.append(
+            Problem(f"{where}.name", f"At most {MAX_CHANNEL_NAME_CHARS} characters")
+        )
+        return None
+    if texts["kind"] not in CHANNEL_KINDS:
+        parsed.problems.append(
+            Problem(f"{where}.kind", f"kind must be one of {', '.join(CHANNEL_KINDS)}")
+        )
+        return None
+    flags = {}
+    for key in ("include_names", "include_lines"):
+        value = node.get(key, False)
+        if not isinstance(value, bool):
+            parsed.problems.append(Problem(f"{where}.{key}", "Expected true or false"))
+            return None
+        flags[key] = value
+    return _ChannelSpec(where=where, **texts, **flags)
 
 
 def _list(value: Any, where: str, parsed: Parsed) -> list:
@@ -259,6 +383,13 @@ def _container_name(node: Any, where: str, parsed: Parsed) -> str | None:
 
 
 def _walk(node: dict, customer: str, path: tuple[str, ...], where: str, parsed: Parsed) -> None:
+    if len(path) >= MAX_FOLDER_DEPTH and node.get("folders"):
+        parsed.problems.append(
+            Problem(where, f"Folders are nested at most {MAX_FOLDER_DEPTH} levels deep")
+        )
+        return
+    if len(parsed.folders) > MAX_FOLDERS:
+        return
     for j, source in enumerate(_list(node.get("sources"), f"{where}.sources", parsed)):
         _parse_source(source, customer, path, f"{where}.sources[{j}]", parsed)
     seen: set[str] = set()
@@ -344,10 +475,22 @@ def _parse_source(
             if not isinstance(raw_roots, list) or not all(isinstance(r, dict) for r in raw_roots):
                 problems.append(Problem(f"{where}.roots", "roots must be a list of label/path"))
                 return
-            models = [
-                SourceRootModel(label=str(r.get("label", "")), path=str(r.get("path", "")))
-                for r in raw_roots
-            ]
+            models = []
+            for index, r in enumerate(raw_roots):
+                try:
+                    models.append(
+                        SourceRootModel(label=str(r.get("label", "")), path=str(r.get("path", "")))
+                    )
+                except ValidationError as exc:
+                    # A control character in a label or path, say: listed
+                    # with the other problems rather than raised.
+                    for error in exc.errors():
+                        field_name = ".".join(str(part) for part in error["loc"])
+                        problems.append(
+                            Problem(f"{where}.roots[{index}].{field_name}", error["msg"])
+                        )
+            if len(models) != len(raw_roots):
+                return
             roots = _validate_roots(protocol, models)
             if roots:
                 base_path = roots[0]["path"]
@@ -549,7 +692,7 @@ def _parse_rules(value: Any, where: str, problems: list[Problem]) -> list[_RuleS
         if isinstance(item, str) and _quoted(raw):
             # `[include **/*, exclude "*/secret/**"]` is valid YAML, but each
             # item is one plain string, so the quotes would be part of the
-            # pattern and the rule would never match (#190).
+            # pattern and the rule would never match.
             problems.append(
                 Problem(
                     rule_where,
@@ -780,7 +923,73 @@ def run(
             problems.append(item)
         else:
             items.append(item)
+
+    for channel_spec in parsed.channels:
+        item = _import_channel(session, channel_spec, apply, user_id)
+        if isinstance(item, Problem):
+            problems.append(item)
+        else:
+            items.append(item)
     return items, problems
+
+
+def _import_channel(session: Session, spec: _ChannelSpec, apply: bool, user_id: int | None):
+    """A notification channel of the file: matched by its owner's username
+    and its name, and left alone when it exists; otherwise created turned
+    off, with no URL and no recipient, and never linked to an alert."""
+    owner = session.exec(select(User).where(User.username == spec.owner)).first()
+    if owner is None:
+        return Problem(f"{spec.where}.owner", f"No user named {spec.owner!r}")
+    existing = session.exec(
+        select(NotificationChannel).where(
+            NotificationChannel.user_id == owner.id,
+            NotificationChannel.name == spec.name,
+            NotificationChannel.system == False,  # noqa: E712 - SQL expression
+        )
+    ).first()
+    if existing is not None:
+        return PlanItem("unchanged", "notification_channel", spec.key)
+    if not has_room_for_another_channel(session, owner.id):
+        return Problem(spec.where, f"{spec.owner} already has the most channels an account can")
+    item = PlanItem(
+        "create",
+        "notification_channel",
+        spec.key,
+        changes=[f"kind {spec.kind}", "turned off until its owner sets where it sends"],
+    )
+    if apply:
+        channel = new_channel(
+            session,
+            owner,
+            spec.name,
+            None,
+            kind=spec.kind,
+            recipients=[],
+            include_names=spec.include_names,
+            include_lines=spec.include_lines,
+            enabled=False,
+            imported_by=user_id,
+        )
+        turned_on = [
+            key
+            for key in ("include_names", "include_lines")
+            if channel.kind != "webhook" and getattr(spec, key)
+        ]
+        if turned_on:
+            record_audit_event(
+                session,
+                user_id=user_id,
+                action="notification_channel.content_enabled",
+                target_type="notification_channel",
+                target_id=channel.id,
+                metadata={
+                    "channel_id": channel.id,
+                    "kind": channel.kind,
+                    "enabled": turned_on,
+                    "via": "import",
+                },
+            )
+    return item
 
 
 def _create_source(session, spec, customer_id, folder_id, credential, apply, user_id, disable_ids):
@@ -1098,7 +1307,9 @@ _EXPORT_HEADER = """\
 # PerchTail configuration export (see docs/bulk-import.md).
 # Credentials are never exported: re-importing this file keeps the
 # credential each existing source already has. For new sources, add a
-# credential block or type it in the import screen.
+# credential block or type it in the import screen. Notification
+# channels come without their URL or recipients: one imported arrives
+# turned off until its owner sets where it sends.
 """
 
 
@@ -1151,7 +1362,7 @@ def _source_out(source: Source, session: Session) -> dict:
     if source.protocol == Protocol.agent and source.agent_upgrade_policy not in (None, "inherit"):
         out["agent_upgrade_policy"] = source.agent_upgrade_policy
     out["rules"] = [_rule_out(r) for r in sorted(source.rules, key=lambda r: r.order)]
-    # Redaction (#382): the source's own rules and the system rules it
+    # Redaction: the source's own rules and the system rules it
     # turns off, by name. The system rules themselves aren't exported.
     own = source_rules(session, source.id)
     if own:
@@ -1160,6 +1371,29 @@ def _source_out(source: Source, session: Session) -> dict:
     if disabled:
         out["redaction_disable"] = disabled
     return out
+
+
+def _channels_out(session: Session) -> list[dict]:
+    """Every user's notification channels but the system ones: name, owner,
+    kind and what they send besides the count. Never the URL (its path or
+    query often carries the receiver's secret) nor the recipients."""
+    owners = {u.id: u.username for u in session.exec(select(User)).all()}
+    out = []
+    for channel in session.exec(
+        select(NotificationChannel).where(NotificationChannel.system == False)  # noqa: E712
+    ).all():
+        node: dict[str, Any] = {
+            "name": channel.name,
+            "owner": owners.get(channel.user_id, ""),
+            "kind": channel.kind,
+        }
+        if channel.kind != "webhook":
+            if channel.include_names:
+                node["include_names"] = True
+            if channel.include_lines:
+                node["include_lines"] = True
+        out.append(node)
+    return sorted(out, key=lambda c: (c["owner"].lower(), c["name"].lower()))
 
 
 def export(session: Session) -> str:
@@ -1203,4 +1437,9 @@ def export(session: Session) -> str:
     loose = sorted((s for s in sources if s.customer_id is None), key=lambda s: s.name.lower())
     if loose:
         doc["sources"] = [_source_out(s, session) for s in loose]
-    return _EXPORT_HEADER + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, width=100)
+    channels = _channels_out(session)
+    if channels:
+        doc["notification_channels"] = channels
+    return _EXPORT_HEADER + yaml.dump(
+        doc, Dumper=_NoAnchorDumper, sort_keys=False, allow_unicode=True, width=100
+    )

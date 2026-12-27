@@ -1,4 +1,4 @@
-"""The Updates card under Settings -> Backups and updates (#215): the running version,
+"""The Updates card under Settings -> Backups and updates: the running version,
 how it was installed, the latest release, and a "Check now". Super admins
 only: install details and upgrade steps are an operator concern."""
 
@@ -28,6 +28,10 @@ class UpdateStatus(BaseModel):
     latest_name: str | None
     latest_url: str | None
     latest_published_at: datetime | None
+    # The latest release's image digest, verified against the release key,
+    # and which key signed it; null until verified.
+    latest_digest: str | None
+    latest_verified_with: str | None
     update_available: bool
     last_checked_at: datetime | None
     last_success_at: datetime | None
@@ -45,6 +49,8 @@ def _status(session: Session) -> UpdateStatus:
         latest_name=state.latest_name,
         latest_url=state.latest_url,
         latest_published_at=state.latest_published_at,
+        latest_digest=state.latest_digest,
+        latest_verified_with=state.latest_verified_with,
         update_available=update_check.update_available(state),
         last_checked_at=state.last_checked_at,
         last_success_at=state.last_success_at,

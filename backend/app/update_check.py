@@ -1,4 +1,4 @@
-"""Release check (#215): at most once a day, ask GitHub which release is the
+"""Release check: at most once a day, ask GitHub which release is the
 latest, so super admins see under Settings -> Backups and updates when an upgrade is
 available and how to do it.
 
@@ -17,7 +17,18 @@ available and how to do it.
 
 What comes back is treated as untrusted: the tag must be a PerchTail
 version, the link must point at this repository's releases, and the name is
-cut to a sane length."""
+cut to a sane length.
+
+Once a newer release is known, its signed image manifest is checked
+(app/release_keys.py) and the image digest is kept with the key that signed
+it, so the Updates card can pin the upgrade to that digest. The manifest is
+checked once per release; a check that fails keeps no digest, logs
+update_check.manifest_unverified and is tried again at the next check.
+
+The latest version seen only goes up: an answer naming an older release
+than the one kept is logged (update_check.latest_older) and changes
+nothing. An answer frozen on an old release, which never shows the newer
+one, can't be told apart without a signed sign of freshness."""
 
 import re
 from datetime import UTC, datetime, timedelta
@@ -25,8 +36,9 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from sqlmodel import Session
 
-from app import system_settings
+from app import release_keys, system_settings
 from app.config import get_settings
+from app.db import end_transaction
 from app.logging_config import get_logger
 from app.models import UpdateCheckState
 from app.timeutils import utcnow
@@ -104,7 +116,17 @@ def _apply_release(state: UpdateCheckState, release) -> None:
         raise ValueError(f"the latest release is a pre-release: {tag[:40]!r}")
     url = release.get("html_url")
     name = release.get("name")
-    state.latest_version = tag.removeprefix("v")
+    version = tag.removeprefix("v")
+    if state.latest_version and is_newer(state.latest_version, version):
+        # An older "latest" (a release taken back, an answer changed on the
+        # way) never takes the place of the newer release already seen: it
+        # would only hide that update. Its digest and key stay with it.
+        logger.warning("update_check.latest_older", latest=state.latest_version, answered=version)
+        return
+    if version != state.latest_version:
+        state.latest_digest = None
+        state.latest_verified_with = None
+    state.latest_version = version
     state.latest_url = (
         url if isinstance(url, str) and url.startswith(RELEASES_PAGE_PREFIX) else None
     )
@@ -115,12 +137,17 @@ def _apply_release(state: UpdateCheckState, release) -> None:
 def check_now(session: Session, transport: httpx.BaseTransport | None = None) -> UpdateCheckState:
     """Asks GitHub for the latest release and records the outcome on the
     singleton UpdateCheckState. Never raises for a network or GitHub
-    problem: that's stored in last_error. Does not commit. `transport` is
-    for tests."""
+    problem: that's stored in last_error. `transport` is for tests.
+
+    The session's transaction is ended (`end_transaction`, which commits
+    only a singleton row just created) before the requests to GitHub and
+    for the manifest, so no database connection waits on them; the outcome
+    is written to the state afterwards and committed by the caller."""
     state = get_state(session)
     headers = {"User-Agent": "PerchTail", "Accept": "application/vnd.github+json"}
     if state.etag and state.latest_version:
         headers["If-None-Match"] = state.etag
+    end_transaction(session)
     now = utcnow()
     state.last_checked_at = now
     try:
@@ -144,7 +171,29 @@ def check_now(session: Session, transport: httpx.BaseTransport | None = None) ->
     if update_available(state) and state.notified_version != state.latest_version:
         logger.info("update_check.available", current=APP_VERSION, latest=state.latest_version)
         state.notified_version = state.latest_version
+    if update_available(state) and state.latest_digest is None:
+        _verify_manifest(state, transport)
     return state
+
+
+def _verify_manifest(state: UpdateCheckState, transport: httpx.BaseTransport | None) -> None:
+    """Keeps the latest release's verified image digest, or nothing."""
+    try:
+        digest, key = release_keys.verify_image_manifest(state.latest_version, transport)
+    except release_keys.ManifestError as exc:
+        state.latest_digest = None
+        state.latest_verified_with = None
+        logger.warning(
+            "update_check.manifest_unverified",
+            version=state.latest_version,
+            reason=_URL_CREDENTIALS.sub("//***@", str(exc))[:200],
+        )
+        return
+    state.latest_digest = digest
+    state.latest_verified_with = key
+    logger.info(
+        "update_check.manifest_verified", version=state.latest_version, digest=digest, key=key
+    )
 
 
 def run_update_check() -> None:

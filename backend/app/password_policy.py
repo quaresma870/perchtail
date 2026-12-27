@@ -1,4 +1,4 @@
-"""Password policy (#245): what a new local password must satisfy, set under
+"""Password policy: what a new local password must satisfy, set under
 Settings -> Sign-in security. Defaults follow NIST SP 800-63B: length over
 composition, no composition rules or expiry unless an admin turns them on.
 
@@ -297,7 +297,7 @@ def check_password(
 
 def user_identifiers(user: User) -> list[str]:
     """What check_password compares against for this account: the
-    username, email and display name (#243)."""
+    username, email and display name."""
     return [value for value in (user.username, user.email, user.display_name) if value]
 
 

@@ -1,4 +1,4 @@
-// Per-user display preferences (#273), stored on the server so they follow
+// Per-user display preferences, stored on the server so they follow
 // the user; anything not chosen follows the System default.
 import { derived, get } from 'svelte/store'
 import { api } from './api'
@@ -7,9 +7,9 @@ import { systemSettings } from './settings'
 import type { CurrentUser, ExplorerSort } from './types'
 import { EXPLORER_SORTS } from './explorer-sort'
 
-type PreferenceKey = 'explorer_sort' | 'connections_view'
+type PreferenceKey = 'explorer_sort' | 'connections_view' | 'notification_emails'
 
-// The order folders are listed in. The explorer has no sort control (#282):
+// The order folders are listed in. The explorer has no sort control:
 // the System default decides, and a user's own `explorer_sort` (kept on the
 // server) is ignored until it comes back as "Sort by" in the folder menu,
 // so a choice made in 0.6.0-rc.1 can't get stuck with no way to change it.
@@ -47,7 +47,7 @@ export async function savePreference(key: PreferenceKey, value: string | null): 
   }
 }
 
-// Before 0.6 the list/tree choice lived in this browser only (#156).
+// Before 0.6 the list/tree choice lived in this browser only.
 const LEGACY_VIEW_KEY = 'perchtail.connectionsView'
 
 /** Moves a list/tree choice this browser remembered to the server, once,

@@ -1,4 +1,4 @@
-"""The access report (#384, app/access_report.py): who holds what, where,
+"""The access report (app/access_report.py): who holds what, where,
 as JSON for the Access review page or as a CSV download. Needs the
 `view_access_report` global capability; a delegated admin's report covers
 only their own scope. Every report generated is audited, without its

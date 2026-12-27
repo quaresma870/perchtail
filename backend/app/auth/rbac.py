@@ -1,6 +1,7 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Protocol
 
 from fastapi import Depends, HTTPException, status
@@ -10,6 +11,7 @@ from sqlmodel import Session, select
 
 from app import request_context
 from app.audit import record_audit_event
+from app.auth import access_cache
 from app.auth.models import (
     Capability,
     GlobalCapability,
@@ -76,6 +78,17 @@ def concealed(detail, *, reason: str, user: User | None = None) -> ConcealedDeni
         if context is not None and context.user_id is None:
             context.user_id = user.id
     return ConcealedDenial(detail, reason=reason)
+
+
+NOT_FOUND_REASON = "not_found"
+
+
+def not_found(detail, *, user: User | None = None) -> ConcealedDenial:
+    """The 404 of an id that doesn't exist, on a route that answers 404 to
+    conceal one that does (`concealed`): audited the same way, with the
+    reason `not_found`, so both answers do the same work before they go out
+    and their timing can't tell them apart. `user` as in `forbidden`."""
+    return concealed(detail, reason=NOT_FOUND_REASON, user=user)
 
 
 # --- Grant resolution ------------------------------------------------------
@@ -258,52 +271,81 @@ class UserAccessLookup:
     are those that hadn't expired at `now`, fixed when it is built, so one
     request decides with one clock. Get it with `user_access_lookup`, which
     keeps one per user and session until the session writes, commits or
-    rolls back."""
+    rolls back, and shares it between requests through the access cache
+    (`app/auth/access_cache.py`).
+
+    Immutable once built, so one lookup can be used by several threads: the
+    grants are rows read outside the session (`all_detached`), never loaded
+    or expired by it, and the mappings are read-only."""
+
+    # What a lookup reads, by model: None for every column, or the columns.
+    # Each of these is in access_cache.ACCESS_TABLES (with those columns among
+    # its access columns), so a change to any of them invalidates the cache.
+    READS: dict[type, tuple[str, ...] | None] = {
+        Role: None,
+        UserGroupMember: None,
+        RoleGrant: None,
+        GroupGrant: None,
+        UserGrant: None,
+        TemporaryGrant: None,
+        Folder: ("id", "parent_folder_id"),
+        User: ("id", "role_id"),
+    }
 
     def __init__(self, session: Session, user: User, *, now: datetime | None = None) -> None:
         self.now = now or utcnow()
         role = user.role
         role_p = role_principal(role)
-        self._grants: dict[tuple[str, int], dict[tuple[str, int], object]] = {}
-        self._parents: dict[int, int | None] = {}
+        grants: dict[tuple[str, int], dict[tuple[str, int], object]] = {}
+        self._grants: Mapping[tuple[str, int], Mapping[tuple[str, int], object]] = MappingProxyType(
+            {}
+        )
+        self._parents: Mapping[int, int | None] = MappingProxyType({})
         if role.is_super_admin:
             self.principals = UserPrincipals(role=role_p)
             return
+
+        def add(principal: Principal, rows) -> None:
+            held = grants.setdefault((principal.principal_type, principal.principal_id), {})
+            for grant in rows:
+                held[_scope_key(grant.scope_type, grant.scope_id)] = grant
 
         group_ids = sorted(
             session.exec(
                 select(UserGroupMember.group_id).where(UserGroupMember.user_id == user.id)
             ).all()
         )
-        self._add(role_p, session.exec(select(RoleGrant).where(RoleGrant.role_id == role.id)))
+        add(role_p, all_detached(session, RoleGrant, RoleGrant.role_id == role.id))
         groups = tuple(Principal(PRINCIPAL_GROUP, group_id) for group_id in group_ids)
         if group_ids:
-            for grant in session.exec(
-                select(GroupGrant).where(GroupGrant.group_id.in_(group_ids))
-            ).all():
-                self._add(Principal(PRINCIPAL_GROUP, grant.group_id), [grant])
+            for grant in all_detached(session, GroupGrant, GroupGrant.group_id.in_(group_ids)):
+                add(Principal(PRINCIPAL_GROUP, grant.group_id), [grant])
         user_p = Principal(PRINCIPAL_USER, user.id)
-        self._add(user_p, session.exec(select(UserGrant).where(UserGrant.user_id == user.id)))
+        add(user_p, all_detached(session, UserGrant, UserGrant.user_id == user.id))
 
         held_by = TemporaryGrant.user_id == user.id
         if group_ids:
             held_by = or_(held_by, TemporaryGrant.group_id.in_(group_ids))
         temporary = []
-        for grant in session.exec(
-            select(TemporaryGrant)
-            .where(held_by, TemporaryGrant.expires_at > self.now)
-            .order_by(TemporaryGrant.id)
-        ).all():
+        for grant in sorted(
+            all_detached(session, TemporaryGrant, held_by, TemporaryGrant.expires_at > self.now),
+            key=lambda grant: grant.id,
+        ):
             principal = temporary_principal(grant)
             temporary.append(principal)
-            self._add(principal, [grant])
+            add(principal, [grant])
 
-        self._parents = {
-            folder_id: parent_id
-            for folder_id, parent_id in session.exec(
-                select(Folder.id, Folder.parent_folder_id)
-            ).all()
-        }
+        self._grants = MappingProxyType(
+            {key: MappingProxyType(held) for key, held in grants.items()}
+        )
+        self._parents = MappingProxyType(
+            {
+                folder_id: parent_id
+                for folder_id, parent_id in session.exec(
+                    select(Folder.id, Folder.parent_folder_id)
+                ).all()
+            }
+        )
         self.principals = UserPrincipals(
             role=role_p, groups=groups, user=user_p, temporary=tuple(temporary)
         )
@@ -316,11 +358,6 @@ class UserAccessLookup:
         if now - self.now >= LOOKUP_MAX_AGE:
             return False
         return all(p.expires_at is None or p.expires_at > now for p in self.principals.temporary)
-
-    def _add(self, principal: Principal, grants) -> None:
-        held = self._grants.setdefault((principal.principal_type, principal.principal_id), {})
-        for grant in grants:
-            held[_scope_key(grant.scope_type, grant.scope_id)] = grant
 
     def find_grant(self, principal: Principal, scope_type: ScopeType, scope_id: int):
         held = self._grants.get((principal.principal_type, principal.principal_id))
@@ -341,25 +378,49 @@ LOOKUP_MAX_AGE = timedelta(seconds=5)
 
 
 def user_access_lookup(session: Session, user: User) -> UserAccessLookup:
-    """The `UserAccessLookup` of `user` for this session (one request),
-    built on first use. Forgotten whenever the session flushes, commits a
-    transaction that wrote, or rolls back, so a change made in the request is
-    always seen; pending changes are flushed first, as a query would
-    autoflush them. A commit that wrote nothing (the end of a read
-    transaction between a request's steps, `end_read_transaction`) keeps it,
-    so the request's steps load it once; changes others commit are seen
-    after `LOOKUP_MAX_AGE` (`still_current`)."""
+    """The `UserAccessLookup` of `user` for this session (one request).
+    Forgotten whenever the session flushes, commits a transaction that
+    wrote, or rolls back, so a change made in the request is always seen;
+    pending changes are flushed first, as a query would autoflush them. A
+    commit that wrote nothing (the end of a read transaction between a
+    request's steps, `end_read_transaction`) keeps it, so the request's steps
+    load it once.
+
+    Between requests it comes from the access cache (`access_cache`), which
+    serves a lookup only while nothing that decides access has been
+    committed since its reads; a session that wrote to an access table in
+    its current transaction builds its own, so it sees its own change. Either
+    way a lookup is used for at most `LOOKUP_MAX_AGE`, and not once one of
+    its temporary grants has expired (`still_current`)."""
     if session.autoflush and (session.new or session.dirty or session.deleted):
         session.flush()
     lookups = session.info.setdefault(_LOOKUPS_KEY, {})
     key = (user.id, user.role_id)
+    now = utcnow()
     lookup = lookups.get(key)
-    if lookup is not None and not lookup.still_current(utcnow()):
+    if lookup is not None and not lookup.still_current(now):
         lookup = None
     if lookup is None:
-        lookup = UserAccessLookup(session, user)
+        lookup = _shared_lookup(session, user, now)
         if session.autoflush:
             lookups[key] = lookup
+    return lookup
+
+
+def _shared_lookup(session: Session, user: User, now: datetime) -> UserAccessLookup:
+    if not access_cache.enabled() or access_cache.wrote_access(session):
+        return UserAccessLookup(session, user)
+    cache = access_cache.get_access_cache()
+    # The database is part of the key: the ids of another database (a test
+    # suite's) are other users.
+    key = (id(session.get_bind()), user.id, user.role_id)
+    cached = cache.get(key, lambda lookup: lookup.still_current(now))
+    if cached is not None:
+        return cached
+    generation = access_cache.generation_for_build(session)
+    lookup = UserAccessLookup(session, user)
+    if generation is not None and session.autoflush and not access_cache.wrote_access(session):
+        cache.put(key, generation, lookup, lambda old: old.still_current(now))
     return lookup
 
 
@@ -850,11 +911,12 @@ SOURCE_NOT_FOUND = "Source not found"
 
 
 def get_source_in_reach(session: Session, user: User, source_id: int) -> Source:
-    """The source, or 404: plain when there is none, audited (`concealed`)
-    when it exists outside `user`'s reach, so the answer is the same."""
+    """The source, or 404, audited either way: `not_found` when there is
+    none, `concealed` when it exists outside `user`'s reach, so the answer
+    and the work behind it are the same."""
     source = session.get(Source, source_id)
     if source is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=SOURCE_NOT_FOUND)
+        raise not_found(SOURCE_NOT_FOUND, user=user)
     if not source_in_reach(session, user, source):
         raise concealed(SOURCE_NOT_FOUND, reason="source_out_of_reach", user=user)
     return source

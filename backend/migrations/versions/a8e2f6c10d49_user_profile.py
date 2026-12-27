@@ -4,7 +4,7 @@ Revision ID: a8e2f6c10d49
 Revises: f4c1d8e92a37
 Create Date: 2026-11-06 17:00:00.000000
 
-My profile (#243): an optional display name and email on each user. The
+My profile: an optional display name and email on each user. The
 email is unique (stored lowercased). Existing users have neither until
 they, an admin or their IdP set them.
 """

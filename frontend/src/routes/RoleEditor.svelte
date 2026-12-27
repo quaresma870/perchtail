@@ -8,7 +8,7 @@
   import type { GlobalCapability, Role } from '../lib/types'
 
   export let params: { id?: string } = {}
-  /** In a popup over the roles (#302): no settings navigation or page
+  /** In a popup over the roles: no settings navigation or page
    * header, a Cancel button, and `saved` / `cancel` instead of moving on. */
   export let embedded = false
   const dispatch = createEventDispatcher<{ saved: { id: number }; cancel: void }>()
@@ -69,7 +69,7 @@
     }
   })
 
-  // Unsaved changes, so the popup can ask before closing (#302): the form,
+  // Unsaved changes, so the popup can ask before closing: the form,
   // and a grant being prepared but not added yet. Grants added or removed
   // are saved at once.
   let savedState = ''

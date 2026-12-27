@@ -24,6 +24,8 @@ from app.auth.rbac import (
     create_role_grant,
     customer_in_reach,
     folder_in_reach,
+    forbidden,
+    not_found,
     record_role_created,
     record_role_grant_created,
     require_capabilities_within_authority,
@@ -115,9 +117,10 @@ def _require_super_admin_for_super_admin_flag(user: User, is_super_admin: bool) 
     # otherwise be a privilege-escalation path (they could later assign that
     # role to any user, including themselves, via the users API).
     if is_super_admin and not user.role.is_super_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only a super-admin can create or edit a super-admin role",
+        raise forbidden(
+            "Only a super-admin can create or edit a super-admin role",
+            reason="super_admin_role",
+            user=user,
         )
 
 
@@ -145,13 +148,35 @@ def _require_not_last_super_admin_role(session: Session, role: Role) -> None:
         )
 
 
+_PEER_ADMIN_CAPABILITIES = (GlobalCapability.manage_users, GlobalCapability.manage_roles)
+
+
+def manages_users_or_roles(role: Role) -> bool:
+    """Whether holding `role` makes an account an admin of others: one only a
+    super admin acts on (app/api/groups.py, require_not_peer_admin)."""
+    held = set(role.global_capabilities)
+    return any(capability in held for capability in _PEER_ADMIN_CAPABILITIES)
+
+
+def _require_no_peer_admin_holder(session: Session, actor: User, role: Role) -> None:
+    """The rule of require_not_peer_admin through a role: only a super admin
+    changes, deletes or changes the grants of a role that manages users or
+    roles while an account holds it, deactivated ones included. Call with the
+    role as it is, before changing it. Refused with the same neutral 403,
+    audited as access.denied."""
+    if actor.role.is_super_admin or not manages_users_or_roles(role):
+        return
+    if session.exec(select(User.id).where(User.role_id == role.id)).first() is not None:
+        raise forbidden("Not permitted", reason="peer_admin", user=actor)
+
+
 def _get_role_within_authority(session: Session, user: User, role_id: int) -> Role:
     """The role, if it exists and is within the caller's own authority (see
     rbac.role_within_authority); one beyond it answers exactly like one that
     doesn't exist, on every route, so its existence can't be found out."""
     role = session.get(Role, role_id)
     if role is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ROLE_NOT_FOUND)
+        raise not_found(ROLE_NOT_FOUND, user=user)
     require_role_within_authority(session, user, role)
     return role
 
@@ -159,7 +184,8 @@ def _get_role_within_authority(session: Session, user: User, role_id: int) -> Ro
 def _get_editable_role(session: Session, user: User, role_id: int) -> Role:
     """The role must exist, be within the caller's own authority (see
     rbac.role_within_authority), not be the role the caller holds (short of
-    super-admin), and not be built-in. Built-in roles are immutable: "No
+    super-admin), not manage users or roles while an account holds it (short
+    of super-admin), and not be built-in. Built-in roles are immutable: "No
     Access" is what every newly SSO-provisioned user lands on, so quietly
     granting it anything would hand that to anyone with an IdP account, and
     "Super Admin" is the break-glass role."""
@@ -169,6 +195,7 @@ def _get_editable_role(session: Session, user: User, role_id: int) -> Role:
             status_code=status.HTTP_403_FORBIDDEN, detail="Built-in roles cannot be modified"
         )
     require_not_own_role(user, role)
+    _require_no_peer_admin_holder(session, user, role)
     return role
 
 
@@ -197,7 +224,7 @@ def _validate_scope_exists(
     detail = f"{scope_type.value} not found"
     target = session.get(model, scope_id)
     if target is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+        raise not_found(detail, user=user)
     if scope_type == ScopeType.customer and not customer_in_reach(session, user, scope_id):
         raise concealed(detail, reason="customer_out_of_reach", user=user)
     if scope_type == ScopeType.folder and not folder_in_reach(session, user, scope_id):
@@ -312,6 +339,7 @@ def delete_role(
             status_code=status.HTTP_403_FORBIDDEN, detail="Cannot delete a built-in role"
         )
     require_not_own_role(user, role)
+    _require_no_peer_admin_holder(session, user, role)
 
     if session.exec(select(User).where(User.role_id == role_id)).first() is not None:
         raise HTTPException(

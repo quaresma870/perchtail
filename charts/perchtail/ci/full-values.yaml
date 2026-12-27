@@ -32,3 +32,6 @@ networkPolicy:
         - port: 22
 persistence:
   storageClass: local-ssd
+updater:
+  url: http://perchtail-updater.perchtail.svc:8080
+  existingSecret: perchtail-updater-token

@@ -1,12 +1,25 @@
+import ntpath
 import os
 from contextlib import contextmanager
 from pathlib import Path
 
 import smbclient
+from smbclient._io import SMBFileTransaction, query_info
+from smbprotocol.connection import Dialects
+from smbprotocol.exceptions import SMBOSError
+from smbprotocol.file_info import FileInformationClass, FileNameInformation, InfoType
+from smbprotocol.header import NtStatus
+from smbprotocol.open import CreateOptions
 
 from app import fetch_control
 from app.collectors import base as collector_base
-from app.collectors.base import DirEntry, PathOutsideBaseError, SourceNotAFileError
+from app.collectors.base import (
+    DirEntry,
+    LinkTargetHiddenError,
+    PathOutsideBaseError,
+    SourceError,
+    SourceNotAFileError,
+)
 from app.collectors.ranged import check_length, check_size
 from app.config import get_settings
 from app.crypto import decrypt_credential
@@ -24,7 +37,7 @@ logger = get_logger(__name__)
 
 # smbprotocol reads this as each connection is made: after this long without
 # a word from the server it sends an echo, and when that goes unanswered as
-# long again it fails every pending request (#343). Its default (600 s) kept
+# long again it fails every pending request. Its default (600 s) kept
 # a stalled server's request waiting for 20 minutes; requests themselves
 # have no timeout in smbclient. An operator's own value wins.
 os.environ.setdefault(
@@ -139,9 +152,130 @@ def _file_stat(remote_path: str, relative_path: str, kwargs: dict):
     return info
 
 
+class _FileNormalizedNameInformation(FileNameInformation):
+    """FILE_NORMALIZED_NAME_INFORMATION (MS-FSCC 2.4.30), asked of an open
+    handle: where the file opened really is, relative to the share's root.
+    Servers answer it on SMB 3.1.1 only."""
+
+    INFO_TYPE = InfoType.SMB2_0_INFO_FILE
+    INFO_CLASS = FileInformationClass.FILE_NORMALIZED_NAME_INFORMATION
+
+
+# At most 64 KiB: smbprotocol sends a QUERY_INFO with a credit charge of 1,
+# and a server that supports multi-credit refuses (STATUS_INVALID_PARAMETER)
+# a request whose response may be longer than one credit covers (MS-SMB2
+# 3.3.5.2.5). Room for a name of 32,766 UTF-16 characters after the
+# structure's 4-byte length; a longer one is refused (STATUS_BUFFER_OVERFLOW).
+_NORMALIZED_NAME_BUFFER = 65536
+
+
+class _NameRefused(Exception):
+    """The handle's normalized name can't be compared: the open is refused
+    as a link to something hidden (`reason` is logged)."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _normalized_name(raw) -> str:
+    """The normalized name of the file `raw` (smbclient's raw file object)
+    has open. Raises _NameRefused when the server answers
+    STATUS_NOT_SUPPORTED, which Windows does for a file reached through a
+    junction out of the share, or STATUS_BUFFER_OVERFLOW, a name longer than
+    the buffer, and an actionable SourceError when it answers anything else
+    (a server that doesn't implement FileNormalizedNameInformation)."""
+    buffer = min(_NORMALIZED_NAME_BUFFER, raw.fd.connection.max_transact_size)
+    try:
+        with SMBFileTransaction(raw) as transaction:
+            query_info(transaction, _FileNormalizedNameInformation, output_buffer_length=buffer)
+    except SMBOSError as exc:
+        if exc.ntstatus == NtStatus.STATUS_NOT_SUPPORTED:
+            raise _NameRefused("outside_share") from exc
+        if exc.ntstatus == NtStatus.STATUS_BUFFER_OVERFLOW:
+            raise _NameRefused("name_too_long") from exc
+        status = f"0x{exc.ntstatus:08X}"
+        logger.error(
+            "smb.normalized_name_unavailable",
+            ntstatus=status,
+            message="The SMB server negotiated SMB 3.1.1 but didn't answer "
+            "FileNormalizedNameInformation on an open file; PerchTail reads nothing it "
+            "can't confirm. Update the server (Samba) or reach the host with the push agent.",
+        )
+        raise SourceError(
+            f"FileNormalizedNameInformation refused: {status}",
+            public_message="The SMB server didn't confirm where the opened file is "
+            f"(FileNormalizedNameInformation, NT status {status}), so PerchTail didn't read "
+            "it. Update the SMB server, or reach this host with the push agent.",
+        ) from exc
+    return transaction.results[0]["file_name"].get_value()
+
+
+def _share_relative(remote_path: str) -> str:
+    """A UNC path (\\\\host\\share\\a\\b) without its host and share, normalized
+    as smbclient normalizes the path it opens (ntpath.normpath: `/` made
+    `\\`, separators repeated and `.` taken out), so the name the server
+    answers is compared with what was really asked of it."""
+    parts = [p for p in ntpath.normpath(remote_path).split("\\") if p]
+    return "\\".join(parts[2:])
+
+
+def _require_opened_is_asked(source: Source, relative_path: str, remote_path: str, opened) -> None:
+    """Refuses, on the handle just opened, a file that isn't the one the
+    reparse point check (_require_no_reparse_points) looked at: a junction
+    or symlink put in place between that check and the open. In every
+    dialect, the file is opened with FILE_OPEN_REPARSE_POINT, so a link in
+    its own place is opened as the link and refused here; on SMB 3.1.1 the
+    handle's normalized name must also be the path asked for, which catches
+    a junction in a folder above it (Windows follows those on the server).
+    Before 3.1.1 nothing tells a folder above it that became a junction
+    after the check (docs/source-setup.md). Each refusal is a
+    LinkTargetHiddenError: 404, audited as link_target_hidden."""
+    raw = getattr(opened, "raw", opened)
+    reason = None
+    if _is_reparse_point(raw.fd.file_attributes):
+        reason = "reparse_point"
+    elif raw.fd.connection.dialect >= Dialects.SMB_3_1_1:
+        try:
+            name = _normalized_name(raw)
+        except _NameRefused as refused:
+            reason = refused.reason
+        else:
+            if name.strip("\\").casefold() != _share_relative(remote_path).casefold():
+                reason = "other_name"
+    if reason is not None:
+        logger.warning(
+            "smb.path_outside_base",
+            source_id=source.id,
+            path=relative_path,
+            stage="opened",
+            reason=reason,
+        )
+        raise LinkTargetHiddenError(relative_path)
+
+
+@contextmanager
+def _open_checked(source: Source, relative_path: str, remote_path: str, kwargs: dict, **options):
+    """smbclient.open_file for reading, tolerating other readers, writers
+    and deleters (share_access="rwd", .NET FileShare.ReadWrite | Delete, so
+    the live log a service has open for writing can be read), opening a
+    link as the link itself, and checked on the open handle
+    (_require_opened_is_asked) before anything is read from it."""
+    with smbclient.open_file(
+        remote_path,
+        mode="rb",
+        share_access="rwd",
+        create_options=CreateOptions.FILE_OPEN_REPARSE_POINT,
+        **options,
+        **kwargs,
+    ) as opened:
+        _require_opened_is_asked(source, relative_path, remote_path, opened)
+        yield opened
+
+
 def _mtime(smb_info) -> float | None:
     """last_write_time off the listing (a UTC datetime in smbprotocol), as
-    seconds since the epoch (#273)."""
+    seconds since the epoch."""
     written = getattr(smb_info, "last_write_time", None)
     try:
         return written.timestamp() if written is not None else None
@@ -153,6 +287,7 @@ def list_directory(source: Source, rules: list[Rule], relative_path: str = "") -
     """Live directory listing filtered through the rule engine. Junctions
     and symlinks are left out, without following them: one that can't be
     redirected used to fail the whole listing."""
+    collector_base.require_valid_windows_name(relative_path)
     with _connection(source) as kwargs:
         _require_no_reparse_points(source, relative_path, kwargs)
         directory = _unc_path(source, relative_path)
@@ -189,22 +324,20 @@ def list_directory(source: Source, rules: list[Rule], relative_path: str = "") -
 def fetch_file(source: Source, relative_path: str, destination: Path) -> None:
     """Fetch-on-open into `destination` — always a fresh transfer, never
     reused."""
+    collector_base.require_valid_windows_name(relative_path)
     with _connection(source) as kwargs:
         _require_no_reparse_points(source, relative_path, kwargs)
         remote_path = _unc_path(source, relative_path)
         limit = collector_base.max_fetch_bytes()
         # Refuse before transferring anything when the size is already over
-        # the cap (#167) -- copy_with_limit stays as the backstop for a file
-        # that grows while it's being read.
+        # the cap. The copy stops at this size: what is written to the
+        # file while it is copied is left to the Tail.
         size = _file_stat(remote_path, relative_path, kwargs).st_size
         if size > limit:
             raise collector_base.too_large(size, limit)
         fetch_control.expect(size)
-        # share_access="rwd": a read-only open that tolerates other readers,
-        # writers and deleters (.NET FileShare.ReadWrite | Delete), so the
-        # live log a service has open for writing can be read (#166).
-        with smbclient.open_file(remote_path, mode="rb", share_access="rwd", **kwargs) as src:
-            collector_base.copy_with_limit(src, destination, limit)
+        with _open_checked(source, relative_path, remote_path, kwargs) as src:
+            collector_base.copy_with_limit(src, destination, limit, stop_at=size)
 
 
 @contextmanager
@@ -218,14 +351,15 @@ def local_copy(source: Source, relative_path: str):
 def read_range(
     source: Source, relative_path: str, offset: int, length: int, head: int = 0
 ) -> collector_base.RangeRead:
-    """Incremental follow (#254): the file's size, its first `head` bytes and
+    """Incremental follow: the file's size, its first `head` bytes and
     up to `length` bytes from `offset` -- SMB reads at an offset, so nothing before it is
-    transferred. Opened like fetch_file, tolerating the writer (#166)."""
+    transferred. Opened like fetch_file, tolerating the writer."""
+    collector_base.require_valid_windows_name(relative_path)
     with _connection(source) as kwargs:
         _require_no_reparse_points(source, relative_path, kwargs)
         remote_path = _unc_path(source, relative_path)
         _file_stat(remote_path, relative_path, kwargs)
-        with smbclient.open_file(remote_path, mode="rb", share_access="rwd", **kwargs) as f:
+        with _open_checked(source, relative_path, remote_path, kwargs) as f:
             size = smbclient.stat(remote_path, **kwargs).st_size
             return collector_base.read_range_from(f, size, offset, length, head)
 
@@ -268,12 +402,11 @@ def open_ranged(source: Source, relative_path: str):
     """The file opened for ranged reads (collectors/ranged.py) for the
     length of the `with` block, on one connection: checked as fetch_file
     checks it (no junction or symlink below the base path, a folder
-    refused) and opened like it, tolerating the writer (#166)."""
+    refused) and opened like it, tolerating the writer."""
+    collector_base.require_valid_windows_name(relative_path)
     with _connection(source) as kwargs:
         _require_no_reparse_points(source, relative_path, kwargs)
         remote_path = _unc_path(source, relative_path)
         size = _file_stat(remote_path, relative_path, kwargs).st_size
-        with smbclient.open_file(
-            remote_path, mode="rb", buffering=0, share_access="rwd", **kwargs
-        ) as remote:
+        with _open_checked(source, relative_path, remote_path, kwargs, buffering=0) as remote:
             yield _SMBRemote(remote, size, lambda: smbclient.stat(remote_path, **kwargs).st_size)

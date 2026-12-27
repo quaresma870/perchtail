@@ -5,7 +5,7 @@ Revises: e5c1b7a94d26
 Create Date: 2026-11-15 10:00:00.000000
 
 The identity-provider group whose mapping gave an SSO user their role at
-their last sign-in (#384), shown in the access report. Null when no mapping
+their last sign-in, shown in the access report. Null when no mapping
 matched, when an admin changed the role by hand, and for local accounts.
 
 Can be run again after an interruption (see _recover_interrupted_rebuild).

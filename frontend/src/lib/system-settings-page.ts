@@ -40,7 +40,7 @@ export function failureText(err: unknown, fallback: string): string {
 // The shortest audit retention the server accepts, besides 0 (forever).
 export const AUDIT_RETENTION_MIN_DAYS = 90
 
-// Password policy (#245), saved together with one button.
+// Password policy, saved together with one button.
 export const POLICY_KEYS = [
   'password_min_length',
   'password_max_length',
@@ -62,7 +62,7 @@ export const policyChanged = (saved: PolicyFields | null, draft: PolicyFields | 
 // range the server accepts (app/system_settings.py, INT_BOUNDS).
 export const NAME_INDEX_MINUTES = { min: 15, max: 1440 } as const
 
-// Server-side limits (#344, #347), saved together with one button. The
+// Server-side limits, saved together with one button. The
 // ranges are the server's (app/system_settings.py, INT_BOUNDS).
 export const LIMIT_FIELDS = [
   {

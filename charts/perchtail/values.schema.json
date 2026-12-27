@@ -154,6 +154,15 @@
         "egress": { "type": "array", "items": { "type": "object" } }
       }
     },
+    "updater": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": { "type": "string", "pattern": "^(https?://[^\\s]+)?$" },
+        "existingSecret": { "type": "string" },
+        "existingSecretKey": { "type": "string", "minLength": 1 }
+      }
+    },
     "serviceAccountName": { "type": "string" },
     "podAnnotations": { "$ref": "#/definitions/stringMap" },
     "podLabels": { "$ref": "#/definitions/stringMap" },

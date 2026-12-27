@@ -5,8 +5,8 @@ Revises: b4d8e2f61a93
 Create Date: 2026-11-28 12:00:00.000000
 
 User groups with their members and grants, grants given to one user, and
-temporary grants to a user or a group with an expiry and a reason (#246,
-#247; app/auth/models.py). A user's access becomes the union of their role,
+temporary grants to a user or a group with an expiry and a reason
+(app/auth/models.py). A user's access becomes the union of their role,
 their groups, their own grants and their active temporary grants
 (app/auth/rbac.py, `resolve_user_access`). Only new tables: nothing that
 exists changes, so access after the upgrade is what it was.

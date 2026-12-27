@@ -34,11 +34,11 @@
     BulkAgentUpgradeResult,
   } from '../lib/types'
 
-  /** Settings → Agents (#319): the remote-upgrade policy and window for
+  /** Settings → Agents: the remote-upgrade policy and window for
    * every push agent, and one row per agent with its own policy, its last
    * upgrade and the actions. Only for users who can manage sources. */
 
-  // The system-wide policy and window need System settings rights (#319).
+  // The system-wide policy and window need System settings rights.
   $: canEditSettings = hasCapability($currentUser, 'manage_system_settings')
   let overview: AgentUpgradeOverview | null = null
   let rows: AgentRow[] = []

@@ -3,7 +3,7 @@
   import { userInitials } from '../user-initials'
   import SettingsIcon from './SettingsIcon.svelte'
 
-  /** The top bar's user menu (#298): initials, name and a chevron, opening
+  /** The top bar's user menu: initials, name and a chevron, opening
    * My profile, Help and Log out. Menu-button pattern: Enter/Space/ArrowDown open
    * it on the first item, arrows move, Escape closes and refocuses the
    * button, Tab or a click outside closes it. Opened with the mouse, the

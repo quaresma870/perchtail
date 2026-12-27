@@ -190,6 +190,13 @@ const GROUPS: { label: string; pages: PageDefinition[] }[] = [
         visible: has('manage_system_settings'),
       },
       {
+        label: 'Notifications',
+        path: '/settings/notifications',
+        icon: 'bell',
+        help: 'admin-guide/notification-channels',
+        visible: has('manage_alerts'),
+      },
+      {
         label: 'Email',
         path: '/settings/email',
         icon: 'mail',

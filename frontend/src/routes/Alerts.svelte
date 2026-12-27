@@ -5,7 +5,7 @@
   import { ALERTS_NOT_ALLOWED, ALERTS_TURNED_OFF, alertsAccess } from '../lib/settings-nav'
   import { confirmAction } from '../lib/confirm'
   import { buildConnectionTree, type ConnectionTreeNode } from '../lib/connection-tree'
-  import type { Alert, AlertCreate, AlertTestResult, Source } from '../lib/types'
+  import type { Alert, AlertCreate, AlertTestResult, NotificationChannel, Source } from '../lib/types'
 
   const DEFAULT_FILE_GLOB = '**/*.log'
   // Non-breaking, so the indentation survives inside an <option>.
@@ -26,9 +26,13 @@
   let regex = false
   let scope = ''
   let fileGlob = DEFAULT_FILE_GLOB
+  // The channels to notify (Settings -> Notifications), and a new webhook
+  // channel to make with the alert ("New channel…").
+  let channels: NotificationChannel[] = []
+  let selectedChannels: number[] = []
+  let addingChannel = false
   let webhookUrl = ''
-  // When editing: what is stored, masked. Left empty, the URL stays as it is.
-  let webhookMasked = ''
+  const MAX_CHANNELS = 5
 
   let testResult: Record<number, 'sending' | AlertTestResult> = {}
 
@@ -112,7 +116,14 @@
     error = ''
     try {
       let all: Source[]
-      ;[alerts, all] = await Promise.all([api.get<Alert[]>('/alerts'), api.get<Source[]>('/sources')])
+      let owned: NotificationChannel[]
+      ;[alerts, all, owned] = await Promise.all([
+        api.get<Alert[]>('/alerts'),
+        api.get<Source[]>('/sources'),
+        api.get<NotificationChannel[]>('/notifications/channels'),
+      ])
+      // A system channel receives PerchTail's own events, never an alert's.
+      channels = owned.filter((c) => !c.system)
       // Alerts never read PerchTail's own logs or a disabled source.
       sources = all.filter((s) => s.enabled && !s.is_system)
     } catch (err) {
@@ -129,8 +140,9 @@
     regex = false
     scope = ''
     fileGlob = DEFAULT_FILE_GLOB
+    selectedChannels = []
+    addingChannel = channels.length === 0
     webhookUrl = ''
-    webhookMasked = ''
     formError = ''
     showForm = true
   }
@@ -142,8 +154,9 @@
     regex = alert.regex
     scope = scopeKeyOf(alert)
     fileGlob = alert.file_glob
+    selectedChannels = alert.channels.map((c) => c.id)
+    addingChannel = false
     webhookUrl = ''
-    webhookMasked = alert.webhook_url_masked
     formError = ''
     showForm = true
   }
@@ -156,15 +169,37 @@
   async function saveAlert() {
     formError = ''
     // The server refuses anything else; said here in words.
-    if (webhookUrl.trim() && !webhookUrl.trim().startsWith('https://')) {
+    const newHook = addingChannel ? webhookUrl.trim() : ''
+    if (newHook && !newHook.startsWith('https://')) {
       formError = 'The webhook URL must start with https://.'
+      return
+    }
+    const count = selectedChannels.length + (newHook ? 1 : 0)
+    if (count === 0) {
+      formError = 'Choose at least one channel to notify.'
+      return
+    }
+    if (count > MAX_CHANNELS) {
+      formError = `An alert notifies at most ${MAX_CHANNELS} channels.`
       return
     }
     saving = true
     try {
       const fields = { name, query, regex, file_glob: fileGlob }
+      let channelIds = [...selectedChannels]
+      if (newHook) {
+        const made = await api.post<NotificationChannel>('/notifications/channels', {
+          name: `${name} webhook`.slice(0, 120),
+          kind: 'webhook',
+          url: newHook,
+        })
+        channelIds = [...channelIds, made.id]
+        selectedChannels = channelIds
+        addingChannel = false
+        webhookUrl = ''
+      }
       if (editingId === null) {
-        const payload: AlertCreate = { ...fields, webhook_url: webhookUrl, ...scopePayload(scope) }
+        const payload: AlertCreate = { ...fields, channel_ids: channelIds, ...scopePayload(scope) }
         await api.post<Alert>('/alerts', payload)
       } else {
         const original = alerts.find((a) => a.id === editingId)
@@ -172,8 +207,8 @@
         const payload: Partial<AlertCreate> = Object.fromEntries(
           Object.entries(fields).filter(([key, value]) => original?.[key as keyof Alert] !== value),
         )
-        // The stored URL is never shown; a new one replaces it.
-        if (webhookUrl.trim()) payload.webhook_url = webhookUrl.trim()
+        const before = original?.channels.map((c) => c.id) ?? []
+        if (before.join(',') !== channelIds.join(',')) payload.channel_ids = channelIds
         if (!original || scopeKeyOf(original) !== scope) Object.assign(payload, scopePayload(scope))
         if (Object.keys(payload).length > 0) await api.patch<Alert>(`/alerts/${editingId}`, payload)
       }
@@ -311,23 +346,37 @@
         A glob over each source's visible files, e.g. <code>**/*.log</code>. Compressed files and
         archives are never read.
       </p>
-      <label>
-        Webhook URL
-        <input
-          class="input"
-          type="url"
-          bind:value={webhookUrl}
-          placeholder={editingId === null ? 'https://example.com/hook' : 'Leave empty to keep it'}
-          required={editingId === null}
-          aria-describedby={editingId === null ? undefined : 'alert-webhook-hint'}
-        />
-      </label>
-      {#if editingId !== null}
-        <p class="hint field-hint" id="alert-webhook-hint">
-          Set to <code>{webhookMasked}</code>. It is stored encrypted and never shown again;
-          type a new URL to replace it.
-        </p>
-      {/if}
+      <fieldset class="notify">
+        <legend>Notify</legend>
+        {#each channels as channel (channel.id)}
+          <label class="channel-choice">
+            <input type="checkbox" value={channel.id} bind:group={selectedChannels} />
+            {channel.name} <span class="hint">({channel.kind}, {channel.url_masked})</span>
+            {#if !channel.enabled}<span class="badge">off</span>{/if}
+          </label>
+        {/each}
+        {#if addingChannel}
+          <label>
+            New webhook channel
+            <input
+              class="input"
+              type="url"
+              bind:value={webhookUrl}
+              placeholder="https://example.com/hook"
+              aria-describedby="alert-webhook-hint"
+            />
+          </label>
+          <p class="hint field-hint" id="alert-webhook-hint">
+            Made as a channel named after the alert, in
+            <a href="#/settings/notifications">Settings → Notifications</a>. The URL is stored
+            encrypted and never shown again.
+          </p>
+        {:else}
+          <button class="btn btn-ghost btn-sm" type="button" on:click={() => (addingChannel = true)}>
+            New channel…
+          </button>
+        {/if}
+      </fieldset>
       <div class="form-actions">
         <button class="btn btn-primary" type="submit" disabled={saving}>
           {#if editingId === null}
@@ -362,7 +411,8 @@
               <code class="query">{alert.query}</code>
             </div>
             <div class="alert-sub">
-              files <code>{alert.file_glob}</code> · {alert.webhook_url_masked}
+              files <code>{alert.file_glob}</code> · notifies
+              {alert.channels.map((c) => c.name).join(', ') || 'no channel'}
             </div>
             <div class="alert-sub">
               last checked {formatTime(alert.last_checked_at)} · last fired
@@ -371,12 +421,13 @@
             {#if alert.failed_deliveries > 0 || alert.last_error}
               <p class="delivery-warning" role="status">⚠ {deliveryWarning(alert)}</p>
             {/if}
-            {#if alert.webhook_insecure}
+            {#each alert.channels.filter((c) => c.insecure) as channel (channel.id)}
               <p class="delivery-warning insecure-warning" role="status">
-                ⚠ Its webhook URL is <code>http://</code>, so the calls aren't encrypted. Edit the
-                alert and give it an <code>https://</code> URL.
+                ⚠ The URL of channel {channel.name} is <code>http://</code>, so the calls aren't
+                encrypted. Give it an <code>https://</code> URL in
+                <a href="#/settings/notifications">Settings → Notifications</a>.
               </p>
-            {/if}
+            {/each}
           </div>
           <div class="alert-actions">
             {#if result === 'sending'}
@@ -545,5 +596,22 @@
   .error {
     color: var(--danger);
     margin: 0;
+  }
+  .notify {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    border: 1px solid var(--border-soft);
+    border-radius: 8px;
+    padding: 0.6rem 0.8rem;
+  }
+  .notify legend {
+    font-size: 0.85rem;
+    padding: 0 0.3rem;
+  }
+  .channel-choice {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.4rem;
   }
 </style>

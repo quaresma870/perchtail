@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The password policy's rules (#245), next to a password field. Loads
+  // The password policy's rules, next to a password field. Loads
   // them itself; shows nothing if they can't be loaded (the server still
   // enforces the policy and says which rule failed).
   import { onMount } from 'svelte'

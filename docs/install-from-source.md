@@ -6,7 +6,21 @@ Docker is the supported way to run PerchTail (README, Quick start). This guide r
 
 ```bash
 sudo apt update
-sudo apt install -y git python3.12 python3.12-venv curl xz-utils rsync
+sudo apt install -y git curl xz-utils rsync
+```
+
+PerchTail runs on Python 3.13, which Ubuntu 24.04 doesn't package. [uv](https://docs.astral.sh/uv/) installs it (in step 3). Take uv's official build and check its checksum:
+
+```bash
+cd ~
+UV_DIST=https://github.com/astral-sh/uv/releases/latest/download
+UV_TARBALL=uv-x86_64-unknown-linux-gnu.tar.gz                # uv-aarch64-unknown-linux-gnu.tar.gz on ARM
+curl -fsSLO "$UV_DIST/$UV_TARBALL"
+curl -fsSLO "$UV_DIST/$UV_TARBALL.sha256"
+sha256sum -c "$UV_TARBALL.sha256"                             # must print "OK"
+tar -xzf "$UV_TARBALL"
+UV="$HOME/${UV_TARBALL%.tar.gz}/uv"
+"$UV" --version
 ```
 
 Node.js 22 builds the frontend. Take the official build and check its checksum (or use NodeSource's `nodejs` 22 package):
@@ -48,14 +62,15 @@ sudo useradd --system --home-dir /opt/perchtail --no-create-home --shell /usr/sb
 sudo mkdir -p /opt/perchtail
 sudo rsync -a --chown=root:root --delete --exclude .git --exclude frontend/node_modules ~/perchtail-build/ /opt/perchtail/
 
-sudo python3.12 -m venv /opt/perchtail-venv
+sudo UV_PYTHON_INSTALL_DIR=/opt/perchtail-python "$UV" python install 3.13
+sudo UV_PYTHON_INSTALL_DIR=/opt/perchtail-python "$UV" venv --seed --python 3.13 /opt/perchtail-venv
 sudo /opt/perchtail-venv/bin/pip install --require-hashes -r /opt/perchtail/backend/requirements.txt
 ```
 
-Code and venv belong to root, so the service can't change them:
+Python 3.13 goes to `/opt/perchtail-python` and the virtual environment, built on it, to `/opt/perchtail-venv`. Code, Python and venv belong to root, so the service can't change them:
 
 ```bash
-sudo find /opt/perchtail /opt/perchtail-venv ! -user root   # must print nothing
+sudo find /opt/perchtail /opt/perchtail-python /opt/perchtail-venv ! -user root   # must print nothing
 ```
 
 ## 4. Where state lives
@@ -152,19 +167,38 @@ Run one uvicorn worker, as the image does ([high-availability.md](high-availabil
 Read the release's CHANGELOG entry first.
 
 ```bash
-PERCHTAIL_TAG=vX.Y.Z          # the new release tag
-cd ~/perchtail-build
-git fetch --tags && git checkout "$PERCHTAIL_TAG"
-(cd frontend && npm ci && npm run build)
+PERCHTAIL_VERSION=X.Y.Z          # the new release
+mkdir -p ~/perchtail-build && cd ~/perchtail-build
+for f in "perchtail-$PERCHTAIL_VERSION-source.tar.gz" SHA256SUMS SHA256SUMS.sig; do
+  curl -fsSLO "https://github.com/quaresma870/perchtail/releases/download/v$PERCHTAIL_VERSION/$f"
+done
+openssl pkeyutl -verify -pubin -inkey /opt/perchtail/agent/internal/agent/upgrade_signing_key.pub \
+  -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+sha256sum --ignore-missing -c SHA256SUMS
+rm -rf "perchtail-$PERCHTAIL_VERSION" && tar -xzf "perchtail-$PERCHTAIL_VERSION-source.tar.gz"
+(cd "perchtail-$PERCHTAIL_VERSION/frontend" && npm ci && npm run build)
 
+# From 1.1.0 on; leave it out when upgrading from an earlier version
+sudo systemd-run --pipe --wait --uid=perchtail --gid=perchtail \
+  -p EnvironmentFile=/etc/perchtail/perchtail.env -p WorkingDirectory=/opt/perchtail/backend \
+  /opt/perchtail-venv/bin/python -m app.maintenance on
 sudo systemd-run --pipe --wait --uid=perchtail --gid=perchtail \
   -p EnvironmentFile=/etc/perchtail/perchtail.env -p WorkingDirectory=/opt/perchtail/backend \
   /opt/perchtail-venv/bin/python -m app.backup create --reason pre-upgrade
 sudo systemctl stop perchtail
-sudo rsync -a --chown=root:root --delete --exclude .git --exclude frontend/node_modules ~/perchtail-build/ /opt/perchtail/
+sudo rsync -a --chown=root:root --delete --exclude frontend/node_modules "perchtail-$PERCHTAIL_VERSION/" /opt/perchtail/
+# From a release before 1.1.0 only: a Python 3.13 venv first (upgrade.md, "Upgrading to 1.1.0")
 sudo /opt/perchtail-venv/bin/pip install --require-hashes -r /opt/perchtail/backend/requirements.txt
 sudo systemctl start perchtail          # migrates on start
+curl -s http://127.0.0.1:8000/readyz    # ready when it names the new version
+sudo systemd-run --pipe --wait --uid=perchtail --gid=perchtail \
+  -p EnvironmentFile=/etc/perchtail/perchtail.env -p WorkingDirectory=/opt/perchtail/backend \
+  /opt/perchtail-venv/bin/python -m app.maintenance off
 ```
+
+Maintenance mode ([upgrade.md](upgrade.md#maintenance-mode)) keeps users out from before the backup until the new version answers; the new version starts in maintenance, as the marker is in `DATA_DIR`.
+
+The release's source archive is checked before anything is installed: `openssl` checks the release key's signature over `SHA256SUMS` with the key of the version installed now, and `sha256sum` the archive against it. Both must print `OK` (`Signature Verified Successfully` for `openssl`); stop otherwise. A release signed with the reserve key verifies with `upgrade_signing_key_reserve.pub` next to it. The archive holds the release's code under `perchtail-<version>/`; the frontend is built from it. Releases before 1.1 have no source archive: for those, check out the tag in a clone as [step 2](#2-build-as-your-own-user) does.
 
 An interrupted migration finishes on the next start ([upgrade.md](upgrade.md#database-migrations)). Before 0.7.0 there is no backup command: after stopping, copy `DATA_DIR` (and the database and salt if outside it):
 
@@ -172,5 +206,5 @@ An interrupted migration finishes on the next start ([upgrade.md](upgrade.md#dat
 sudo cp -a /var/lib/perchtail/db "/var/lib/perchtail/db.backup-$(date +%F)"
 ```
 
-To roll back, install the previous tag and restore that backup with PerchTail stopped ([backup-and-restore.md](backup-and-restore.md#rolling-back-an-upgrade)). Installed with this guide before 0.5.2? Run `sudo chown -R root:root /opt/perchtail` once.
+To roll back, install the previous version the same way and restore that backup with PerchTail stopped; on PostgreSQL, with `--replace-newer-schema` ([backup-and-restore.md](backup-and-restore.md#rolling-back-an-upgrade)) (from 1.1.0 on; to go back to an earlier version, drop and re-create the database empty first). Going back to a release before 1.1.0, put its Python 3.12 environment back first ([upgrade.md](upgrade.md#installs-from-source-python-313)). Installed with this guide before 0.5.2? Run `sudo chown -R root:root /opt/perchtail` once.
 

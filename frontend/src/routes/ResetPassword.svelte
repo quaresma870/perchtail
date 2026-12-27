@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Password recovery by email (#244), step two: the link from the email
+  // Password recovery by email, step two: the link from the email
   // opens this page with the token in the URL fragment. The token is taken
   // out of the address bar and history at once, checked, and used once to
   // set the new password. No session is opened: the user signs in again.

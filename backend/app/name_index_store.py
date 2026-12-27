@@ -1,11 +1,11 @@
-"""Storage and search for the file-name index (#304): the engine-specific
+"""Storage and search for the file-name index: the engine-specific
 part, kept in one module.
 
 `file_name_entry` (app/models.py FileNameEntry) holds one row per file. On
 SQLite the `file_name_fts` FTS5 table indexes its `path` with the trigram
 tokenizer, which answers "contains this text" without reading every row;
 triggers keep the two in step, so code only ever writes `file_name_entry`.
-On PostgreSQL (#306) a pg_trgm GIN index on `path` does the same
+On PostgreSQL a pg_trgm GIN index on `path` does the same
 (ensure_name_index_schema), searched with `path ILIKE '%text%'`, the text's
 `\\`, `%` and `_` escaped. Either index only narrows the rows: every row is
 then matched here (Matcher), so both engines return the same results. That
@@ -52,7 +52,7 @@ _SCHEMA = (
 _TRIGRAM = 3
 
 
-# PostgreSQL (#306): a trigram GIN index on file_name_entry.path, from the
+# PostgreSQL: a trigram GIN index on file_name_entry.path, from the
 # pg_trgm extension (trusted: the database's owner may create it). Created by
 # the pg_baseline migration too; migrations/env.py keeps it out of
 # autogenerate and `alembic check`, since the models don't declare it.
@@ -138,7 +138,7 @@ def compile_matcher(query: str, regex: bool) -> Matcher | None:
     if re.search(r"[*?]", q):
         pieces = [p for p in re.split(r"[*?]+", q) if p]
         literal = max(pieces, key=len) if pieces else ""
-        # RE2 like a regex (#347): many `*` can't make the search backtrack.
+        # RE2 like a regex: many `*` can't make the search backtrack.
         return Matcher(
             by_path, compile_linear(f"^{_glob_to_regex(q)}$", ignore_case=True), "", literal
         )

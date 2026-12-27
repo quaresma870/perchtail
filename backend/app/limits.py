@@ -1,4 +1,4 @@
-"""Server-side limits on connector work (#344).
+"""Server-side limits on connector work.
 
 Listings, opens, Tail polls, downloads, folder ZIPs and archive listings
 each hold a worker thread and a connection to a source for as long as they run. Without
@@ -8,7 +8,9 @@ while the rest of the app waits. Each such request takes a slot first:
 - a connector slot, counted globally and per source, for as long as it
   talks to the source;
 - a transfer slot, counted per user, for a download or a folder ZIP until
-  the client has it all (or goes away).
+  the client has it all (or goes away); one sent as it is made (a folder
+  ZIP, a redacted file) keeps it until it is cleaned up, its last audit
+  entries written.
 
 Downloads and folder ZIPs never take the last connector slot of a source nor
 the last global one (`bulk=True`), so a source busy with transfers still

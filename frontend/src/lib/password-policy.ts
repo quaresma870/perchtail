@@ -1,4 +1,4 @@
-// The password policy (#245) in words, for the list shown next to password
+// The password policy in words, for the list shown next to password
 // fields. The server is what enforces it (app/password_policy.py).
 import type { PasswordPolicy } from './types'
 

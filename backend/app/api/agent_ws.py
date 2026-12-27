@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 from starlette.websockets import WebSocketDisconnected
 
 from app import agent_registry as registry_module
+from app import maintenance
 from app.agent_registry import AgentRegistry, get_agent_registry
 from app.agent_upgrades import agent_connected, binary_path, on_agent_message
 from app.api.routing import ReleasingRoute
@@ -29,6 +30,8 @@ from app.timeutils import utcnow
 logger = get_logger(__name__)
 
 router = APIRouter(tags=["agent"], route_class=ReleasingRoute)
+
+_MAINTENANCE_REASON = "maintenance"
 
 
 def _hash_token(token: str) -> str:
@@ -56,7 +59,7 @@ _AGENT_OS_RE = re.compile(r"^[a-z0-9]{1,16}$")
 
 
 def _reported_os(websocket: WebSocket) -> str | None:
-    """The agent's OS from its connect header (#189), or None when absent
+    """The agent's OS from its connect header, or None when absent
     (an agent older than 0.5.1) or not a plain GOOS name."""
     value = websocket.headers.get(AGENT_OS_HEADER, "").strip().lower()
     return value if _AGENT_OS_RE.match(value) else None
@@ -67,7 +70,7 @@ _AGENT_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$")
 
 
 def _reported_version(websocket: WebSocket) -> str | None:
-    """The agent's version from its connect header (#215), or None when
+    """The agent's version from its connect header, or None when
     absent (an agent older than 0.6) or not a plain version string."""
     value = websocket.headers.get(AGENT_VERSION_HEADER, "").strip()
     return value if _AGENT_VERSION_RE.match(value) else None
@@ -79,7 +82,7 @@ _MAX_AGENT_FEATURES = 16
 
 
 def _reported_features(websocket: WebSocket) -> frozenset[str]:
-    """What the agent says it can do (#382, #249), from its connect header:
+    """What the agent says it can do, from its connect header:
     a comma-separated list such as `redaction/1`. Empty when absent (an
     agent older than 0.7); anything that isn't a plain `name/version` is
     ignored, so a feature is only ever used when it was announced as one."""
@@ -156,7 +159,7 @@ def _record_connection(session: Session, source: Source, reported: _Reported) ->
         )
         source.agent_features = agent_features
     session.add(source)
-    # An upgrade from the portal (#319) ends with the agent coming back:
+    # An upgrade from the portal ends with the agent coming back:
     # with the new version, it worked. Committed with the version.
     try:
         agent_connected(session, source_id, reported.version)
@@ -217,7 +220,16 @@ async def agent_connect(websocket: WebSocket, session: Session = Depends(get_ses
     the event loop: waiting there for a pooled connection, up to the pool
     timeout when the pool is full, would stop every request, WebSocket and
     agent keepalive the loop serves, and agents missing their keepalive
-    would reconnect and wait the same way."""
+    would reconnect and wait the same way.
+
+    While maintenance is on (app/maintenance.py), manual or upgrade, the
+    handshake is refused with 1013 (try again later) before anything is
+    read or written, and a connection made before it was turned on is
+    closed the same way within a second; the agent reconnects on its own
+    once it is off."""
+    if await asyncio.to_thread(maintenance.state.is_active):
+        await websocket.close(code=status.WS_1013_TRY_AGAIN_LATER, reason=_MAINTENANCE_REASON)
+        return
     token = _bearer(websocket.headers.get("authorization", ""))
     source = await asyncio.to_thread(_authorize, session, token)
     if source is None:
@@ -273,7 +285,7 @@ async def agent_connect(websocket: WebSocket, session: Session = Depends(get_ses
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
-    # The receive loop and the keepalive (#333) run side by side: when the
+    # The receive loop and the keepalive run side by side: when the
     # agent goes silent the keepalive ends first, and the socket is closed
     # here rather than left to a TCP timeout that may never come.
     receiving = asyncio.create_task(_receive(websocket, registry, bind, source_id))
@@ -285,10 +297,24 @@ async def agent_connect(websocket: WebSocket, session: Session = Depends(get_ses
             dead_after=registry_module.AGENT_DEAD_AFTER_SECONDS,
         )
     )
+    in_maintenance = asyncio.create_task(_until_maintenance())
     try:
-        done, _ = await asyncio.wait({receiving, watching}, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(
+            {receiving, watching, in_maintenance}, return_when=asyncio.FIRST_COMPLETED
+        )
         if receiving in done:
             receiving.result()  # anything but a disconnect is raised as before
+        elif in_maintenance in done:
+            receiving.cancel()
+            try:
+                await asyncio.wait_for(
+                    websocket.close(
+                        code=status.WS_1013_TRY_AGAIN_LATER, reason=_MAINTENANCE_REASON
+                    ),
+                    timeout=5,
+                )
+            except Exception as exc:  # noqa: BLE001 - it is being dropped anyway
+                logger.debug("agent.maintenance_close_failed", source_id=source_id, error=str(exc))
         elif watching.result():
             receiving.cancel()
             try:
@@ -303,7 +329,15 @@ async def agent_connect(websocket: WebSocket, session: Session = Depends(get_ses
     finally:
         receiving.cancel()
         watching.cancel()
+        in_maintenance.cancel()
         registry.unregister(source_id, websocket)
+
+
+async def _until_maintenance() -> None:
+    """Returns once maintenance is on, checked every second (the marker is
+    read at most that often)."""
+    while not await asyncio.to_thread(maintenance.state.is_active):
+        await asyncio.sleep(maintenance.CHECK_SECONDS)
 
 
 async def _receive(websocket: WebSocket, registry: AgentRegistry, bind, source_id: int) -> None:
@@ -316,14 +350,14 @@ async def _receive(websocket: WebSocket, registry: AgentRegistry, bind, source_i
             kind = message.get("type")
             if kind == "fetch_chunk":
                 # Awaited before reading on, so the file is written as it
-                # arrives and a slow disk slows the agent down (#205).
+                # arrives and a slow disk slows the agent down.
                 await registry.receive_chunk(source_id, message, websocket)
             elif kind == "archive_member":
-                # The start of the next member of a fetch_archive (#382,
-                # #249), in order with its chunks.
+                # The start of the next member of a fetch_archive,
+                # in order with its chunks.
                 await registry.receive_archive_member(source_id, message, websocket)
             elif kind in ("upgrade_progress", "upgrade_failed"):
-                # An accepted upgrade's progress (#319), from the current
+                # An accepted upgrade's progress, from the current
                 # connection only, written to its attempt off the loop.
                 if registry.is_current(source_id, websocket):
                     await asyncio.to_thread(on_agent_message, bind, source_id, message)
@@ -358,7 +392,7 @@ def _closed_by_server(exc: RuntimeError) -> bool:
 
 @router.get("/agent/binaries/{name}")
 def agent_binary(name: str, request: Request, session: Session = Depends(get_session)):
-    """The agent binaries bundled with this server (#319), for agents that
+    """The agent binaries bundled with this server, for agents that
     upgrade from the portal on a host without internet access: the
     release's SHA256SUMS, its signature, and the binaries of this server's
     version, nothing else. Only with an enabled agent source's token. The

@@ -1,5 +1,5 @@
 /** Turns a failed open/reload/compare response into a message that says
- * *why* (#160) -- the backend already sends a reason (`detail`, a string or
+ * *why* -- the backend already sends a reason (`detail`, a string or
  * a `{message, error_code, ...}` object), the viewer used to discard it and
  * show "Failed to open x". */
 
@@ -7,7 +7,7 @@ export interface FetchProblem {
   message: string
   /** Worth offering a "Try again" button: the cause may be transient. */
   retryable: boolean
-  /** The path isn't there to read (#272): gone from the source or hidden
+  /** The path isn't there to read: gone from the source or hidden
    * by its rules, which the server answers alike. */
   missing?: boolean
 }
@@ -65,13 +65,13 @@ export function describeFetchFailure(status: number, body: ErrorBody | null, nam
         retryable: !isPermanentConflict(status, body),
       }
     case 503:
-      // The server's limits (#344): busy, try again in a few seconds.
+      // The server's limits: busy, try again in a few seconds.
       return {
         message: `${name}: ${serverMessage ?? 'PerchTail is busy right now. Try again in a few seconds.'}`,
         retryable: true,
       }
     case 507:
-      // Scratch or its disk is full (#345): retrying soon won't help.
+      // Scratch or its disk is full: retrying soon won't help.
       return {
         message: `${name}: ${serverMessage ?? "the server is out of space for this file right now."}`,
         retryable: false,

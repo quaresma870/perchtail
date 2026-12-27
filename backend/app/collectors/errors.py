@@ -1,7 +1,7 @@
 """Turns each protocol library's exceptions into the SourceError types in
 collectors/base.py, so a permission problem, a missing file, a locked file
 or an unreachable host is answered with its own status and a message
-anyone can act on -- instead of a bare 500 (#170). Applied once, in the
+anyone can act on -- instead of a bare 500. Applied once, in the
 connector registry, around every list/fetch call."""
 
 import errno
@@ -22,10 +22,12 @@ from app.collectors.base import (
     SourceAuthError,
     SourceError,
     SourceHostKeyError,
+    SourceInvalidNameError,
     SourceLockedError,
     SourceMemberUnreadableError,
     SourceNotAFileError,
     SourceNotFoundError,
+    SourcePathTooLongError,
     SourcePermissionError,
     SourceTLSError,
     SourceUnreachableError,
@@ -45,6 +47,10 @@ _NT_ACCESS_DENIED = 0xC0000022
 _NT_SHARING_VIOLATION = 0xC0000043
 _NT_LOGON_FAILURE = 0xC000006D
 _NT_FILE_IS_A_DIRECTORY = 0xC00000BA
+_NT_OBJECT_NAME_INVALID = 0xC0000033
+_NT_DELETE_PENDING = 0xC0000056
+_NT_STOPPED_ON_SYMLINK = 0x8000002D
+_NT_NAME_TOO_LONG = 0xC0000106
 
 
 # OpenSSL's X509_V_ERR_* codes, as ssl.SSLCertVerificationError.verify_code.
@@ -115,6 +121,12 @@ def _common(exc: BaseException) -> SourceError | None:
         isinstance(exc, OSError) and exc.errno == errno.EISDIR
     ):
         return SourceNotAFileError(text)
+    # A path too long for the file system (path_too_long), or a link that
+    # loops (invalid_name).
+    if isinstance(exc, OSError) and exc.errno == errno.ENAMETOOLONG:
+        return SourcePathTooLongError(text)
+    if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
+        return SourceInvalidNameError(text)
     if isinstance(exc, FileNotFoundError | NotADirectoryError):
         return SourceNotFoundError(text)
     if isinstance(exc, OSError) and exc.errno in (errno.ENOENT, errno.ENOTDIR):
@@ -162,14 +174,28 @@ def translate_ssh(exc: BaseException) -> SourceError | None:
     return None
 
 
-def translate_smb(exc: BaseException) -> SourceError | None:
+def translate_smb(exc: BaseException) -> SourceError | PathOutsideBaseError | None:
     from smbprotocol import exceptions as smb_exc
 
     text = str(exc)
     if isinstance(exc, smb_exc.LogonFailure | smb_exc.SMBAuthenticationError):
         return SourceAuthError(text)
+    # A symlink on the way that smbprotocol couldn't follow within the share,
+    # or one the server stopped on: 404, audited as link_target_hidden, like
+    # any link the connector refuses.
+    if isinstance(exc, smb_exc.SMBLinkRedirectionError):
+        return LinkTargetHiddenError(text)
     status = getattr(exc, "ntstatus", None)
-    if status in (_NT_OBJECT_NAME_NOT_FOUND, _NT_OBJECT_PATH_NOT_FOUND):
+    if status is None and isinstance(exc, smb_exc.SMBResponseException):
+        status = exc.status
+    if status == _NT_STOPPED_ON_SYMLINK:
+        return LinkTargetHiddenError(text)
+    # A file being deleted (STATUS_DELETE_PENDING) can't be read: not found.
+    if status in (
+        _NT_OBJECT_NAME_NOT_FOUND,
+        _NT_OBJECT_PATH_NOT_FOUND,
+        _NT_DELETE_PENDING,
+    ):
         return SourceNotFoundError(text)
     if status == _NT_BAD_NETWORK_NAME:
         return SourceNotFoundError(
@@ -179,6 +205,12 @@ def translate_smb(exc: BaseException) -> SourceError | None:
         )
     if status == _NT_FILE_IS_A_DIRECTORY:
         return SourceNotAFileError(text)
+    # A name the server can't take: the same 404 as a missing path, audited
+    # as invalid_name; a whole path too long for it, as path_too_long.
+    if status == _NT_OBJECT_NAME_INVALID:
+        return SourceInvalidNameError(text)
+    if status == _NT_NAME_TOO_LONG:
+        return SourcePathTooLongError(text)
     if status == _NT_ACCESS_DENIED:
         return SourcePermissionError(text)
     if status == _NT_SHARING_VIOLATION:
@@ -200,6 +232,21 @@ def _from_powershell_text(text: str) -> SourceError | None:
         return SourcePermissionError(text)
     if "cannot find path" in lowered or "does not exist" in lowered:
         return SourceNotFoundError(text)
+    # A whole path too long: cmd.exe refusing a command line over its limit
+    # (collectors/winrm.py refuses most of them before sending,
+    # _require_command_fits), Windows' ERROR_FILENAME_EXCED_RANGE, or
+    # PowerShell's PathTooLongException, told by its type name (in
+    # CategoryInfo or FullyQualifiedErrorId, the same in every language),
+    # else by .NET Framework's or .NET's own message. Answered as a path
+    # that isn't there, audited as path_too_long.
+    if (
+        "command line is too long" in lowered
+        or "the filename or extension is too long" in lowered
+        or "pathtoolongexception" in lowered
+        or "the specified path, file name, or both are too long" in lowered
+        or "or a component of the specified path is too long" in lowered
+    ):
+        return SourcePathTooLongError(text)
     return None
 
 
@@ -209,7 +256,7 @@ def translate_winrm(exc: BaseException) -> SourceError | None:
     from winrm import exceptions as winrm_exc
 
     text = str(exc)
-    # PSRP, for a source behind a JEA endpoint (#169).
+    # PSRP, for a source behind a JEA endpoint.
     if isinstance(exc, psrp_exc.AuthenticationError):
         return SourceAuthError(text)
     if isinstance(exc, psrp_exc.WinRMTransportError) and exc.code == 401:
@@ -297,18 +344,37 @@ def translate_agent(exc: BaseException) -> SourceError | PathOutsideBaseError | 
             # target as a folder first.
             return SourceNotAFileError(text)
         lowered = text.lower()
+        # A path too long for the host's file system, or a link that loops:
+        # by its code since the agent that sends path_too_long and
+        # invalid_name, by its text before.
+        if exc.code == "path_too_long" or any(
+            phrase in lowered
+            for phrase in ("file name too long", "filename or extension is too long")
+        ):
+            return SourcePathTooLongError(text)
+        if exc.code == "invalid_name" or "too many levels of symbolic links" in lowered:
+            return SourceInvalidNameError(text)
+        # An older Windows agent's ERROR_INVALID_NAME on the path asked for
+        # ("openat x: ..."); on its base path ("open C:\..."), it is a wrong
+        # configuration and stays an error.
+        if (
+            exc.code is None
+            and lowered.startswith("openat ")
+            and lowered.endswith("volume label syntax is incorrect.")
+        ):
+            return SourceInvalidNameError(text)
         # Go's os.Root refuses a path through a symlink that leaves the base
         # ("openat x: path escapes from parent"), and the agent refuses
         # non-canonical paths itself: answered as 404, the same as a link
         # leaving the base path over SSH, rather than 502.
         if "path escapes from parent" in lowered or lowered.startswith("unsafe path"):
             return PathOutsideBaseError(text)
-        # A list on a file (#206): "not a directory", or on Windows "The
+        # A list on a file: "not a directory", or on Windows "The
         # directory name is invalid."
         if "not a directory" in lowered or "directory name is invalid" in lowered:
             return SourceNotFoundError(text)
         # Windows agents say "The system cannot find the file (path)
-        # specified." (#272).
+        # specified.".
         if any(
             phrase in lowered
             for phrase in ("not exist", "no such file", "not found", "cannot find the")
@@ -324,7 +390,7 @@ def translate_local(exc: BaseException) -> SourceError | None:
     return _common(exc)
 
 
-# ScratchFullError (#345): refused before anything reached the source.
+# ScratchFullError: refused before anything reached the source.
 # RemoteFileChangedError: a ranged read found the file changed under it
 # (collectors/ranged.py), answered by the archive routes.
 _PASS_THROUGH = (
@@ -339,7 +405,7 @@ _PASS_THROUGH = (
 
 @contextmanager
 def tracked(source) -> Iterator[None]:
-    """Records the source's reachability from a real operation (#276): ok
+    """Records the source's reachability from a real operation: ok
     when it worked, failing for an error about reaching the source; an
     error about one file changes nothing. Re-raises whatever it sees."""
     from app import source_status
@@ -399,7 +465,7 @@ class TranslatingConnector:
     def __getattr__(self, name: str):
         return getattr(self._module, name)
 
-    # A source with several roots (#161) is mapped here, once, so every
+    # A source with several roots is mapped here, once, so every
     # caller (browse, open, download, ZIP, search, alerts) sees the same
     # virtual `label/...` tree.
 
@@ -440,7 +506,7 @@ class TranslatingConnector:
     def read_range(
         self, source, relative_path: str, offset: int, length: int, head: int = 0, *, rules=None
     ):
-        """Incremental follow (#254): a RangeRead (collectors/base.py)."""
+        """Incremental follow: a RangeRead (collectors/base.py)."""
         with tracked(source), translated(self._translate):
             target, path, label = self._split(source, relative_path)
             link = self._link_kwargs(source, rules, label)
@@ -448,7 +514,7 @@ class TranslatingConnector:
 
     def call(self, name: str, source, *args, rules=None, **kwargs):
         """One of the collector's own functions that take the source first
-        (the agent's redacted commands, #382, #249), with its errors
+        (the agent's redacted commands), with its errors
         translated and the source's reachability tracked like the calls
         above. Single-root sources only (push agents). `rules`, for one that
         reads content, are the source's visibility rules: through a link, it

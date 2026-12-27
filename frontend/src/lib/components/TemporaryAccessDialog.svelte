@@ -1,5 +1,5 @@
 <script lang="ts">
-  // "Grant temporary access" (#247): to a user or a group, on a customer,
+  // "Grant temporary access": to a user or a group, on a customer,
   // folder or source, with capabilities, until a time picked in the
   // browser's time zone and sent in UTC, and a reason.
   import { createEventDispatcher, onMount } from 'svelte'

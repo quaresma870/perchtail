@@ -3,7 +3,15 @@
   import SortableHeader from '../lib/components/SortableHeader.svelte'
   import { nextSort, type SortState } from '../lib/table-view'
   import { api, ApiError } from '../lib/api'
-  import { detailPairs, formatAuditTime, targetHref, targetTypeLabel } from '../lib/audit-format'
+  import {
+    auditExportUrl,
+    auditFilterParams,
+    detailPairs,
+    formatAuditTime,
+    targetHref,
+    targetTypeLabel,
+    type AuditFilters,
+  } from '../lib/audit-format'
   import { currentUser } from '../lib/auth'
   import AuditLogSettingsBlock from '../lib/components/AuditLogSettingsBlock.svelte'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
@@ -30,11 +38,11 @@
   // GET /audit/filters), not a hardcoded action/type list -- new action
   // namespaces show up here automatically as they're written, same
   // "never a guess that goes stale" reasoning as Search's source-name
-  // matching (docs/design-decisions.md, "Audit log").
+  // matching.
   let filterOptions: AuditLogFilterOptions = { actions: [], target_types: [], targets: {} }
   let selectedTargetTypes = new Set<string>()
   let selectedActions = new Set<string>()
-  // Click a column header to sort by it (#358); the server sorts, so every
+  // Click a column header to sort by it; the server sorts, so every
   // matching entry is in order, not just this page. Newest first by default.
   let sort: SortState = { key: 'time', dir: 'desc' }
 
@@ -60,19 +68,37 @@
   $: isSuperAdmin = $currentUser?.is_super_admin ?? false
   $: raceBreakText = `${integrity.race_break_count} ${integrity.race_break_count === 1 ? 'break matches' : 'breaks match'}`
 
+  function filters(): AuditFilters {
+    return {
+      targetTypes: selectedTargetTypes,
+      targets: selectedTargets,
+      actions: selectedActions,
+      since,
+      until,
+    }
+  }
+
   function buildQuery(): string {
-    const params = new URLSearchParams()
+    const params = auditFilterParams(filters())
     params.set('limit', String(PAGE_SIZE))
     params.set('offset', String(offset))
     params.set('sort', sort.key)
     params.set('order', sort.dir)
-    for (const t of selectedTargetTypes) params.append('target_type', t)
-    for (const t of selectedTargets) params.append('target', t)
-    for (const a of selectedActions) params.append('action', a)
-    if (since) params.set('since', new Date(since).toISOString())
-    if (until) params.set('until', new Date(until).toISOString())
     return params.toString()
   }
+
+  // The export takes the filters on screen, never the sorting or the page.
+  // Plain links, so the browser downloads it with the session cookie, under
+  // the name the server gives it.
+  $: exportFilters = {
+    targetTypes: selectedTargetTypes,
+    targets: selectedTargets,
+    actions: selectedActions,
+    since,
+    until,
+  }
+  $: csvExportUrl = auditExportUrl('csv', exportFilters)
+  $: jsonlExportUrl = auditExportUrl('jsonl', exportFilters)
 
   async function load() {
     loading = true
@@ -122,7 +148,7 @@
       title: 'Record known breaks',
       message:
         `Record the ${integrity.race_break_count} ${integrity.race_break_count === 1 ? 'break' : 'breaks'} ` +
-        'from the #213 race as known? Verification will then accept ' +
+        'from the race of concurrent writes before 0.5.2 as known? Verification will then accept ' +
         'exactly these rows. Any other break is still reported as tampering. This is ' +
         'itself written to the audit log.',
       confirmLabel: 'Record as known',
@@ -139,7 +165,7 @@
     }
   }
 
-  // One dropdown per target type (#358): "Every <type>" filters on the
+  // One dropdown per target type: "Every <type>" filters on the
   // whole type, the other options on single targets ("source:5").
   let selectedTargets = new Set<string>()
   const EVERY = '*'
@@ -251,13 +277,13 @@
         ⚠ Tampering detected: the audit log's hash chain breaks at row {integrity.broken_row_id}.
         Everything from that row onward can no longer be trusted as an unaltered record.
         {#if integrity.race_break_count > 0}
-          Separately, {raceBreakText} the #213 race (concurrent writes before 0.5.2).
+          Separately, {raceBreakText} the race of concurrent writes before 0.5.2.
         {/if}
       </span>
     {:else if integrity.status === 'race_breaks'}
       <span class="integrity-text">
-        ⚠ {raceBreakText} the #213 race, starting at row {integrity.broken_row_id}: concurrent
-        audit writes before 0.5.2 forked the chain. These rows were written by PerchTail itself, so
+        ⚠ {raceBreakText} the race of concurrent writes before 0.5.2, starting at row {integrity.broken_row_id}: concurrent
+        audit writes forked the chain. These rows were written by PerchTail itself, so
         this isn't tampering, but verification can't accept them until a super admin records them
         as known.
       </span>
@@ -267,7 +293,7 @@
         {integrity.last_checked_at ? formatTimestamp(integrity.last_checked_at) : 'unknown'}.
         {#if integrity.known_break_count > 0}
           {integrity.known_break_count} known
-          {integrity.known_break_count === 1 ? 'break' : 'breaks'} from the #213 race recorded{integrity.known_breaks_recorded_at
+          {integrity.known_break_count === 1 ? 'break' : 'breaks'} from the race of concurrent writes before 0.5.2 recorded{integrity.known_breaks_recorded_at
             ? ` on ${formatTimestamp(integrity.known_breaks_recorded_at)}`
             : ''}.
         {/if}
@@ -344,6 +370,11 @@
     </div>
 
     <button type="button" class="btn btn-ghost" on:click={clearFilters}>Clear filters</button>
+
+    <div class="exports" role="group" aria-label="Export">
+      <a class="btn btn-ghost" href={csvExportUrl} download>Export CSV</a>
+      <a class="btn btn-ghost" href={jsonlExportUrl} download>Export JSON Lines</a>
+    </div>
   </div>
 
   {#if error}
@@ -448,7 +479,7 @@
 </SettingsLayout>
 
 <style>
-  /* The page and its table use the whole width (#358). */
+  /* The page and its table use the whole width. */
   .page {
     padding: 1.75rem 2rem;
     display: flex;
@@ -500,6 +531,11 @@
     align-items: flex-end;
     gap: 1.5rem;
     padding: 1.1rem 1.5rem;
+  }
+  .exports {
+    display: flex;
+    gap: 0.5rem;
+    margin-left: auto;
   }
   .filter-group {
     display: flex;

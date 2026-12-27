@@ -18,7 +18,7 @@
   let saving = false
   let error = ''
 
-  // Explorer (#272, #273).
+  // Explorer.
   let connectionsViewDefault: 'list' | 'tree' = 'list'
   let connectionsViewSwitchable = true
   let explorerSortDefault: ExplorerSort = 'name_asc'
@@ -27,7 +27,7 @@
   let refreshSaved = 30
   let refreshError = ''
 
-  // Server-side limits (#344, #347), saved together with one button.
+  // Server-side limits, saved together with one button.
   let savedLimits: LimitFields | null = null
   let limitsDraft: LimitFields | null = null
   let limitsSaving = false

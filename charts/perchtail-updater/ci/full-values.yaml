@@ -1,0 +1,16 @@
+# Every optional part turned on, for `helm template | kubeconform` in CI.
+perchtail:
+  release: perchtail
+image:
+  digest: sha256:1cbee9306b308bdcbfb1cd4a5e2caa6dee3da74663f17228b0eae6a34ed74bf2
+  pullSecrets:
+    - name: mirror
+token:
+  existingSecret: perchtail-updater-token
+gitops: true
+readyTimeout: 30
+persistence:
+  storageClass: local-ssd
+extraEnv:
+  - name: LOG_LEVEL
+    value: DEBUG

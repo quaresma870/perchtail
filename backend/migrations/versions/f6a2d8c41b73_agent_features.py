@@ -4,7 +4,7 @@ Revision ID: f6a2d8c41b73
 Revises: b2e7c4a19f53
 Create Date: 2026-11-15 18:00:00.000000
 
-What an agent says it can do on connect (#382, #249: "redaction/1" when it
+What an agent says it can do on connect ("redaction/1" when it
 redacts on its host), so the UI can tell an agent that doesn't redact on the
 host even while it's offline. Null for existing sources until their agent
 reconnects. Adding a nullable column doesn't rebuild the table; going down

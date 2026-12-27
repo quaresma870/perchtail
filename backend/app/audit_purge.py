@@ -10,7 +10,7 @@ from app.timeutils import utc_iso, utcnow
 
 logger = get_logger(__name__)
 
-# Rows deleted per transaction (#346).
+# Rows deleted per transaction.
 CHUNK_SIZE = 5000
 
 
@@ -77,7 +77,7 @@ def run_audit_purge_sweep() -> None:
 
 def _purge_chunk(engine, last_id: int, retention_days: int) -> int:
     """Deletes the oldest CHUNK_SIZE rows with an id up to `last_id` in one
-    short transaction (#346), so the purge never holds SQLite's write lock
+    short transaction, so the purge never holds SQLite's write lock
     for long, and returns how many went.
 
     The chain anchor advances to the newest row of the chunk *before* it

@@ -1,6 +1,6 @@
 # Bulk import and export
 
-**Settings → Import / export** (super admins only) creates and updates customers, folders, sources and rules from one YAML file, and exports the configuration in the same format. Start from the [template](examples/perchtail-import.example.yaml) (**Download template**, **Start from template**); **Export current configuration** downloads what PerchTail has now.
+**Settings → Import / export** (super admins only) creates and updates customers, folders, sources and rules, and creates notification channels, from one YAML file, and exports the configuration in the same format. Start from the [template](examples/perchtail-import.example.yaml) (**Download template**, **Start from template**); **Export current configuration** downloads what PerchTail has now.
 
 ## How an import works
 
@@ -8,7 +8,7 @@
 2. Type credentials for SSH, SMB or WinRM sources that have none, or set them later.
 3. **Apply**: one transaction, all changes or none.
 
-An import is **idempotent** (credentials in the file are set again, see [Credentials](#credentials)) and **additive**: nothing is ever deleted. At most 1 MB and 5000 sources per file.
+An import is **idempotent** (credentials in the file are set again, see [Credentials](#credentials)) and **additive**: nothing is ever deleted. At most 1 MB, 5000 sources and 5000 folders per file, with folders nested at most 32 levels deep. YAML aliases (`*name`) aren't accepted: the preview names the line of the first one as a problem, so write repeated parts out.
 
 Matching is by name: a customer by name; a folder by name under the same parent of the same customer; a source by name within its customer, in any folder (a different folder in the file moves it), or among sources with no customer. An existing source's protocol can't change.
 
@@ -24,6 +24,7 @@ customers:
         sources: [...]
     sources: [...]            # sources directly under the customer
 sources: [...]                # sources with no customer
+notification_channels: [...]  # see Notification channels
 ```
 
 A source:
@@ -73,6 +74,23 @@ redaction_disable:
 
 Unknown keys (a typo like `base_pth`) are problems, never ignored.
 
+## Notification channels
+
+The export lists every user's [notification channels](admin-guide.md#notification-channels) but the system ones, without what makes them send: never a URL, never a recipient.
+
+```yaml
+notification_channels:
+  - name: ops hook
+    owner: ana              # the owner's username
+    kind: webhook           # webhook, email or slack
+  - name: team mail
+    owner: ana
+    kind: email
+    include_lines: true     # include_names, include_lines: false when left out; a webhook always sends both
+```
+
+On import, a channel is matched by its owner and name and left as it is when it exists. Otherwise it is created for that owner, turned off, with no URL or recipient and on no alert: its owner gives it a URL or recipients and turns it on in **Settings → Notifications**. A `url`, `recipients` or any other key is refused, and so is an owner who isn't a user. An owner already at 100 channels gets no more.
+
 ## Credentials
 
 Credentials are **never exported**; re-importing an export keeps them. A source's credential comes from, in order:
@@ -87,8 +105,8 @@ A given credential always replaces the saved one (**credential replaced**, or **
 
 - Push-agent enrollment tokens: generate them after importing.
 - A WinRM source's **JEA endpoint**: kept on existing sources; a new one uses WinRS until you set it. Set it again after copying to another instance ([read-only JEA endpoint](examples/jea/README.md)).
-- Roles, grants, users, SSO, system settings, severity indicators and alerts.
+- Roles, grants, users, SSO, system settings, severity indicators and alerts; notification channels' URLs and recipients.
 
 ## Audit
 
-Each customer, folder and source created or changed gets an audit entry with `"via": "import"`, plus one `config.import` with the totals. Exports: `config.export`.
+Each customer, folder, source and notification channel created or changed gets an audit entry with `"via": "import"`, plus one `config.import` with the totals. Exports: `config.export`.

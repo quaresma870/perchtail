@@ -14,7 +14,7 @@
     saveSystemSettings,
     type PolicyFields,
   } from '../lib/system-settings-page'
-  import type { SystemSettings, TemporaryAccess } from '../lib/types'
+  import type { SessionLimitAction, SystemSettings, TemporaryAccess } from '../lib/types'
 
   let saving = false
   let error = ''
@@ -24,7 +24,7 @@
   let requireMfa = false
   const REQUIRE_MFA_LOCKED_HINT = 'Only a super admin can change it.'
   $: requireMfaLocked = !$currentUser?.is_super_admin
-  // Password recovery by email (#244): super admins only, and only while
+  // Password recovery by email: super admins only, and only while
   // email is set up and on and PUBLIC_BASE_URL is https (the server says why
   // not in password_reset_unavailable).
   let passwordResetEnabled = false
@@ -34,7 +34,7 @@
   let passwordResetError = ''
   $: passwordResetLocked = !$currentUser?.is_super_admin
 
-  // Password policy (#245), saved together with one button.
+  // Password policy, saved together with one button.
   let savedPolicy: PolicyFields | null = null
   let policyDraft: PolicyFields | null = null
   let policySaving = false
@@ -47,12 +47,32 @@
   let idleInput = '60'
   let idleError = ''
   let endedMessage = ''
+  // How long a session lasts from its sign-in (1 to 720 hours):
+  // SESSION_TTL_HOURS until a value is saved here. Only a super admin can
+  // lengthen it; shortening it shortens the running sessions too.
+  let lifetimeSaved = 12
+  let lifetimeInput = '12'
+  let lifetimeSource: SystemSettings['session_lifetime_source'] = 'environment'
+  let lifetimeError = ''
+  // The most sessions per user (0 = no limit, up to 100) and what a sign-in
+  // past it does. Only a super admin can loosen either.
+  let maxSessionsSaved = 0
+  let maxSessionsInput = '0'
+  let limitActionSaved: SessionLimitAction = 'end_oldest'
+  let limitAction: SessionLimitAction = 'end_oldest'
+  let limitError = ''
+  // The sign-in banner: plain text, super admins only.
+  let bannerSaved = ''
+  let bannerInput = ''
+  let bannerError = ''
+  const BANNER_MAX = 2000
+  $: bannerLocked = !$currentUser?.is_super_admin
   // Words no password may contain, one per line.
   let wordsSaved = ''
   let wordsInput = ''
   let wordsError = ''
 
-  // Temporary access (#247): whether it can be given, a super admin's call
+  // Temporary access: whether it can be given, a super admin's call
   // both ways, and the longest an admin may give (1 to 2160 hours). Turning
   // it off with temporary access running asks which of it to revoke at once.
   let temporaryEnabled = false
@@ -139,6 +159,7 @@
     applyTemporary(settings)
     idleSaved = settings.session_idle_minutes
     idleInput = String(settings.session_idle_minutes)
+    applySessions(settings)
     wordsSaved = settings.password_context_words.join('\n')
     wordsInput = wordsSaved
     requireMfa = settings.require_mfa_local_accounts
@@ -208,6 +229,80 @@
       idleInput = String(idleSaved)
     } catch (err) {
       idleError = failureText(err, 'Failed to update the session timeout')
+    } finally {
+      saving = false
+    }
+  }
+
+  // Each save takes back only its own fields, so what is being typed in
+  // another field isn't lost.
+  function applyLifetime(settings: SystemSettings) {
+    lifetimeSaved = settings.session_lifetime_hours
+    lifetimeInput = String(settings.session_lifetime_hours)
+    lifetimeSource = settings.session_lifetime_source
+  }
+
+  function applyLimit(settings: SystemSettings) {
+    maxSessionsSaved = settings.session_max_per_user
+    maxSessionsInput = String(settings.session_max_per_user)
+    limitActionSaved = settings.session_limit_action
+    limitAction = settings.session_limit_action
+  }
+
+  function applyBanner(settings: SystemSettings) {
+    bannerSaved = settings.signin_banner_text
+    bannerInput = settings.signin_banner_text
+  }
+
+  function applySessions(settings: SystemSettings) {
+    applyLifetime(settings)
+    applyLimit(settings)
+    applyBanner(settings)
+  }
+
+  async function saveLifetime() {
+    const parsed = Number(lifetimeInput)
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 720) {
+      lifetimeError = 'Enter a whole number of hours from 1 to 720.'
+      return
+    }
+    lifetimeError = ''
+    saving = true
+    try {
+      applyLifetime(await saveSystemSettings({ session_lifetime_hours: parsed }))
+    } catch (err) {
+      lifetimeError = failureText(err, 'Failed to update how long sessions last')
+    } finally {
+      saving = false
+    }
+  }
+
+  async function saveLimit() {
+    const parsed = Number(maxSessionsInput)
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 100) {
+      limitError = 'Enter 0 for no limit, or a whole number of sessions from 1 to 100.'
+      return
+    }
+    limitError = ''
+    saving = true
+    try {
+      applyLimit(
+        await saveSystemSettings({ session_max_per_user: parsed, session_limit_action: limitAction }),
+      )
+    } catch (err) {
+      limitError = failureText(err, 'Failed to update the most sessions per user')
+    } finally {
+      saving = false
+    }
+  }
+
+  async function saveBanner() {
+    bannerError = ''
+    saving = true
+    try {
+      applyBanner(await saveSystemSettings({ signin_banner_text: bannerInput }))
+    } catch (err) {
+      bannerError = failureText(err, 'Failed to update the sign-in banner')
     } finally {
       saving = false
     }
@@ -300,6 +395,83 @@
         </button>
       </div>
     </div>
+    <div class="setting-row column">
+      <div>
+        <div class="setting-name">Sessions last</div>
+        <p class="hint">
+          From sign-in, whatever the activity, 1 to 720 hours.
+          {#if lifetimeSource === 'environment'}
+            Until a value is saved here, SESSION_TTL_HOURS decides it.
+          {/if}
+          Shortening it also shortens the sessions already open. Only a super admin can lengthen it.
+        </p>
+      </div>
+      {#if lifetimeError}
+        <p class="error">{lifetimeError}</p>
+      {/if}
+      <div class="interval-row">
+        <input
+          class="input interval-input"
+          type="number"
+          min="1"
+          max="720"
+          step="1"
+          aria-label="Sessions last, in hours"
+          bind:value={lifetimeInput}
+        />
+        <span class="hint">hours</span>
+        <button
+          type="button"
+          class="btn btn-ghost"
+          on:click={saveLifetime}
+          disabled={saving ||
+            (Number(lifetimeInput) === lifetimeSaved && lifetimeSource === 'setting')}
+        >
+          Save
+        </button>
+      </div>
+    </div>
+    <div class="setting-row column">
+      <div>
+        <div class="setting-name">Most sessions per user</div>
+        <p class="hint">
+          How many sessions one account may have at once, on every device; 0 for no limit, up to
+          100. Lowering it doesn't end the sessions already open. Only a super admin can raise it,
+          turn it off, or have the oldest session end instead of refusing.
+        </p>
+      </div>
+      {#if limitError}
+        <p class="error">{limitError}</p>
+      {/if}
+      <div class="interval-row">
+        <input
+          class="input interval-input"
+          type="number"
+          min="0"
+          max="100"
+          step="1"
+          aria-label="Most sessions per user"
+          bind:value={maxSessionsInput}
+        />
+        <span class="hint">sessions</span>
+      </div>
+      <label class="limit-action">
+        At the most, a new sign-in
+        <select class="input" bind:value={limitAction}>
+          <option value="end_oldest">ends the session used longest ago</option>
+          <option value="refuse">is refused</option>
+        </select>
+      </label>
+      <button
+        type="button"
+        class="btn btn-ghost"
+        on:click={saveLimit}
+        disabled={saving ||
+          (Number(maxSessionsInput) === maxSessionsSaved && limitAction === limitActionSaved)}
+      >
+        Save
+      </button>
+    </div>
     {#if $currentUser?.is_super_admin}
       <div class="setting-row column">
         <div>
@@ -314,6 +486,39 @@
         </button>
       </div>
     {/if}
+  </section>
+
+  <section class="card">
+    <h2 class="section-title">Sign-in banner</h2>
+    <div class="setting-row column">
+      <div>
+        <p class="hint">
+          Shown on the sign-in page above the form, as plain text: a notice about who may use the
+          system, for example. Up to {BANNER_MAX} characters; line breaks are kept, nothing else is
+          formatted. Empty, there is no banner. Only a super admin can change it.
+        </p>
+      </div>
+      {#if bannerError}
+        <p class="error">{bannerError}</p>
+      {/if}
+      <textarea
+        class="input banner-input"
+        rows="4"
+        maxlength={BANNER_MAX}
+        aria-label="Sign-in banner"
+        bind:value={bannerInput}
+        disabled={bannerLocked}
+        title={bannerLocked ? REQUIRE_MFA_LOCKED_HINT : undefined}
+      ></textarea>
+      <button
+        type="button"
+        class="btn btn-ghost"
+        on:click={saveBanner}
+        disabled={saving || bannerLocked || bannerInput.trim() === bannerSaved}
+      >
+        Save banner
+      </button>
+    </div>
   </section>
 
   <section class="card">
@@ -652,10 +857,19 @@
   .policy-input {
     width: 7rem;
   }
-  .words-input {
+  .words-input,
+  .banner-input {
     width: 100%;
     max-width: 28rem;
     font-family: inherit;
+  }
+  .limit-action {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.86rem;
+    color: var(--text);
   }
   /* As on the page (app.css, .settings-blocks), for the popup outside it. */
   .hint {

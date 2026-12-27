@@ -1,4 +1,4 @@
-"""Copies PerchTail's tables from one database to another (#306): every
+"""Copies PerchTail's tables from one database to another: every
 table of the models (SQLModel.metadata), with the rows' own ids, in the
 caller's transactions. Used by `python -m app.migrate_database` (SQLite to
 PostgreSQL).

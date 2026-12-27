@@ -6,7 +6,7 @@ import type { MarkPattern } from './mark-highlighting'
 import { advancedFilter, filterOptions, scopes } from './explorer-scope'
 
 /** One open file in the viewer. Tabs from several sources live side by
- * side (#162), so each carries its own source -- every reload, follow,
+ * side, so each carries its own source -- every reload, follow,
  * close or download goes to `tab.sourceId`, never to "the current source". */
 export interface Tab {
   key: string
@@ -19,18 +19,17 @@ export interface Tab {
   scratchKey: string | null
   wrapEnabled: boolean
   showWhitespace: boolean
-  // Pure client-side/session state (docs/design-decisions.md, "Scope and
-  // principles": never written to the file, never persisted server-side) -- 1-indexed line numbers, sorted.
+  // Pure client-side/session state (never written to the file, never persisted server-side) -- 1-indexed line numbers, sorted.
   bookmarks: number[]
   markPatterns: MarkPattern[]
   // Display-only reformat for JSON/XML tabs; 'none' = raw content.
   format: FormatMode
   // "Follow" (tail -f) -- polled only while this tab is active.
   following: boolean
-  // The file is no longer on the source (#272): the tab keeps what it
+  // The file is no longer on the source: the tab keeps what it
   // had, marked, and Follow stops.
   missing?: boolean
-  // Incremental follow (#254): how many bytes of the file `content` holds,
+  // Incremental follow: how many bytes of the file `content` holds,
   // the server's identity of its start (from the last follow answer), and
   // whether only what was appended can be fetched ('reload': .gz files
   // and archive members reload the whole file).
@@ -39,11 +38,11 @@ export interface Tab {
   followMode: 'incremental' | 'reload'
   // Lines appended while the reader was scrolled up, for "jump to end".
   newLines: number
-  // Tail's buffer cap (#347): newlines in `content` (counted once, then
+  // Tail's buffer cap: newlines in `content` (counted once, then
   // kept up to date as Tail appends) and lines dropped from the top so far.
   newlineCount?: number
   droppedLines?: number
-  // Opened at its end only (a large file, #347): Reload reads the end
+  // Opened at its end only (a large file): Reload reads the end
   // again rather than the whole file.
   endOnly?: boolean
   // Where `content` starts in the file, in bytes of the original, for a
@@ -51,7 +50,7 @@ export interface Tab {
   // earlier" reads the window before it, and line numbers aren't the
   // file's).
   startOffset?: number
-  // Redaction (#382, #249): the server redacted the content, how many
+  // Redaction: the server redacted the content, how many
   // values it replaced in what the tab holds, and how many characters at
   // the end of `content` stand for an unfinished last line that the next
   // Follow answer sends again.
@@ -66,13 +65,13 @@ export interface ViewerState {
 }
 
 /** Kept outside the Viewer component so open tabs survive navigating to
- * Search or Settings and back (#162) -- in memory only, gone on reload,
+ * Search or Settings and back -- in memory only, gone on reload,
  * and closed on logout (closeAllTabs). Content is never persisted. */
 export const viewerState = writable<ViewerState>({ tabs: [], activeKey: null })
 
 /** Which explorer nodes are open -- machines (`source:<id>`), their folders
  * (`dir:<id>:<archive>:<path>`) and connection-tree groups -- kept like the
- * tabs, so going to Search and back doesn't collapse everything (#196).
+ * tabs, so going to Search and back doesn't collapse everything.
  * Memory only; a node reopened this way lists its folder live again. */
 export const explorerExpanded = writable<Set<string>>(new Set())
 
@@ -155,7 +154,7 @@ export function closeTabsOfHiddenSources(shown: ReadonlySet<number>): Tab[] {
 }
 
 export async function closeAllTabs(): Promise<void> {
-  // The advanced filter's scopes go with the tabs (#274).
+  // The advanced filter's scopes go with the tabs.
   scopes.set([])
   advancedFilter.set(false)
   filterOptions.set({ regex: false, matchCase: false })

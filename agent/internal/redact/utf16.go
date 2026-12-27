@@ -102,17 +102,28 @@ func units(source []byte, big bool) []uint16 {
 
 // decodeUTF16 is Python's bytes.decode("utf-16-le"/"utf-16-be", "replace")
 // to UTF-8: surrogate pairs joined, a lone surrogate and a last odd byte
-// each become U+FFFD.
+// each become U+FFFD, except that a last high surrogate and the odd byte
+// after it are one truncated character, so one U+FFFD (as Python, and the
+// WHATWG UTF-16 decoder, end such a stream).
 func decodeUTF16(source []byte, big bool) []byte {
-	runes := utf16.Decode(units(source, big))
+	codeUnits := units(source, big)
+	runes := utf16.Decode(codeUnits)
 	out := make([]byte, 0, len(source))
 	for _, r := range runes {
 		out = utf8.AppendRune(out, r)
 	}
-	if len(source)%2 == 1 {
+	if len(source)%2 == 1 && !endsWithHighSurrogate(codeUnits) {
 		out = utf8.AppendRune(out, utf8.RuneError)
 	}
 	return out
+}
+
+func endsWithHighSurrogate(codeUnits []uint16) bool {
+	if len(codeUnits) == 0 {
+		return false
+	}
+	last := codeUnits[len(codeUnits)-1]
+	return last >= 0xD800 && last <= 0xDBFF
 }
 
 // encodeUTF16 is Python's work.decode("utf-8", "replace").encode(...): each

@@ -169,7 +169,7 @@ code,
   color: var(--text);
 }
 
-/* Row actions in settings tables (#301): small outlined buttons, the
+/* Row actions in settings tables: small outlined buttons, the
    destructive ones in red. */
 .btn-sm {
   padding: 0.28rem 0.6rem;

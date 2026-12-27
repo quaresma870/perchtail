@@ -41,6 +41,11 @@ def _burn_a_verify(password: str) -> None:
         pass
 
 
+# The longest username of a new local account. An SSO account's is its
+# e-mail address, and older local accounts keep theirs.
+MAX_LOCAL_USERNAME = 40
+
+
 def create_local_user(
     session: Session,
     *,
@@ -100,7 +105,7 @@ def check_new_password(
     session: Session, user: User, new_password: str, policy: password_policy.PasswordPolicy
 ) -> None:
     """The checks a password the user picks for themselves must pass: the
-    policy (#245), not the current password, and not one the history rule
+    policy, not the current password, and not one the history rule
     remembers. Raises PasswordPolicyError; changes nothing."""
     password_policy.check_password(
         new_password, policy, user_identifiers=password_policy.user_identifiers(user)
@@ -117,7 +122,7 @@ def check_new_password(
 def change_password(session: Session, user: User, new_password: str) -> None:
     """The user's own change (also the forced one at first login or after
     expiry). Raises PasswordPolicyError, before changing anything, when the
-    password breaks the policy (#245). Doesn't commit: the caller commits
+    password breaks the policy. Doesn't commit: the caller commits
     it together with revoking the other sessions."""
     policy = password_policy.get_policy(session)
     check_new_password(session, user, new_password, policy)

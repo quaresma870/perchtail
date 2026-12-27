@@ -30,7 +30,7 @@ PerchTail keeps the last `BACKUP_KEEP` (7) manual and scheduled backups and the 
 
 **Settings → Backups and updates** → **Backups** → **Back up every**: 1 hour to a week, 0 for off. New installs: every 24 hours; installs upgraded from before 0.7.0 keep what they had (off unless set). The card lists the backups on the server. Backups are never downloadable from the web interface or API: copy them off the host yourself.
 
-A failed scheduled backup logs `backup.create_failed` and fails the `backup` job in `/monitoring/health` ([monitoring.md](monitoring.md)); the next attempt waits an hour (or the interval, if shorter).
+A failed scheduled backup logs `backup.create_failed` and fails the `backup` job in `/monitoring/health` ([monitoring.md](monitoring.md)); the next attempt waits an hour (or the interval, if shorter). The job stays failed until a scheduled backup succeeds or scheduled backups are turned off.
 
 ### Before an upgrade
 
@@ -57,11 +57,11 @@ Backups are always encrypted (AES-256-GCM, 1 MiB blocks, HKDF-SHA256 with a rand
 
 ## What the keys and the salt protect
 
-`CREDENTIAL_ENCRYPTION_KEY` and the salt (PBKDF2-HMAC-SHA256) give the key for source credentials, SSO settings, MFA secrets, alert webhook URLs and the SMTP password, the audit chain's signing key, and the key alerts and Tail use to recognise a file's start. None can be recovered from the database, nor one from the other. Passwords, MFA backup codes, agent and monitoring tokens and sessions are hashes and don't depend on them.
+`CREDENTIAL_ENCRYPTION_KEY` and the salt (PBKDF2-HMAC-SHA256) give the key for source credentials, SSO settings, MFA secrets, notification channel URLs and recipients and the SMTP password, the audit chain's signing key, and the key alerts and Tail use to recognise a file's start. None can be recovered from the database, nor one from the other. Passwords, MFA backup codes, agent and monitoring tokens and sessions are hashes and don't depend on them.
 
 | What is lost | What stops working | What still works |
 |---|---|---|
-| `CREDENTIAL_ENCRYPTION_KEY` | Sources with a stored credential (SSH, SMB, WinRM) until it's re-entered (**Settings → Sources**, or **Update credentials** on several). SSO until issuer, client ID and secret are re-entered (scopes and group claim reset). MFA users sign in only with a backup code. Alert webhooks until each URL is re-entered (alerts re-read files from the top). Email until the SMTP password is re-entered. Older audit entries fail the integrity check. Backups without `BACKUP_ENCRYPTION_KEY` can't be opened. | Local accounts without MFA, roles, customers, folders, sources and rules, push-agent and local sources, system settings, audit log content. |
+| `CREDENTIAL_ENCRYPTION_KEY` | Sources with a stored credential (SSH, SMB, WinRM) until it's re-entered (**Settings → Sources**, or **Update credentials** on several). SSO until issuer, client ID and secret are re-entered (scopes and group claim reset). MFA users sign in only with a backup code. Notification channels until each webhook or Slack URL, or each email channel's recipients, is entered again (alerts re-read files from the top). Email until the SMTP password is re-entered. Older audit entries fail the integrity check. Backups without `BACKUP_ENCRYPTION_KEY` can't be opened. | Local accounts without MFA, roles, customers, folders, sources and rules, push-agent and local sources, system settings, audit log content. |
 | The salt | The same as the key. PerchTail refuses to start while encrypted data exists (`startup.credential_salt_missing`), so you can put it back. | Backups: each holds the salt, and its encryption doesn't depend on it. Restore one, or take `credential_salt` from it. |
 | `BACKUP_ENCRYPTION_KEY` | Backups made with it. | The running installation. Set a new key and back up at once. |
 | SSH `known_hosts` | Pinning starts over: with `SSH_HOST_KEY_POLICY=tofu` keys are trusted again on next connection; with `strict`, SSH sources fail until keys are added. | Everything else. |
@@ -93,7 +93,7 @@ A restore replaces the database, salt and `known_hosts` with the backup's, with 
 - the backup's revision is unknown to this version (made by a newer PerchTail: use that version) or, on PostgreSQL, isn't this version's ([PostgreSQL](#postgresql));
 - the current `CREDENTIAL_ENCRYPTION_KEY` doesn't decrypt the credentials inside. Set the key the backup was made with; `--force` restores anyway, and every stored secret must then be re-entered (the file's own decryption and checks are never skipped).
 
-Docker:
+Docker (with `docker-compose.postgres.yml`, `.env` must name it in `COMPOSE_FILE`, [configuration.md](configuration.md#docker-compose-with-postgresql), or these commands read `docker-compose.yml`):
 
 ```bash
 docker compose stop perchtail
@@ -154,18 +154,20 @@ sudo systemd-run --pipe --wait --uid=perchtail --gid=perchtail \
 sudo systemctl start perchtail
 ```
 
-The audit chain marker `DATA_DIR/.audit-chain-started` ([audit-events.md](audit-events.md#integrity)) isn't in the backup; the restore writes it again when the backup's database has a chain. Never delete it by hand: without it, an audit log stripped of its signatures would be signed again on the next start.
+The audit chain marker `DATA_DIR/.audit-chain-started` ([audit-events.md](audit-events.md#integrity)) isn't in the backup; the restore writes it again when the backup's database has a chain, and keeps the signed hash of that chain's newest entry ([audit-events.md](audit-events.md#integrity)), signing it first when the backup was made by a version that didn't keep it. Never delete it by hand: without it, an audit log stripped of its signatures would be signed again on the next start.
 
 ## Rolling back an upgrade
 
 The previous version refuses a migrated database (`startup.database_newer_than_app`), so roll back by restoring the pre-upgrade backup ([upgrade.md](upgrade.md#rolling-back)):
 
 1. Stop PerchTail.
-2. Put the previous version back (image tag in `docker-compose.yml`, or the previous tag installed as in [install-from-source.md](install-from-source.md#upgrading); Kubernetes: [kubernetes.md](kubernetes.md#rolling-back-an-upgrade)).
-3. Restore the `pre-upgrade` backup (`python -m app.backup list`) as in [Restoring](#restoring). On PostgreSQL, first drop and re-create the database empty.
+2. Put the previous version back (the previous image in `PERCHTAIL_IMAGE` in `.env`, or in `docker-compose.yml` if yours names the image itself; or the previous tag installed as in [install-from-source.md](install-from-source.md#upgrading); Kubernetes: [kubernetes.md](kubernetes.md#rolling-back-an-upgrade)).
+3. Restore the `pre-upgrade` backup (`python -m app.backup list`) as in [Restoring](#restoring). On PostgreSQL, add `--replace-newer-schema` (from 1.1.0 on; to go back to an earlier version, drop and re-create the database empty first; see below).
 4. Start PerchTail.
 
-Changes made since the upgrade are lost; on SQLite they stay in the `before-restore` copy, on PostgreSQL only in a backup made before you drop the database. Back to a release before 0.7.0: stop PerchTail, put back the `DATA_DIR` copy made before the upgrade, start the previous version.
+Changes made since the upgrade are lost; on SQLite they stay in the `before-restore` copy, on PostgreSQL only in a backup made before the restore.
+
+On PostgreSQL the new version's migrations have changed the database, which the previous version refuses. `python -m app.backup restore <file> --replace-newer-schema` replaces it in one transaction: it drops the tables and sequences of the database's schema that PerchTail's role owns, `alembic_version` included, creates the previous version's schema and fills it from the backup. The `pg_trgm` extension stays. It refuses, changing nothing, when the database is at a revision the previous version knows (restore without the option), or when the schema holds a table or sequence of another role; a failure half-way leaves the database as it was. It is logged as `backup.restore_replaced_newer_schema`. Versions before 1.1 don't have the option: with them, drop and re-create the database empty first, then restore. Back to a release before 0.7.0: stop PerchTail, put back the `DATA_DIR` copy made before the upgrade, start the previous version.
 
 ## PostgreSQL
 
@@ -184,5 +186,5 @@ Copy `BACKUP_DIR` elsewhere on a schedule (another server, object storage, your 
 
 ## Testing a restore
 
-Every few months, and after changing keys, restore a recent backup on a separate test instance (own host or containers, own `DATA_DIR`, same keys) as in [Restoring on a new machine](#restoring-on-a-new-machine): it must start, let you sign in and open a source. Only a restore proves the whole procedure, keys included. The test instance checks production's sources and calls the same alert webhooks: stop it afterwards.
+Every few months, and after changing keys, restore a recent backup on a separate test instance (own host or containers, own `DATA_DIR`, same keys) as in [Restoring on a new machine](#restoring-on-a-new-machine): it must start, let you sign in and open a source. Only a restore proves the whole procedure, keys included. The test instance checks production's sources and notifies the same channels (webhooks, Slack, email): stop it afterwards.
 

@@ -2,7 +2,7 @@
   import { createEventDispatcher, tick } from 'svelte'
   import type { FindSpec } from '../find-in-document'
 
-  /** One find bar for Find and Find all (#299): the text and its options,
+  /** One find bar for Find and Find all: the text and its options,
    * previous/next with "3 of 120", and Find all, which lists the matching
    * lines in the panel below. Enter goes to the next match, Shift+Enter to
    * the previous one, Alt+Enter runs Find all, Escape closes the bar. */

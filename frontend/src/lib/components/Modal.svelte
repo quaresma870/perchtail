@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onMount } from 'svelte'
 
-  /** A popup over the page (#301), sized to its content: create, edit and
+  /** A popup over the page, sized to its content: create, edit and
    * delete forms and confirmations in the settings. Built on <dialog>, so
    * the browser keeps focus inside it, closes it on Escape and returns
    * focus to what opened it. A click outside doesn't close it: a form

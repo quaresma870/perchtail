@@ -5,7 +5,7 @@ package agent
 import "errors"
 
 // execSelf isn't possible on Windows: there the agent exits with
-// ExitCodeRestart and the service manager starts the new binary (#319).
+// ExitCodeRestart and the service manager starts the new binary.
 func execSelf(string) error {
 	return errors.New("restarting in place is not supported on Windows")
 }

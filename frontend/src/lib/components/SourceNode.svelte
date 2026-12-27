@@ -22,7 +22,7 @@
   import { get } from 'svelte/store'
 
   /** A source (machine) in the viewer's explorer: expands in place to its
-   * own directory tree, loaded lazily on first expand (#162). Errors stay
+   * own directory tree, loaded lazily on first expand. Errors stay
    * on this node -- one unreachable server doesn't break the explorer. */
   export let source: Source
   export let depth = 0
@@ -38,7 +38,7 @@
   let loading = false
   let error = ''
   let entries: BrowseEntry[] = []
-  // The listing was capped on the server (#347).
+  // The listing was capped on the server.
   let truncatedText = ''
   let element: HTMLElement
 
@@ -59,7 +59,7 @@
     }
   }
 
-  // Auto-refresh while open (#272): only the listing. New entries are
+  // Auto-refresh while open: only the listing. New entries are
   // highlighted for a few seconds.
   let newPaths = new Set<string>()
   let newTimer: ReturnType<typeof setTimeout> | null = null
@@ -93,7 +93,7 @@
     }
   }
 
-  // Reachability (#276): the shared status, or what "Check now" just found.
+  // Reachability: the shared status, or what "Check now" just found.
   let checking = false
   let checked: { ok: boolean; detail: string; at: string } | null = null
   // A check is also recorded as the shared status, so once the next read of
@@ -125,10 +125,10 @@
     refreshError = (await refresh()) ? '' : "Couldn't refresh this source"
   }
 
-  // Advanced filter (#274): this source as a scope.
+  // Advanced filter: this source as a scope.
   $: ownScope = { sourceId: source.id, path: '' }
   $: inScope = $scopes.some((s) => scopeKey(s) === scopeKey(ownScope))
-  // A ticked customer or folder of sources already includes it (#284).
+  // A ticked customer or folder of sources already includes it.
   $: coveredBy = coveringScope($scopes, ownScope, $scopeContext)
 
   let unregister: (() => void) | null = null
@@ -154,7 +154,7 @@
     load()
   }
 
-  // Right-click menu (#287).
+  // Right-click menu.
   const menus = getContext<ExplorerMenus | undefined>(EXPLORER_MENUS)
   let rowButton: HTMLElement
   $: caps = source.my_capabilities ?? []

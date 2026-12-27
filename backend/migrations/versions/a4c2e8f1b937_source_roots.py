@@ -4,7 +4,7 @@ Revision ID: a4c2e8f1b937
 Revises: 9d3f1c2a7e51
 Create Date: 2026-11-04 04:00:00.000000
 
-Lets one source read several folders (#161). Null for every existing
+Lets one source read several folders. Null for every existing
 source, which keeps reading its single base_path.
 """
 

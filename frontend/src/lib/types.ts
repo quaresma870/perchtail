@@ -17,13 +17,13 @@ export type GlobalCapability =
 export interface CurrentUser {
   id: number
   username: string
-  // My profile (#243); read-only for SSO accounts (auth_provider not 'local').
+  // My profile; read-only for SSO accounts (auth_provider not 'local').
   display_name: string | null
   email: string | null
   auth_provider: 'local' | 'oidc' | 'saml'
-  // The display choices this user made (#273); missing keys follow the
+  // The display choices this user made; missing keys follow the
   // System defaults.
-  preferences: Partial<Record<'explorer_sort' | 'connections_view', string>>
+  preferences: Partial<Record<'explorer_sort' | 'connections_view' | 'notification_emails', string>>
   role_id: number
   active: boolean
   must_change_password: boolean
@@ -69,13 +69,13 @@ export interface Source {
   host: string
   port: number | null
   base_path: string
-  // Two or more folders read by this source (#161), shown as top-level
+  // Two or more folders read by this source, shown as top-level
   // folders named by label; empty for an ordinary single-folder source.
   roots: SourceRoot[]
-  // WinRM (#169): the stored scheme (null = still inferred from the port)
+  // WinRM: the stored scheme (null = still inferred from the port)
   // and the one in effect; a CA certificate trusted for its HTTPS listener.
   winrm_scheme: 'https' | 'http' | null
-  // JEA endpoint (#169), or null for the WinRS shell.
+  // JEA endpoint, or null for the WinRS shell.
   winrm_configuration: string | null
   winrm_effective_scheme: 'https' | 'http' | null
   tls_ca_pem: string | null
@@ -86,24 +86,24 @@ export interface Source {
   is_system: boolean
   rule_count: number
   has_credential: boolean
-  // When the credential was last set (#248); null if unknown or none.
+  // When the credential was last set; null if unknown or none.
   credential_updated_at: string | null
   has_agent_token: boolean
   agent_connected: boolean
   agent_last_seen_at: string | null
   agent_os: string | null
-  // The version the agent reported (#215), and whether it's older than the server.
+  // The version the agent reported, and whether it's older than the server.
   agent_version: string | null
   agent_outdated: boolean
-  // What the agent last announced it can do (#382, #249): "redaction/1"
+  // What the agent last announced it can do: "redaction/1"
   // when it redacts on its own host.
   agent_features: string[]
-  // Reachability (#276): last known, shared by every user; for an agent
+  // Reachability: last known, shared by every user; for an agent
   // source, its live connection.
   status: 'ok' | 'failing' | 'unknown'
   status_checked_at: string | null
   status_message: string | null
-  // File-name index (#304): on/off, when it last listed the source, how many
+  // File-name index: on/off, when it last listed the source, how many
   // files it found, and why the last pass stopped short (null: it didn't).
   name_index_enabled: boolean
   name_indexed_at: string | null
@@ -113,7 +113,7 @@ export interface Source {
   // address (two agents may share the token), until a connection takes over
   // none. Only sent to users with manage_source; absent from older servers.
   agent_connection_replaced?: AgentConnectionReplaced | null
-  // What the current user may do on this source (#174); the backend still
+  // What the current user may do on this source; the backend still
   // enforces every action on its own.
   my_capabilities: Capability[]
 }
@@ -163,7 +163,7 @@ export interface SeverityPattern {
   include_in_navigation: boolean
 }
 
-// A redaction rule (#382, #249), system-wide (source_id null) or a source's
+// A redaction rule, system-wide (source_id null) or a source's
 // own: a built-in detector (detector set, no pattern) or a custom RE2
 // pattern. Super admins only.
 export interface RedactionRule {
@@ -211,7 +211,7 @@ export interface ScopedGrant {
   capabilities: Capability[]
 }
 
-// User groups (#246): GET /groups. Managed with manage_roles; members with
+// User groups: GET /groups. Managed with manage_roles; members with
 // manage_users.
 export interface UserGroup {
   id: number
@@ -242,7 +242,7 @@ export interface GroupMember {
   source: 'manual' | 'idp'
 }
 
-// Temporary access (#247): GET /temporary-access, the grants that haven't
+// Temporary access: GET /temporary-access, the grants that haven't
 // expired. Times are UTC without a zone, like every other time in the API.
 export interface TemporaryAccess {
   id: number
@@ -299,7 +299,7 @@ export interface AppUser {
   last_login_at: string | null
 }
 
-// The access report (#384, backend/app/access_report.py).
+// The access report (backend/app/access_report.py).
 export type AccessReportView = 'users' | 'sources'
 export type AccessReportFlag =
   | 'super_admin'
@@ -318,7 +318,8 @@ export type AccessReportPrincipalType = 'role' | 'group' | 'user' | 'temporary'
  * or name and `above_your_scope` set. `principal_name` is the role's or
  * group's name, the username for own grants, and for a temporary grant the
  * user or group it was given to (`holder_type`), with its end and reason.
- * A group beyond the viewer's authority has no id or name (both null). */
+ * A group or role beyond the viewer's authority has no id or name (both
+ * null). */
 export interface AccessReportVia {
   principal_type: AccessReportPrincipalType
   principal_id: number | null
@@ -355,11 +356,19 @@ export interface AccessReportRoleRef {
   name: string
 }
 
+/** A user's role in the access report. One beyond a delegated viewer's
+ * authority has no id or name (both null) and `outside_authority` set. */
+export interface AccessReportRole {
+  id: number | null
+  name: string | null
+  outside_authority?: boolean
+}
+
 export interface AccessReportUser {
   id: number
   username: string
   display_name: string | null
-  role: AccessReportRoleRef
+  role: AccessReportRole
   groups: AccessReportRoleRef[]
   auth_provider: 'local' | 'oidc' | 'saml'
   sso_role_group: string | null
@@ -375,7 +384,7 @@ export interface AccessReportHolder {
   id: number
   username: string
   display_name: string | null
-  role: AccessReportRoleRef
+  role: AccessReportRole
   capabilities: Capability[]
   via: AccessReportVia[]
 }
@@ -406,7 +415,7 @@ export interface BrowseEntry {
   is_dir: boolean
   size: number
   is_archive: boolean
-  // Last modification, seconds since the epoch (#273); null when the
+  // Last modification, seconds since the epoch; null when the
   // source doesn't say (push agents older than 0.6).
   mtime?: number | null
 }
@@ -457,9 +466,11 @@ export interface SSOStatus {
 // GET /auth/login-options: what the login page offers besides signing in.
 export interface LoginOptions {
   password_reset: boolean
+  // The sign-in banner, shown as plain text above the form; null when none.
+  signin_banner: string | null
 }
 
-// POST /auth/password-reset/check (#244).
+// POST /auth/password-reset/check.
 export interface PasswordResetCheck {
   valid: boolean
   policy: PasswordPolicy | null
@@ -476,18 +487,21 @@ export interface GroupRoleMapping {
   role_outside_authority: boolean
 }
 
+// What a sign-in does once its user has the most sessions allowed.
+export type SessionLimitAction = 'end_oldest' | 'refuse'
+
 export interface SystemSettings {
   audit_view_enabled: boolean
   audit_retention_days: number
   // Whether listing a folder below a source's root is audited.
   audit_folder_listings: boolean
-  // Folders one source may read (#161): 1 = feature off, 100 at most.
+  // Folders one source may read: 1 = feature off, 100 at most.
   source_max_roots: number
   connections_view_switchable: boolean
   connections_view_default: 'list' | 'tree'
-  // The daily release check (#215); UPDATE_CHECK=false overrides it.
+  // The daily release check; UPDATE_CHECK=false overrides it.
   update_check_enabled: boolean
-  // Password policy (#245).
+  // Password policy.
   password_min_length: number
   password_max_length: number
   password_reject_simple: boolean
@@ -495,50 +509,68 @@ export interface SystemSettings {
   password_history: number
   password_required_classes: number
   password_max_age_days: number
-  // Explorer (#272, #273).
+  // Explorer.
   explorer_sort_default: ExplorerSort
   explorer_refresh_seconds: number
   tail_interval_seconds: number
-  // Background source check (#276), minutes; 0 = off.
+  // Background source check, minutes; 0 = off.
   source_check_minutes: number
-  // File-name index (#304).
+  // File-name index.
   name_index_enabled: boolean
   name_index_minutes: number
-  // Live alerts (#305): seconds between checks, 15..3600.
+  // Live alerts: seconds between checks, 15..3600.
   alerts_interval_seconds: number
-  // Warn about credentials older than this (#248), days; 0 = off.
+  // Warn about credentials older than this, days; 0 = off.
   credential_max_age_days: number
-  // Server-side limits (#344): listings, opens, downloads and folder ZIPs
+  // Server-side limits: listings, opens, downloads and folder ZIPs
   // at once in all and per source; downloads and ZIPs per user.
   concurrency_global: number
   concurrency_per_source: number
   concurrency_user_transfers: number
-  // Most entries a folder or archive listing returns (#347).
+  // Most entries a folder or archive listing returns.
   listing_max_entries: number
   open_from_end_mb: number
-  // Scheduled backup (#334), hours between backups, 1..168; 0 = off.
+  // Scheduled backup, hours between backups, 1..168; 0 = off.
   backup_interval_hours: number
-  // Redaction (#382, #249), changed by super admins only: on, whether
+  // Redaction, changed by super admins only: on, whether
   // downloads are redacted too, and whether their name says so.
   redaction_enabled: boolean
   redaction_downloads: boolean
   redaction_download_suffix: boolean
   // MFA for every local account, not only administrators; super admins only.
   require_mfa_local_accounts: boolean
-  // Password recovery by email (#244): super admins only.
+  // Password recovery by email: super admins only.
   password_reset_enabled: boolean
   password_reset_minutes: number
   password_context_words: string[]
   session_idle_minutes: number
-  // Temporary access (#247): whether it can be given (super admins change
+  // How long a session lasts from its sign-in, in hours (1..720), and
+  // whether that is SESSION_TTL_HOURS (nothing saved yet) or the saved value.
+  session_lifetime_hours: number
+  session_lifetime_source: 'environment' | 'setting'
+  // The most sessions one user may have (0 = no limit, up to 100), and what
+  // a sign-in past it does.
+  session_max_per_user: number
+  session_limit_action: SessionLimitAction
+  // Shown on the sign-in page as plain text; empty = no banner. Super admins
+  // change it.
+  signin_banner_text: string
+  // Temporary access: whether it can be given (super admins change
   // it), and the longest an admin may give, in hours (1..2160).
   temporary_access_enabled: boolean
   temporary_access_max_hours: number
   // Live alerts as a whole (super admins change it). Off, existing alerts
   // are paused and can only be listed and deleted.
   alerts_enabled: boolean
+  // PerchTail's own events told to system channels (super admins change
+  // it); independent of alerts_enabled.
+  system_notifications_enabled: boolean
   // Why it can't be turned on or doesn't work now, or null when it can.
   password_reset_unavailable: string | null
+  // The one-click server upgrade: changed by super admins only, and locked
+  // off while ONE_CLICK_UPGRADE=off on the server.
+  one_click_upgrade_enabled: boolean
+  one_click_upgrade_locked: boolean
 }
 
 // A problem with how the instance is set up that only its operator can fix
@@ -551,7 +583,7 @@ export interface SystemWarning {
   help: string | null
 }
 
-// GET /system-settings/backups (#334): the backups in BACKUP_DIR, newest
+// GET /system-settings/backups: the backups in BACKUP_DIR, newest
 // first. Listed only, never downloadable.
 export interface BackupInfo {
   name: string
@@ -562,7 +594,7 @@ export interface BackupInfo {
 
 export type ExplorerSort = 'name_asc' | 'name_desc' | 'mtime_desc' | 'mtime_asc' | 'size_desc'
 
-// GET /auth/password-policy (#245): the rules a new password must follow.
+// GET /auth/password-policy: the rules a new password must follow.
 export interface PasswordPolicy {
   min_length: number
   max_length: number
@@ -577,7 +609,7 @@ export interface PasswordPolicy {
 // sets docker, the Helm chart kubernetes; anything else is source.
 export type InstallMethod = 'docker' | 'kubernetes' | 'source'
 
-// Settings -> Backups and updates -> Updates (#215), super admins only.
+// Settings -> Backups and updates -> Updates, super admins only.
 export interface UpdateStatus {
   enabled: boolean
   disabled_by_env: boolean
@@ -587,6 +619,8 @@ export interface UpdateStatus {
   latest_name: string | null
   latest_url: string | null
   latest_published_at: string | null
+  latest_digest: string | null
+  latest_verified_with: 'primary' | 'reserve' | null
   update_available: boolean
   last_checked_at: string | null
   last_success_at: string | null
@@ -607,7 +641,7 @@ export interface AuditLogEntry {
   client_ip: string | null
   user_agent: string | null
   session_id: string | null
-  // #239: the target by name, as recorded, or its current name for entries
+  // The target by name, as recorded, or its current name for entries
   // older than 0.5.3 (target_name_is_current).
   target_name: string | null
   target_context: string | null
@@ -628,8 +662,8 @@ export interface AuditLogFilterOptions {
 }
 
 export interface AuditIntegrityStatus {
-  // 'race_breaks': the only breaks match the #213 race and a super admin can
-  // record them as known (#217).
+  // 'race_breaks': the only breaks match the race of concurrent writes before 0.5.2 and a super admin can
+  // record them as known.
   status: 'unknown' | 'ok' | 'broken' | 'race_breaks'
   last_checked_at: string | null
   broken_row_id: number | null
@@ -656,7 +690,7 @@ export interface MfaBackupCodesResponse {
   backup_codes: string[]
 }
 
-// Live alerts (#305): at most one of source_id/folder_id/customer_id is set;
+// Live alerts: at most one of source_id/folder_id/customer_id is set;
 // none means every source the owner can view.
 export interface Alert {
   id: number
@@ -667,16 +701,70 @@ export interface Alert {
   folder_id: number | null
   customer_id: number | null
   file_glob: string
-  // The webhook URL is never sent back: only its scheme, host and port
-  // (`https://hooks.example.com/…`).
-  webhook_url_masked: string
-  // The URL is plain http:// (saved before https:// was required).
-  webhook_insecure: boolean
+  // Where its matches go (Settings -> Notifications).
+  channels: AlertChannel[]
   enabled: boolean
   last_checked_at: string | null
   last_fired_at: string | null
   failed_deliveries: number
   last_error: string | null
+}
+
+export interface AlertChannel {
+  id: number
+  name: string
+  kind: string
+  enabled: boolean
+  // A webhook's URL is never sent back: only its scheme, host and port
+  // (`https://hooks.example.com/…`). None for an email channel.
+  url_masked: string | null
+  // The URL is plain http:// (saved before https:// was required).
+  insecure: boolean
+}
+
+export interface NotificationRecipient {
+  id: number
+  username: string
+  display_name: string | null
+}
+
+export interface NotificationChannel extends AlertChannel {
+  // An email channel's recipients.
+  recipients: NotificationRecipient[]
+  // A system email channel's addresses: how many, each masked.
+  address_count: number
+  addresses_masked: string[]
+  user_id: number
+  owner: string | null
+  system: boolean
+  include_names: boolean
+  include_lines: boolean
+  alert_ids: number[]
+  last_delivered_at: string | null
+  last_error: string | null
+  failed_deliveries: number
+}
+
+// PerchTail's own events (GET /notifications/system-events), super admins only.
+export type SystemEventName =
+  | 'source.unreachable'
+  | 'agent.disconnected'
+  | 'backup.failed'
+  | 'audit.chain_broken'
+  | 'update.available'
+  | 'security.weak_key'
+
+export interface SystemEventState {
+  event: SystemEventName
+  // How many subjects (sources, or the installation) have it open, and
+  // since when the earliest.
+  open_count: number
+  open_since: string | null
+}
+
+export interface ChannelSubscriptions {
+  channel_id: number
+  events: SystemEventName[]
 }
 
 export interface AlertCreate {
@@ -687,7 +775,9 @@ export interface AlertCreate {
   folder_id?: number | null
   customer_id?: number | null
   file_glob?: string
-  webhook_url: string
+  // The channels to notify; or a webhook URL, which makes a channel of its own.
+  channel_ids?: number[]
+  webhook_url?: string
   enabled?: boolean
 }
 
@@ -699,6 +789,20 @@ export interface AlertTestResult {
   error: string | null
 }
 
+// What Settings -> Notifications warns about (GET /notifications/setup).
+export interface NotificationSetup {
+  // The system SMTP server is set up and on.
+  email_configured: boolean
+  // Messages link to PerchTail (PUBLIC_BASE_URL isn't its default).
+  links: boolean
+}
+
+export interface ChannelTestResult {
+  ok: boolean
+  error: string | null
+  recipients: { user_id: number | null; ok: boolean; error: string | null }[]
+}
+
 export interface MonitoringTokenResult {
   token: string
 }
@@ -707,7 +811,7 @@ export interface MonitoringTokenStatus {
   configured: boolean
 }
 
-// Push-agent upgrades from the portal (#319), Settings -> Agents.
+// Push-agent upgrades from the portal, Settings -> Agents.
 export type AgentUpgradeSystemPolicy = 'off' | 'manual' | 'automatic'
 export type AgentUpgradePolicy = 'inherit' | AgentUpgradeSystemPolicy
 

@@ -16,7 +16,7 @@ import (
 // link would expose both to anyone on the path.
 const allowInsecureEnv = "PERCHTAIL_ALLOW_INSECURE"
 
-// remoteUpgradeEnv is the host's say over upgrades from the portal (#319):
+// remoteUpgradeEnv is the host's say over upgrades from the portal:
 // "false" refuses every upgrade command, whatever the server asks. Unset
 // allows them (the server has its own switch, off by default).
 const remoteUpgradeEnv = "PERCHTAIL_REMOTE_UPGRADE"
@@ -30,7 +30,7 @@ type Config struct {
 	ServerURL string // e.g. wss://perchtail.example.com/agent/connect
 	Token     string // enrollment token from POST /sources/{id}/agent-token
 	BasePath  string // local root the agent is allowed to read from
-	// Whether the host allows upgrades from the portal (#319); see
+	// Whether the host allows upgrades from the portal; see
 	// remoteUpgradeEnv.
 	RemoteUpgrade bool
 }

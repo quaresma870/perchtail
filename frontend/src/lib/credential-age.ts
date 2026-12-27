@@ -1,4 +1,4 @@
-// How old a source's credential is (#248), for the Sources list.
+// How old a source's credential is, for the Sources list.
 import type { Source } from './types'
 
 const DAY_MS = 24 * 60 * 60 * 1000

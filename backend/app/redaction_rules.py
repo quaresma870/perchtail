@@ -1,4 +1,4 @@
-"""Redaction rules (#382, #249): the configuration the redaction engine
+"""Redaction rules: the configuration the redaction engine
 (app/redaction) runs with, stored in redaction_rule and
 source_redaction_override (app/models.py), and configured by super admins
 only (app/api/redaction_rules.py).

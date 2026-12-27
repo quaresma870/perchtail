@@ -5,7 +5,7 @@
  * active) so the two can never drift out of sync on the key format. */
 export function tabKey(sourceId: number, path: string, member: string | null): string {
   // The source is part of the key: the same `app.log` path open from two
-  // servers is two different tabs (#162).
+  // servers is two different tabs.
   return `${sourceId}::${path}::${member ?? ''}`
 }
 

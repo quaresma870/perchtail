@@ -1,4 +1,4 @@
-"""Temporary access (#247): an admin with `manage_users` gives a user or a
+"""Temporary access: an admin with `manage_users` gives a user or a
 group capabilities on a customer, folder or source until a date and time,
 with the reason, and may revoke it before then.
 
@@ -57,6 +57,7 @@ from app.auth.rbac import (
     folder_in_reach,
     forbidden,
     group_within_authority,
+    not_found,
     record_temporary_revoked,
     require_global_capability,
     require_user_within_authority,
@@ -269,7 +270,7 @@ def _require_user_target(session: Session, actor: User, user_id: int) -> User:
 def _require_group_target(session: Session, actor: User, group_id: int) -> UserGroup:
     group = session.get(UserGroup, group_id)
     if group is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=GROUP_NOT_FOUND)
+        raise not_found(GROUP_NOT_FOUND, user=actor)
     if not group_within_authority(session, actor, group):
         # As for an id that doesn't exist, so the group can't be found out.
         raise concealed(GROUP_NOT_FOUND, reason=GROUP_BEYOND_REASON, user=actor)
@@ -369,7 +370,7 @@ def revoke_temporary_access(
     purview, answers as if it didn't exist."""
     grant = session.get(TemporaryGrant, temporary_grant_id)
     if grant is None or grant.expires_at <= utcnow():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND)
+        raise not_found(NOT_FOUND, user=user)
     hidden = _outside_purview(session, user, grant)
     if hidden:
         raise concealed(NOT_FOUND, reason=hidden, user=user)

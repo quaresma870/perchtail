@@ -185,7 +185,8 @@ func isEscape(err error) bool {
 // when empty), as FeatureLinks says: a LinkTargetError with where it is
 // otherwise, before anything is read. It must be a file: a folder, or a link
 // to one, is an IsDirectoryError with where it really is, whatever
-// expectReal says, so the server checks its rules on it as a folder.
+// expectReal says, so the server checks its rules on it as a folder. A name
+// Windows doesn't accept is an InvalidNameError.
 func openFile(basePath, relPath, expectReal string) (*os.File, func(), error) {
 	if !IsSafeRelativePath(relPath) {
 		return nil, nil, fmt.Errorf("unsafe path: %q", relPath)
@@ -194,6 +195,9 @@ func openFile(basePath, relPath, expectReal string) (*os.File, func(), error) {
 		expectReal = relPath
 	} else if !IsSafeRelativePath(expectReal) {
 		return nil, nil, fmt.Errorf("unsafe path: %q", expectReal)
+	}
+	if err := refuseDeviceName(relPath); err != nil {
+		return nil, nil, err
 	}
 	reals, err := newRealPaths(basePath)
 	if err != nil {
@@ -209,7 +213,7 @@ func openFile(basePath, relPath, expectReal string) (*os.File, func(), error) {
 		if isEscape(err) {
 			return nil, nil, &LinkTargetError{Path: relPath, Outside: true}
 		}
-		return nil, nil, err
+		return nil, nil, openRefused(relPath, err)
 	}
 	closeAll := func() {
 		_ = f.Close()

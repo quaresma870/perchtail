@@ -1,4 +1,4 @@
-// What the dot before a source in the explorer shows (#276).
+// What the dot before a source in the explorer shows.
 import type { Source } from './types'
 
 export type StatusState = 'ok' | 'failing' | 'disconnected' | 'unknown'

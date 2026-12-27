@@ -14,6 +14,7 @@ const apiPrefixes = [
   '/agent',
   '/agent-upgrades',
   '/alerts',
+  '/notifications',
   '/audit',
   '/auth',
   '/customers',

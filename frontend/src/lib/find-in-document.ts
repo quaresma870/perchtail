@@ -19,7 +19,7 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** What the find bar searches for (#299): shared by the editor's
+/** What the find bar searches for: shared by the editor's
  * highlights and next/previous, the count, and Find all. */
 export interface FindSpec {
   query: string

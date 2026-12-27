@@ -55,6 +55,7 @@
     setSearchQuery,
   } from '@codemirror/search'
   import {
+    BOOKMARK_GUTTER_CLICK,
     bookmarkHighlighting,
     darkTheme,
     languageExtension,
@@ -63,7 +64,8 @@
     severityHighlighting,
     whitespaceHighlighting,
   } from '../codemirror-theme'
-  import { formatLinesWithNumbers } from '../copy-lines'
+  import { bookmarkedLinesText, formatLinesWithNumbers } from '../copy-lines'
+  import { editorShortcut } from '../viewer-shortcuts'
   import { createEditorState, getEditorState, saveEditorState, type SavedEditorState } from '../editor-states'
   import { planSync, type EditorInputs, type SyncPlan } from '../editor-sync'
   import { languageForFilename } from '../file-language'
@@ -87,7 +89,7 @@
   export let showWhitespace = false
   export let bookmarks: number[] = []
   export let markPatterns: MarkPattern[] = []
-  /** The find bar's search (#299), or null while it's closed: highlighted
+  /** The find bar's search, or null while it's closed: highlighted
    * in the editor and used by next/previous (Enter, F3). */
   export let find: FindSpec | null = null
   /** False while the tab holds only the end of its file: its line numbers
@@ -97,11 +99,18 @@
   let host: HTMLDivElement
   let view: EditorView | null = null
   // `bottom`: the reader scrolled back to the end (the viewer clears its
-  // "N new lines" count, #254).
+  // "N new lines" count).
   // `findclosed`: the editor closed its search (Escape in the editor).
-  // `menu`: a right-click, the Menu key or Shift+F10 in the editor (#287):
+  // `menu`: a right-click, the Menu key or Shift+F10 in the editor:
   // where to open the menu and the line it is for.
-  const dispatch = createEventDispatcher<{ bottom: void; findclosed: void; menu: LineMenuRequest }>()
+  // `togglebookmark`: Ctrl+F2 or a click in the bookmark column, for that
+  // 1-indexed line.
+  const dispatch = createEventDispatcher<{
+    bottom: void
+    findclosed: void
+    menu: LineMenuRequest
+    togglebookmark: number
+  }>()
 
   let lastKeyMenu: number | null = null
 
@@ -138,7 +147,25 @@
     if (!view.dom.contains(document.activeElement)) view.scrollDOM.focus({ preventScroll: true })
   }
 
+  // F2 / Shift+F2 / Ctrl+F2 (lib/viewer-shortcuts.ts), only with the focus
+  // in the editor; a key that does nothing is left to the browser.
+  function onBookmarkKey(event: KeyboardEvent): boolean {
+    const shortcut = editorShortcut(event, bookmarks.length)
+    if (!view || shortcut === null) return false
+    event.preventDefault()
+    if (shortcut === 'next-bookmark') jumpToNextBookmark()
+    else if (shortcut === 'previous-bookmark') jumpToPreviousBookmark()
+    else dispatch('togglebookmark', currentLine())
+    return true
+  }
+
+  // A click in the bookmark column (lib/codemirror-theme.ts).
+  function onGutterClick(event: Event) {
+    dispatch('togglebookmark', (event as CustomEvent<number>).detail)
+  }
+
   function onKeydown(event: KeyboardEvent) {
+    if (onBookmarkKey(event)) return
     if (!view || !isMenuKey(event)) return
     event.preventDefault()
     lastKeyMenu = Date.now()
@@ -184,7 +211,7 @@
       case 'language':
         return [
           languageExtension(languageForFilename(filename)),
-          // The content element has role="textbox" and needs a name (#377).
+          // The content element has role="textbox" and needs a name.
           EditorView.contentAttributes.of({
             'aria-label': filename ? `Contents of ${filename}` : 'File contents',
           }),
@@ -374,7 +401,7 @@
       applyFind()
       view.scrollDOM.scrollTop = wasAtBottom ? view.scrollDOM.scrollHeight : previousScrollTop
     } else {
-      // Incremental follow (#254): appended text goes in as one transaction.
+      // Incremental follow: appended text goes in as one transaction.
       applyPlan(view, plan, applied ?? next)
       if (plan.action === 'append' && wasAtBottom) view.scrollDOM.scrollTop = view.scrollDOM.scrollHeight
     }
@@ -382,6 +409,7 @@
   }
 
   onMount(() => {
+    host.addEventListener(BOOKMARK_GUTTER_CLICK, onGutterClick)
     showTab()
     if (!view) return
     let wasAtBottom = true
@@ -494,8 +522,8 @@
     return text.includes('\n') ? '' : text
   }
 
-  // "Next/previous problem" step command (docs/design-decisions.md,
-  // "Frontend and UI", severity patterns): steps through lines matching a navigation-eligible
+  // "Next/previous problem" step command (severity
+  // patterns): steps through lines matching a navigation-eligible
   // severity pattern, wrapping around at either end. Uses the cursor's
   // current line as the starting point, same as an IDE's "next diagnostic".
   // The lines are found in the severity worker, so the step lands a moment
@@ -554,6 +582,14 @@
     await navigator.clipboard.writeText(text)
   }
 
+  /** "Copy bookmarked lines", with or without their line numbers. */
+  export async function copyBookmarkedLines(withNumbers: boolean): Promise<void> {
+    if (!view) return
+    const doc = view.state.doc
+    const text = bookmarkedLinesText(bookmarks, (n) => (n <= doc.lines ? doc.line(n).text : null), withNumbers)
+    await navigator.clipboard.writeText(text)
+  }
+
   export async function copySelectedLines(): Promise<boolean> {
     if (!view) return false
     const { from, to } = view.state.selection.main
@@ -576,6 +612,7 @@
   let destroying = false
   onDestroy(() => {
     destroying = true
+    host?.removeEventListener(BOOKMARK_GUTTER_CLICK, onGutterClick)
     saveShown()
     view?.destroy()
   })

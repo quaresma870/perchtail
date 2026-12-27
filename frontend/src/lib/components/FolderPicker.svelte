@@ -1,6 +1,6 @@
 <script lang="ts">
   // Browses folders on a source's host so a Base path can be picked rather
-  // than typed (#159): directories only, from POST /sources/pick-folder.
+  // than typed: directories only, from POST /sources/pick-folder.
   // The top level is "/" over SSH, the drives over WinRM and the shares
   // over SMB.
   import { createEventDispatcher, onMount } from 'svelte'

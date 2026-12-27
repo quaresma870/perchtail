@@ -1,4 +1,4 @@
-"""Names for audit events (#239). An audit entry that only says `source` and
+"""Names for audit events. An audit entry that only says `source` and
 an id is useless once that source is deleted, and misleading once it's
 renamed, so app.audit.record_audit_event stores, when it writes the entry:
 
@@ -37,7 +37,16 @@ from app.auth.models import (
 )
 from app.json_values import as_int
 from app.logging_config import get_logger
-from app.models import Alert, Customer, Folder, RedactionRule, Rule, SeverityPattern, Source
+from app.models import (
+    Alert,
+    Customer,
+    Folder,
+    NotificationChannel,
+    RedactionRule,
+    Rule,
+    SeverityPattern,
+    Source,
+)
 
 logger = get_logger(__name__)
 
@@ -204,6 +213,9 @@ def _describe(session: Session, target_type: str, target_id) -> tuple[str | None
             return None, None
         context = _source_name(session, rule.source_id) if rule.source_id else "system"
         return rule.name, context
+    if target_type == "notification_channel":
+        channel = _get(session, NotificationChannel, target_id)
+        return (channel.name, None) if channel is not None else None
     if target_type == "alert":
         alert = _get(session, Alert, target_id)
         if alert is None:
@@ -236,6 +248,7 @@ NAMED_TARGET_TYPES = frozenset(
         "severity_pattern",
         "redaction_rule",
         "alert",
+        "notification_channel",
         "sso_provider",
         "sso_group_mapping",
     }
@@ -257,6 +270,7 @@ _TARGET_MODELS: dict[str, type[SQLModel]] = {
     "severity_pattern": SeverityPattern,
     "redaction_rule": RedactionRule,
     "alert": Alert,
+    "notification_channel": NotificationChannel,
     "sso_provider": SSOProviderConfig,
     "sso_group_mapping": SSOGroupRoleMapping,
 }

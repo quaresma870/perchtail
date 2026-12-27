@@ -1,4 +1,4 @@
-"""GET /metrics (#331): the /monitoring/health report in the Prometheus text
+"""GET /metrics: the /monitoring/health report in the Prometheus text
 exposition format (version 0.0.4), written by hand -- a few dozen gauges
 don't need a client library. Built only from the DetailedHealth that
 app.api.monitoring.compute_health returns, so the two never disagree."""
@@ -64,7 +64,25 @@ class _Writer:
         return "\n".join(self.lines) + "\n"
 
 
-def render_metrics(health) -> str:
+def _access_cache_counters(out: _Writer, cache) -> None:
+    out.counter(
+        "access_cache_hits_total",
+        "Requests whose user's access came from the access cache.",
+        [({}, cache.hits)],
+    )
+    out.counter(
+        "access_cache_misses_total",
+        "Requests that loaded the user's access from the database.",
+        [({}, cache.misses)],
+    )
+    out.counter(
+        "access_cache_invalidations_total",
+        "Commits of an access change that emptied the access cache.",
+        [({}, cache.invalidations)],
+    )
+
+
+def render_metrics(health, upgrade_results: dict | None = None) -> str:
     out = _Writer()
     out.gauge("build_info", "Always 1; the version is a label.", [({"version": health.version}, 1)])
     out.gauge(
@@ -73,6 +91,28 @@ def render_metrics(health) -> str:
         STATUS_CODES.get(health.status, 2),
     )
     out.gauge("uptime_seconds", "Seconds since this process started.", health.uptime_seconds)
+    from app.maintenance import state as maintenance_state
+
+    out.gauge(
+        "maintenance_active",
+        "1 while maintenance mode is on: requests get 503 and scheduled jobs are paused.",
+        1 if maintenance_state.is_active() else 0,
+    )
+    from app import upgrade
+
+    out.gauge(
+        "upgrade_in_progress",
+        "1 while a one-click server upgrade runs.",
+        1 if upgrade.driver.running() or upgrade.marker_path().exists() else 0,
+    )
+    out.gauge(
+        "upgrade_last_result_timestamp_seconds",
+        "When a one-click server upgrade last ended with each result.",
+        [
+            ({"result": result}, _timestamp(moment.isoformat()))
+            for result, moment in sorted((upgrade_results or {}).items())
+        ],
+    )
 
     db = health.database
     out.gauge("database_reachable", "1 when the database answered.", db.reachable)
@@ -123,6 +163,9 @@ def render_metrics(health) -> str:
         "Requests answered 503 because a limit was full, by limit.",
         [({"limit": scope}, n) for scope, n in limits.rejected.items()],
     )
+    cache = getattr(health, "access_cache", None)
+    if cache is not None:
+        _access_cache_counters(out, cache)
     out.gauge("log_used_bytes", "Bytes used by PerchTail's own logs.", health.logs.used_bytes)
     out.gauge("log_max_bytes", "LOG_MAX_TOTAL_MB in bytes.", health.logs.max_total_bytes)
     out.gauge(

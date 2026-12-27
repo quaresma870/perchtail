@@ -1,4 +1,4 @@
-"""Moves a PerchTail installation from SQLite to PostgreSQL (#306).
+"""Moves a PerchTail installation from SQLite to PostgreSQL.
 
 Usage (from backend/, with PerchTail stopped, DATABASE_URL pointing at the
 new PostgreSQL database, and the installation's own DATA_DIR,
@@ -59,7 +59,7 @@ from app.config import Settings, get_settings, is_postgresql_url, redacted_datab
 from app.crypto import build_audit_chain_key, build_fernet
 from app.db import DatabaseServerRefusedError, check_database_server, engine_options
 from app.logging_config import configure_logging, get_logger
-from app.models import Alert, SmtpSettings, Source, UpdateCheckState
+from app.models import NotificationChannel, SmtpSettings, Source, UpdateCheckState
 from app.schema_version import MIGRATIONS_DIR
 from app.timeutils import utcnow
 
@@ -224,8 +224,8 @@ def _undecryptable(session: Session, secret: str) -> tuple[int, list[str]]:
         ).all()
     ]
     stored += [
-        (f"webhook URL of alert id={row.id}", row.webhook_url_encrypted)
-        for row in session.exec(sqlmodel_select(Alert)).all()
+        (f"configuration of notification channel id={row.id}", row.config_encrypted)
+        for row in session.exec(sqlmodel_select(NotificationChannel)).all()
     ]
     for label, token in stored:
         checked += 1

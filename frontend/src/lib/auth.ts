@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store'
 import { api, ApiError } from './api'
+import { clearIfOtherUser, clearOpenTabs } from './reopen-tabs'
 import type { CurrentUser, GlobalCapability } from './types'
 
 export const currentUser = writable<CurrentUser | null>(null)
@@ -36,11 +37,14 @@ export async function login(
     password,
     mfa_code: mfaCode,
   })
+  // Tabs kept across a maintenance reopen only for the user who had them.
+  clearIfOtherUser(user.id)
   currentUser.set(user)
   return user
 }
 
 export async function logout(): Promise<void> {
+  clearOpenTabs()
   await api.post('/auth/logout')
   currentUser.set(null)
 }

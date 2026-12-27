@@ -105,7 +105,7 @@
     }
   }
 
-  // Sort and filters (#238), kept for the browser session.
+  // Sort and filters, kept for the browser session.
   const VIEW_KEY = 'perchtail.view.sources'
   let view = loadViewState(VIEW_KEY, {
     sort: null as SortState | null,
@@ -130,7 +130,7 @@
     credential: (s) => credentialSortKey(s),
   }
 
-  // Credential age (#248): 0 in Settings -> Source defaults turns the warning off.
+  // Credential age: 0 in Settings -> Source defaults turns the warning off.
   $: maxCredentialAge = $systemSettings.credential_max_age_days
   function credentialTitle(source: Source, maxAge: number): string {
     if (!source.has_credential) return ''
@@ -166,7 +166,7 @@
   const clearFilters = () =>
     (view = { ...view, text: '', protocol: '', status: '', credential: '' })
 
-  // Bulk credential update (#248), for whoever may edit sources. Only the
+  // Bulk credential update, for whoever may edit sources. Only the
   // visible rows count, so a filter never hides what is about to change.
   const MAX_BULK = 200
   $: canManage = hasCapability($currentUser, 'create_source')
@@ -422,7 +422,7 @@
                     >
                   {/if}
                 {:else if source.status === 'ok' || source.status === 'failing'}
-                  <!-- The shared, last known status (#276); click to check again
+                  <!-- The shared, last known status; click to check again
                        (needs manage sources on the source). -->
                   {#if source.my_capabilities.includes('manage_source')}
                     <button

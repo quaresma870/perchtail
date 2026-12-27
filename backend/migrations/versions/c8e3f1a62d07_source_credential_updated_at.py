@@ -4,7 +4,7 @@ Revision ID: c8e3f1a62d07
 Revises: d7e3b9a4c162
 Create Date: 2026-11-08 18:30:00.000000
 
-When each source's credential was last set (#248), for its age in the
+When each source's credential was last set, for its age in the
 Sources list. Existing credentials have no date: their age is unknown until
 they're next changed.
 """

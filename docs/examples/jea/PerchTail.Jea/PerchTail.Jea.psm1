@@ -6,6 +6,9 @@
 #   %ProgramData%\PerchTail\jea-roots.txt (one folder per line);
 # - refuses a path that goes through a junction or symbolic link below a
 #   root, without following it;
+# - checks, on the handle of each file it opens to read, that the file is
+#   the path asked for (GetFinalPathNameByHandle), so a junction or link put
+#   in place after that check is refused too;
 # - only reads, opening files with FileShare.ReadWrite|Delete so a log a
 #   service is still writing can be read;
 # - returns text (base64 where it carries bytes), never live objects.
@@ -20,6 +23,54 @@ $script:RootsFile = Join-Path $env:ProgramData 'PerchTail\jea-roots.txt'
 $script:MaxBlock = 4MB
 $script:MaxRange = 1MB
 $script:MaxHead = 4KB
+
+# Where a file opened really is, asked of its handle: Is(handle, root, path)
+# is true only when the handle's final path is `path` below the final path
+# of `root`, compared ignoring case. The module's code runs in FullLanguage
+# even though the session is NoLanguage, so it may define this type; the
+# caller can't. PerchTail's WinRS connector uses the same type.
+if (-not ('PerchTail.FinalPath' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+namespace PerchTail {
+public static class FinalPath {
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern uint GetFinalPathNameByHandleW(
+SafeFileHandle file, StringBuilder path, uint size, uint flags);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern SafeFileHandle CreateFileW(
+string name, uint access, uint share, IntPtr security, uint disposition, uint flags,
+IntPtr template);
+static string Of(SafeFileHandle file) {
+StringBuilder path = new StringBuilder(32768);
+uint n = GetFinalPathNameByHandleW(file, path, 32768, 0);
+if (n == 0 || n >= 32768) return null;
+string p = path.ToString();
+if (p.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + p.Substring(8);
+if (p.StartsWith(@"\\?\", StringComparison.Ordinal)) return p.Substring(4);
+return p;
+}
+public static bool Is(SafeFileHandle file, string root, string path) {
+string top = root.TrimEnd('\\');
+if (!path.StartsWith(top + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+using (SafeFileHandle folder = CreateFileW(
+root, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+if (folder.IsInvalid) return false;
+string real = Of(file);
+string realTop = Of(folder);
+if (real == null || realTop == null) return false;
+return string.Equals(
+real, realTop.TrimEnd('\\') + path.Substring(top.Length),
+StringComparison.OrdinalIgnoreCase);
+}
+}
+}
+}
+'@
+}
 
 function Get-PerchTailAllowedRoots {
     if (-not (Test-Path -LiteralPath $script:RootsFile)) { return @() }
@@ -73,10 +124,24 @@ function Resolve-PerchTailPath([string] $Path) {
     throw 'PERCHTAIL_OUTSIDE_BASE'
 }
 
+# The file, opened to read, once its handle says it is the path that
+# Resolve-PerchTailPath checked under one of the roots. [IO.File]::Open
+# follows junctions and links, so one put in place after that check would
+# otherwise be read; PerchTail reads PERCHTAIL_LINK_TARGET as a link to
+# something it may not show.
 function Open-PerchTailFile([string] $Full) {
+    if ([IO.Directory]::Exists($Full)) { throw 'PERCHTAIL_IS_A_DIRECTORY' }
     if (-not [IO.File]::Exists($Full)) { throw 'PERCHTAIL_NOT_FOUND' }
     $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
-    [IO.File]::Open($Full, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+    # A file gone since the check above is "not found", not an error.
+    try { $stream = [IO.File]::Open($Full, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { throw 'PERCHTAIL_NOT_FOUND' }
+    foreach ($root in Get-PerchTailAllowedRoots) {
+        $rootKey = if ($root.Length -eq 2) { "$root\" } else { $root }
+        if ([PerchTail.FinalPath]::Is($stream.SafeFileHandle, $rootKey, $Full)) { return $stream }
+    }
+    $stream.Dispose()
+    throw 'PERCHTAIL_LINK_TARGET'
 }
 
 function Read-PerchTailBytes($Stream, [long] $Offset, [int] $Count) {
@@ -137,8 +202,10 @@ function Get-PerchTailSize {
     $ErrorActionPreference = 'Stop'
     $full = Resolve-PerchTailPath $Path
     if (-not $full) { throw 'PERCHTAIL_OUTSIDE_BASE' }
+    if ([IO.Directory]::Exists($full)) { throw 'PERCHTAIL_IS_A_DIRECTORY' }
     if (-not [IO.File]::Exists($full)) { throw 'PERCHTAIL_NOT_FOUND' }
-    [string] [IO.FileInfo]::new($full).Length
+    try { [string] [IO.FileInfo]::new($full).Length }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { throw 'PERCHTAIL_NOT_FOUND' }
 }
 
 <#

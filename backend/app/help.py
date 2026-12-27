@@ -91,6 +91,8 @@ HELP_DOCUMENTS: dict[str, DocumentAudience] = {
             # only (app/api/smtp_settings.py).
             "admin-guide/email": (SUPER_ADMIN,),
             "admin-guide/redaction": (SUPER_ADMIN,),
+            # System channels and their subscriptions are super admins' only.
+            "admin-guide/system-events": (SUPER_ADMIN,),
         },
     ),
     "source-setup": DocumentAudience(ADMINISTRATION, _SOURCES),
@@ -119,9 +121,11 @@ HELP_DOCUMENTS: dict[str, DocumentAudience] = {
     ),
     "install-from-source": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
     "upgrade": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
+    "updater": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
     "backup-and-restore": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
     "kubernetes": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
     "monitoring": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
+    "log-shipping": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
     "sizing": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
     "high-availability": DocumentAudience(OPERATION, (SUPER_ADMIN,)),
     "troubleshooting": DocumentAudience(

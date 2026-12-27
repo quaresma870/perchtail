@@ -16,6 +16,7 @@ import contextlib
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -32,7 +33,7 @@ logger = get_logger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
-# Keepalive (#333): the server pings each agent this often, and drops a
+# Keepalive: the server pings each agent this often, and drops a
 # connection it has heard nothing from (no answer, no message) for
 # AGENT_DEAD_AFTER_SECONDS -- a half-open connection a NAT or firewall
 # dropped silently would otherwise keep showing the agent as connected.
@@ -59,13 +60,13 @@ class AgentTimeoutError(AgentError):
 class AgentCommandError(AgentError):
     """The agent itself reported a failure (e.g. path not found) via a
     `*_error` message. `code` is "too_large" (with `size`) when a streamed
-    fetch is over the limit (#205); None otherwise, and from older agents.
+    fetch is over the limit; None otherwise, and from older agents.
     With "too_large", `limit` is which limit the agent says was passed:
     "fetch" (max_bytes) or "decompressed" (max_decompressed); None from an
     agent that doesn't say.
     `message_type` is the message's own type: "unknown_error" means the
-    agent doesn't know the command (#319: an agent older than 0.7 asked to
-    upgrade); "redaction_error" that it refused to redact (#382, #249), with
+    agent doesn't know the command (an agent older than 0.7 asked to
+    upgrade); "redaction_error" that it refused to redact, with
     `rule` the id of the rule it can't run, when that's why. Code
     "link_target" (FEATURE_LINKS) refuses a path that isn't where the
     command expected: `real` is where it is, relative to the base path, or
@@ -95,7 +96,7 @@ class AgentCommandError(AgentError):
 
 # What a connection announced it can do (X-PerchTail-Agent-Features): the
 # agent redacts on its host what it sends for a command with a `redact`
-# block, and lists and extracts archives itself (#382, #249).
+# block, and lists and extracts archives itself.
 FEATURE_REDACTION = "redaction/1"
 # The agent says where links lead: a listing carries each entry's real path
 # when a link leads elsewhere, and a content command is read only when its
@@ -113,6 +114,14 @@ FEATURE_LINKS = "links/1"
 # An agent that announced it before list_archive sent progress ignores the
 # field there and answers within the wait or not at all, as before.
 FEATURE_PROGRESS = "progress/1"
+# The agent says, before the first chunk of a streamed `fetch` of a file as
+# it is stored (no `redact` block, member or decompression), the size of the
+# file it opened, in a `fetch_size` message: the open's expected size
+# (app/fetch_control.py). Sent only for a command sent with `size`, which
+# only a connection that announced it gets, from an open that wants it. Only
+# taken from such a connection, for such a command, and only the first one;
+# anything else is ignored. Only indicative: the fetch's limits stay as they were.
+FEATURE_SIZE = "size/1"
 # The commands that are asked for progress.
 PROGRESS_COMMANDS = frozenset({"fetch", "read_range", "fetch_archive", "list_archive"})
 
@@ -132,7 +141,7 @@ AGENT_FILE_COMMANDS = frozenset({"list", *PROGRESS_COMMANDS})
 
 
 class ArchiveSink(Protocol):
-    """Where a fetch_archive's members go (#382, #249): `start_member` is
+    """Where a fetch_archive's members go: `start_member` is
     called with each archive_member message, in order, and `write` with the
     content of the member last started. Either raises ValueError for
     something it won't accept, which fails the command."""
@@ -144,12 +153,12 @@ class ArchiveSink(Protocol):
 
 @dataclass
 class _Stream:
-    """A fetch the agent sends in `fetch_chunk` messages (#205), written to
+    """A fetch the agent sends in `fetch_chunk` messages, written to
     `sink` as each chunk arrives so the file is never held in memory."""
 
     sink: BinaryIO | ArchiveSink
     limit: int | None
-    # A fetch_archive (#382, #249): archive_member messages share `seq`
+    # A fetch_archive: archive_member messages share `seq`
     # with the chunks, and every chunk belongs to the member last started.
     archive: bool = False
     member_started: bool = False
@@ -157,6 +166,9 @@ class _Stream:
     chunks: int = 0
     written: int = 0
     last_activity: float = field(default_factory=time.monotonic)
+    # Called with the file's size from the agent's `fetch_size`
+    # (FEATURE_SIZE), at most once.
+    on_size: Callable[[int], None] | None = None
 
 
 @dataclass
@@ -167,14 +179,14 @@ class _AgentConnection:
     # The address it connected from (app/request_context.py), if known.
     address: str | None = None
     # Whether falling back to redacting on the server was logged already:
-    # once per connection (#382, #249).
+    # once per connection.
     fallback_logged: bool = False
     pending: dict[str, asyncio.Future] = field(default_factory=dict)
     streams: dict[str, _Stream] = field(default_factory=dict)
     # When the agent last said a command asked for progress that isn't
     # streamed (a read_range) is still running (FEATURE_PROGRESS).
     progress: dict[str, float] = field(default_factory=dict)
-    # When the agent last sent anything (#333), for the keepalive.
+    # When the agent last sent anything, for the keepalive.
     last_message_at: float = field(default_factory=time.monotonic)
     # The agent's places for file commands, and for those that redact
     # (AGENT_PARALLEL_COMMANDS, AGENT_PARALLEL_REDACTIONS).
@@ -204,6 +216,14 @@ async def _agent_room(connection: _AgentConnection, command: dict):
     finally:
         if redacting:
             connection.redaction_slots.release()
+
+
+def _request_id(message: dict) -> str:
+    """The command a message from the agent answers: its `id`, a string. Any
+    other value (an agent that misbehaves) answers no command, rather than
+    failing the receive loop and with it the connection."""
+    request_id = message.get("id")
+    return request_id if isinstance(request_id, str) else ""
 
 
 def _fail_pending(connection: _AgentConnection, reason: str) -> None:
@@ -249,6 +269,10 @@ class AgentRegistry:
     def __init__(self):
         self._connections: dict[int, _AgentConnection] = {}
         self._replaced: dict[int, ConnectionReplaced] = {}
+        # When this process saw each source's agent go (unregister or
+        # disconnect), for the `agent.disconnected` system event
+        # (app/notifications/events.py). Cleared when it connects again.
+        self._disconnected_at: dict[int, datetime] = {}
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -278,7 +302,7 @@ class AgentRegistry:
     def redacts_on_host(self, source_id: int) -> bool:
         """Whether the source's connected agent redacts on its host
         (FEATURE_REDACTION), so content with redaction never leaves it
-        unredacted (#382, #249)."""
+        unredacted."""
         return FEATURE_REDACTION in self.features(source_id)
 
     def first_redaction_fallback(self, source_id: int) -> bool:
@@ -314,6 +338,7 @@ class AgentRegistry:
             self._connections[source_id] = _AgentConnection(
                 websocket=websocket, features=frozenset(features), address=address
             )
+            self._disconnected_at.pop(source_id, None)
             if replaced is None:
                 self._replaced.pop(source_id, None)
             elif replaced.address != address:
@@ -330,6 +355,12 @@ class AgentRegistry:
             )
         logger.info("agent.connected", source_id=source_id)
         return replaced
+
+    def disconnected_at(self, source_id: int) -> datetime | None:
+        """When this process saw the source's agent go, while it hasn't
+        connected again; None if it never did here."""
+        with self._lock:
+            return self._disconnected_at.get(source_id)
 
     def connection_replaced(self, source_id: int) -> ConnectionReplaced | None:
         """The source's warning that its connection was replaced by one from
@@ -350,6 +381,7 @@ class AgentRegistry:
             if websocket is not None and connection.websocket is not websocket:
                 return
             del self._connections[source_id]
+            self._disconnected_at[source_id] = utcnow()
         # Anything still awaiting a response when the agent drops must be
         # woken up with an error rather than hanging until its own timeout.
         _fail_pending(connection, "agent disconnected")
@@ -365,6 +397,8 @@ class AgentRegistry:
         connection to close."""
         with self._lock:
             connection = self._connections.pop(source_id, None)
+            if connection is not None:
+                self._disconnected_at[source_id] = utcnow()
         if connection is None:
             return False
         logger.info("agent.disconnected_by_server", source_id=source_id, reason=reason)
@@ -382,7 +416,7 @@ class AgentRegistry:
         return connection is not None and connection.websocket is websocket
 
     def touch(self, source_id: int, websocket: WebSocket) -> None:
-        """Records that the agent just sent something (#333)."""
+        """Records that the agent just sent something."""
         with self._lock:
             connection = self._connections.get(source_id)
         if connection is not None and connection.websocket is websocket:
@@ -396,7 +430,7 @@ class AgentRegistry:
         interval: float = AGENT_PING_INTERVAL_SECONDS,
         dead_after: float = AGENT_DEAD_AFTER_SECONDS,
     ) -> bool:
-        """The keepalive for one connection (#333), run alongside its receive
+        """The keepalive for one connection, run alongside its receive
         loop: pings the agent every `interval` and returns True once nothing
         has come from it for `dead_after` -- the connection is then
         unregistered, so the source shows as disconnected, and the caller
@@ -428,14 +462,18 @@ class AgentRegistry:
         """Called from the WS endpoint's receive loop (already on the main
         event loop) when the agent sends a `*_result`/`*_error` message.
         With `websocket`, a message from a connection that has since been
-        replaced is ignored: only the current connection answers commands."""
+        replaced is ignored: only the current connection answers commands.
+        A `fetch_size` (FEATURE_SIZE) never answers one (receive_size)."""
+        if message.get("type") == "fetch_size":
+            self.receive_size(source_id, message, websocket)
+            return
         with self._lock:
             connection = self._connections.get(source_id)
         if connection is None:
             return
         if websocket is not None and connection.websocket is not websocket:
             return
-        request_id = message.get("id", "")
+        request_id = _request_id(message)
         future = connection.pending.get(request_id)
         if future is None or future.done():
             return
@@ -473,7 +511,7 @@ class AgentRegistry:
         self, source_id: int, message: dict, websocket: WebSocket | None = None
     ) -> None:
         """Called from the WS endpoint's receive loop for each `fetch_chunk`
-        of a streamed fetch (#205): writes it to the command's sink. The
+        of a streamed fetch: writes it to the command's sink. The
         write is awaited before the next message is read, so a slow disk
         slows the agent down (TCP backpressure) instead of piling chunks up
         in memory. Any problem fails the command, never the connection."""
@@ -483,7 +521,7 @@ class AgentRegistry:
             return
         if websocket is not None and connection.websocket is not websocket:
             return
-        request_id = message.get("id", "")
+        request_id = _request_id(message)
         future = connection.pending.get(request_id)
         stream = connection.streams.get(request_id)
         if future is None or future.done() or stream is None:
@@ -530,7 +568,7 @@ class AgentRegistry:
         self, source_id: int, message: dict, websocket: WebSocket | None = None
     ) -> None:
         """Called from the WS endpoint's receive loop for each
-        `archive_member` of a fetch_archive (#382, #249): hands it to the
+        `archive_member` of a fetch_archive: hands it to the
         command's sink, which starts the member's file. Numbered with the
         chunks; out of order, or for a command that isn't a fetch_archive,
         it fails the command."""
@@ -540,7 +578,7 @@ class AgentRegistry:
             return
         if websocket is not None and connection.websocket is not websocket:
             return
-        request_id = message.get("id", "")
+        request_id = _request_id(message)
         future = connection.pending.get(request_id)
         stream = connection.streams.get(request_id)
         if future is None or future.done() or stream is None:
@@ -576,7 +614,7 @@ class AgentRegistry:
             return
         if websocket is not None and connection.websocket is not websocket:
             return
-        request_id = message.get("id", "")
+        request_id = _request_id(message)
         future = connection.pending.get(request_id)
         if future is None or future.done():
             return
@@ -586,6 +624,31 @@ class AgentRegistry:
             stream.last_activity = now
         elif request_id in connection.progress:
             connection.progress[request_id] = now
+
+    def receive_size(
+        self, source_id: int, message: dict, websocket: WebSocket | None = None
+    ) -> None:
+        """A `fetch_size` (FEATURE_SIZE): the size of the file a streamed
+        fetch reads, before its first chunk, handed to the command's
+        `on_size`. Ignored, without failing the command or the connection,
+        from a connection that didn't announce the feature or has since been
+        replaced, for a command nobody waits on or that didn't ask for it,
+        after the first one, and when `size` isn't a whole number of bytes."""
+        with self._lock:
+            connection = self._connections.get(source_id)
+        if connection is None or FEATURE_SIZE not in connection.features:
+            return
+        if websocket is not None and connection.websocket is not websocket:
+            return
+        request_id = _request_id(message)
+        future = connection.pending.get(request_id)
+        stream = connection.streams.get(request_id)
+        if future is None or future.done() or stream is None or stream.on_size is None:
+            return
+        on_size, stream.on_size = stream.on_size, None  # only the first one counts
+        size = message.get("size")
+        if isinstance(size, int) and not isinstance(size, bool) and size >= 0:
+            on_size(size)
 
     async def _send_command(
         self,
@@ -597,6 +660,7 @@ class AgentRegistry:
         archive: bool = False,
         require_feature: str | tuple[str, ...] | None = None,
         progress: bool = False,
+        on_size: Callable[[int], None] | None = None,
     ) -> dict:
         with self._lock:
             connection = self._connections.get(source_id)
@@ -629,6 +693,15 @@ class AgentRegistry:
             progress = progress and FEATURE_PROGRESS in connection.features
             if progress:
                 command = {**command, "progress": True}
+            # Asked for the file's size only by an open that wants it, from a
+            # connection that announced it: the agent sends a `fetch_size`
+            # only for a command with `size`, so an agent never sends one to
+            # a server that doesn't know the message.
+            asks_size = (
+                sink is not None and on_size is not None and FEATURE_SIZE in connection.features
+            )
+            if asks_size:
+                command = {**command, "size": True}
             request_id = command["id"]
             future: asyncio.Future = self._loop.create_future()
             connection.pending[request_id] = future
@@ -636,6 +709,8 @@ class AgentRegistry:
             completed = False
             if sink is not None:
                 stream = _Stream(sink=sink, limit=limit, archive=archive)
+                if asks_size:
+                    stream.on_size = on_size
                 connection.streams[request_id] = stream
             elif progress:
                 connection.progress[request_id] = time.monotonic()
@@ -699,6 +774,7 @@ class AgentRegistry:
         archive: bool = False,
         require_feature: str | tuple[str, ...] | None = None,
         command_id: str | None = None,
+        on_size: Callable[[int], None] | None = None,
         **fields,
     ) -> dict:
         """The entry point collectors/agent.py actually calls — runs on
@@ -707,16 +783,19 @@ class AgentRegistry:
         this thread until it completes.
 
         With `sink`, `fetch_chunk` messages for this command are written to
-        it as they arrive, refusing more than `limit` bytes (#205); the
+        it as they arrive, refusing more than `limit` bytes; the
         timeout then applies to the wait for each chunk, not to the whole
-        transfer. With `archive` (a fetch_archive, #382, #249), `sink` is an
+        transfer. With `archive` (a fetch_archive), `sink` is an
         ArchiveSink and also gets the archive_member messages, and `limit`
         counts the content of every member. With `require_feature` (one or
         several), the command is only sent to a connection that announced
         them (AgentCommandError coded "feature_missing" otherwise, or
         "links_missing" for FEATURE_LINKS). `command_id`
         sets the command's id, for a caller that tracks later messages about
-        it (an upgrade's progress, #319).
+        it (an upgrade's progress). With `on_size` and `sink`, a connection
+        that announced FEATURE_SIZE is asked for the file's size (`size` in
+        the command) and hands it the size from the agent's `fetch_size`
+        (receive_size).
 
         A content command (PROGRESS_COMMANDS) sent to an agent that
         announced FEATURE_PROGRESS asks it for progress: each progress
@@ -740,6 +819,7 @@ class AgentRegistry:
                 archive=archive,
                 require_feature=require_feature,
                 progress=progress,
+                on_size=on_size,
             ),
             self._loop,
         )

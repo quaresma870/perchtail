@@ -5,13 +5,21 @@ from sqlmodel import Session, select
 from app import password_policy
 from app.audit import record_audit_event
 from app.auth.models import AuditLog, AuthProviderType, Role, SSOProtocol, SSOProviderConfig, User
-from app.auth.providers.local import create_local_user
+from app.auth.providers.local import MAX_LOCAL_USERNAME, create_local_user
 from app.auth.providers.oidc import read_provider_config
 from app.auth.rbac import create_role
 from app.config import get_settings
 from app.initial_admin_password import write_initial_admin_password
 from app.logging_config import get_logger
-from app.models import Alert, PatternKind, Protocol, Rule, RuleType, SmtpSettings, Source
+from app.models import (
+    NotificationChannel,
+    PatternKind,
+    Protocol,
+    Rule,
+    RuleType,
+    SmtpSettings,
+    Source,
+)
 from app.redaction_rules import seed_builtin_redaction_rules
 from app.severity_patterns import seed_default_global_patterns
 
@@ -33,7 +41,7 @@ def _has_salt_dependent_data(session: Session) -> bool:
         select(User.id).where(User.mfa_secret_encrypted.is_not(None)),
         select(SmtpSettings.id).where(SmtpSettings.password_encrypted.is_not(None)),
         select(AuditLog.id).where(AuditLog.row_hash.is_not(None)),
-        select(Alert.id),
+        select(NotificationChannel.id),
     )
     return any(session.exec(query).first() is not None for query in checks)
 
@@ -155,6 +163,12 @@ def seed_initial_super_admin(session: Session) -> User | None:
         return None
 
     settings = get_settings()
+    # Before anything is created, so the next start tries again.
+    if len(settings.initial_admin_username) > MAX_LOCAL_USERNAME:
+        raise RuntimeError(
+            f"INITIAL_ADMIN_USERNAME is longer than {MAX_LOCAL_USERNAME} characters, the most "
+            "a new account's username takes. Set a shorter one and start PerchTail again."
+        )
     role = create_role(
         session,
         actor_user_id=None,
@@ -263,6 +277,6 @@ def seed_severity_patterns(session: Session) -> None:
 
 
 def seed_redaction_rules(session: Session) -> None:
-    """The built-in redaction rules (#382, #249), disabled; the idempotent
+    """The built-in redaction rules, disabled; the idempotent
     seed is in app.redaction_rules, next to the effective-rule resolution."""
     seed_builtin_redaction_rules(session)

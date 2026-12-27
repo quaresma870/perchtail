@@ -1,4 +1,4 @@
-/** Up to two letters for the user menu's avatar (#298): the first letter of
+/** Up to two letters for the user menu's avatar: the first letter of
  * the first two words of the name ("Ana Maria Costa" -> "AM", "joao.silva"
  * -> "JS"), or the first two letters of a single word ("admin" -> "AD"). */
 export function userInitials(name: string): string {

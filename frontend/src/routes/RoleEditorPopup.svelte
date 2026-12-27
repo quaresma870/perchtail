@@ -5,7 +5,7 @@
   import RoleEditor from './RoleEditor.svelte'
   import Roles from './Roles.svelte'
 
-  /** #/settings/roles/new and #/settings/roles/:id (#302): the role editor
+  /** #/settings/roles/new and #/settings/roles/:id: the role editor
    * in a popup over the roles list. The address stays the editor's, so
    * links, back and reload still work; creating a role moves on to its
    * own address, to add its grants. */

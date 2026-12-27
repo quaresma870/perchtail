@@ -1,4 +1,4 @@
-"""The redaction engine (#382, #249): replaces secrets, card numbers and
+"""The redaction engine: replaces secrets, card numbers and
 personal data in file content with `[redacted: <label>]` before the content
 leaves the server. It never changes the source; callers run it on what they
 fetched.

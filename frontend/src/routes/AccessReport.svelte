@@ -21,6 +21,7 @@
     parseInactiveDays,
     placeText,
     reportUrl,
+    roleText,
     viaText,
   } from '../lib/access-report'
   import { formatAuditTime } from '../lib/audit-format'
@@ -36,7 +37,7 @@
     AccessReportView,
   } from '../lib/types'
 
-  // Settings -> Access review (#384). Everything shown comes from
+  // Settings -> Access review. Everything shown comes from
   // GET /access-report, which decides what this user may see; each load and
   // each export is generated, and audited, by the server.
 
@@ -245,7 +246,7 @@
                   <span class="username">{user.username}</span>
                   {#if user.display_name}<span class="display-name">{user.display_name}</span>{/if}
                 </td>
-                <td>{user.role.name}</td>
+                <td>{roleText(user.role)}</td>
                 <td>{groupsText(user)}</td>
                 <td>{loginMethod(user)}</td>
                 <td class="nowrap">{user.last_login_at ? formatAuditTime(user.last_login_at) : 'Never'}</td>
@@ -345,7 +346,7 @@
                       <span class="username">{holder.username}</span>
                       {#if holder.display_name}<span class="display-name">{holder.display_name}</span>{/if}
                     </td>
-                    <td>{holder.role.name}</td>
+                    <td>{roleText(holder.role)}</td>
                     <td class="via">
                       {#each holder.via as v, j (j)}<span>{viaText(v, formatAuditTime)}</span>{/each}
                     </td>

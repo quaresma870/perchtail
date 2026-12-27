@@ -7,7 +7,7 @@
   import SourceOverview from './SourceOverview.svelte'
   import Sources from './Sources.svelte'
 
-  /** #/settings/sources/new and #/settings/sources/:id/edit (#302): the
+  /** #/settings/sources/new and #/settings/sources/:id/edit: the
    * source editor in a popup over the page it was opened from -- the
    * sources list (new, or Edit in the list: ?from=list) or the source's
    * own page. The address stays the editor's, so links, back and reload

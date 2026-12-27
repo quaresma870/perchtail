@@ -14,7 +14,7 @@
   const LOCKED_HINT = 'Only a super admin can change it.'
   $: switchLocked = !$currentUser?.is_super_admin
 
-  // Live alerts (#305).
+  // Live alerts.
   let alertsIntervalInput = '60'
   let alertsIntervalSaved = 60
   let alertsIntervalError = ''

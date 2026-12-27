@@ -35,19 +35,18 @@
   // highlight itself the same way an editor's file tree does.
   export let activeKey: string | null = null
   // Whether the user holds `download` on this source -- without it the
-  // per-entry download icon isn't shown (the endpoint would refuse anyway,
-  // #174).
+  // per-entry download icon isn't shown (the endpoint would refuse anyway).
   export let canDownload = true
-  // Just appeared in an auto-refresh (#272): highlighted for a moment.
+  // Just appeared in an auto-refresh: highlighted for a moment.
   export let isNew = false
   // Inside an archive: every member of it, listed once when the archive was
-  // expanded and kept while it's open (#347), so a folder inside it opens
+  // expanded and kept while it's open, so a folder inside it opens
   // without fetching the archive again.
   export let archiveMembers: BrowseEntry[] | null = null
   // Inside an archive: lists the archive again (Refresh in its menu).
   export let relistArchive: (() => void) | null = null
 
-  // `mode`, from the right-click menu (#287): Open (even with Compare
+  // `mode`, from the right-click menu: Open (even with Compare
   // armed), Open with Tail, Open the end, or Compare with the active tab.
   const dispatch = createEventDispatcher<{
     open: { path: string; member: string | null; name: string; size: number; mode?: OpenMode }
@@ -62,7 +61,7 @@
   let loaded = false
   let loading = false
   let error = ''
-  // The listing was capped on the server (#347): what to say about it.
+  // The listing was capped on the server: what to say about it.
   let truncatedText = ''
   // This archive's members, when this node is an archive.
   let ownMembers: BrowseEntry[] | null = null
@@ -80,7 +79,7 @@
 
   const browseUrl = () => `/sources/${sourceId}/browse?path=${encodeURIComponent(entry.path)}`
 
-  // Folders re-list themselves while open (#272); archives don't, since
+  // Folders re-list themselves while open; archives don't, since
   // listing one reads the archive (a .tar.gz whole).
   const canRefresh = entry.is_dir && archiveRoot === null
   let newPaths = new Set<string>()
@@ -122,7 +121,7 @@
     refreshError = (await refresh()) ? '' : "Couldn't refresh this folder"
   }
 
-  // Advanced filter (#274): a folder (not one inside an archive) as a scope;
+  // Advanced filter: a folder (not one inside an archive) as a scope;
   // one already covered by a selected parent shows ticked and fixed.
   $: ownScope = { sourceId, path: entry.path }
   $: inScope = $scopes.some((s) => scopeKey(s) === scopeKey(ownScope))
@@ -172,7 +171,7 @@
     }
   }
 
-  // Right-click menu (#287).
+  // Right-click menu.
   $: isArchiveNode = entry.is_archive && archiveRoot === null
   $: asFile = !entry.is_dir && !isArchiveNode
 

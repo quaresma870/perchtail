@@ -1,11 +1,13 @@
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { xml } from '@codemirror/lang-xml'
-import { type Line, RangeSetBuilder, StateEffect } from '@codemirror/state'
+import { type Line, Prec, RangeSetBuilder, StateEffect } from '@codemirror/state'
 import {
   Decoration,
   type DecorationSet,
   EditorView,
+  gutter,
+  GutterMarker,
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
@@ -67,6 +69,25 @@ export const darkTheme = EditorView.theme(
       backgroundColor: 'var(--accent-soft)',
       borderLeft: '2px solid var(--accent)',
     },
+    // The bookmark column: the whole cell takes the click and the title,
+    // the dot is drawn inside it.
+    '.cm-bookmark-gutter .cm-gutterElement': { cursor: 'pointer', padding: '0 2px' },
+    '.cm-bookmark-marker': {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: '10px',
+      height: '100%',
+    },
+    '.cm-bookmark-marker::before': {
+      content: '""',
+      width: '8px',
+      height: '8px',
+      borderRadius: '50%',
+      boxSizing: 'border-box',
+    },
+    '.cm-bookmark-marker:hover::before': { border: '1px solid var(--accent)' },
+    '.cm-bookmark-marker-on::before': { backgroundColor: 'var(--accent)' },
     '.cm-ws-glyph': {
       color: 'var(--text-faint)',
       opacity: '0.6',
@@ -87,7 +108,7 @@ export const darkTheme = EditorView.theme(
     '.cm-mark-3': { backgroundColor: 'rgba(192, 132, 252, 0.32)' },
     '.cm-mark-4': { backgroundColor: 'rgba(251, 146, 60, 0.32)' },
     '.cm-mark-5': { backgroundColor: 'rgba(94, 234, 212, 0.32)' },
-    // Values the server redacted (#382, #249).
+    // Values the server redacted.
     '.cm-redacted': {
       backgroundColor: 'rgba(148, 163, 184, 0.18)',
       borderRadius: '3px',
@@ -118,8 +139,8 @@ function visibleLines(view: EditorView): Line[] {
 // Redraws the editor once the worker's matches have arrived.
 const severityMatchesArrived = StateEffect.define<null>()
 
-/** Admin-configurable severity highlighting (see docs/design-decisions.md,
- * "Frontend and UI", and backend/app/api/severity_patterns.py)
+/** Admin-configurable severity highlighting (see
+ * backend/app/api/severity_patterns.py)
  * — colors matched tokens and optionally tints the whole line, driven by
  * whatever pattern set is effective for the currently open source, rather
  * than a fixed set of regexes. The lines in view are matched in a Web
@@ -284,7 +305,7 @@ function buildRedactionDecorations(view: EditorView): DecorationSet {
 }
 
 /** Shows the `[redacted: ...]` markers the server put in place of
- * redacted values (#382, #249) apart from the log's own text. Display
+ * redacted values apart from the log's own text. Display
  * only: the values were removed on the server. */
 export const redactionHighlighting = ViewPlugin.fromClass(
   class {
@@ -361,7 +382,7 @@ function buildWhitespaceDecorations(view: EditorView, crlfLines: Set<number>): D
 
 /** "Show all characters" toggle (Notepad++'s View -> Show Symbol): reveals
  * whitespace and CRLF-vs-LF line endings as visible glyphs. Relevant given
- * this tool spans both Linux and Windows sources (CLAUDE.md) -- spotting a
+ * this tool spans both Linux and Windows sources -- spotting a
  * CRLF/LF mismatch or trailing whitespace is a real, recurring forensic
  * need here, not a generic editor nicety. `content` is the raw fetched
  * text (needed to detect CRLF before CodeMirror's own parsing consumes the
@@ -405,11 +426,59 @@ function buildBookmarkDecorations(view: EditorView, bookmarks: number[]): Decora
   return builder.finish()
 }
 
-/** Pure client-side/session bookmarks (docs/design-decisions.md, "Scope
- * and principles": never written to the file or persisted server-side) -- `bookmarks` is a
+/** What a click in the bookmark column sends from the editor's element
+ * (bubbling, `detail` the 1-indexed line): the pane that shows the editor
+ * passes it on, as saved editor states outlive the pane that made them. */
+export const BOOKMARK_GUTTER_CLICK = 'perchtail-bookmark-gutter-click'
+
+class BookmarkGutterMarker extends GutterMarker {
+  constructor(readonly bookmarked: boolean) {
+    super()
+  }
+  eq(other: BookmarkGutterMarker) {
+    return other.bookmarked === this.bookmarked
+  }
+  toDOM() {
+    const dom = document.createElement('span')
+    dom.className = this.bookmarked ? 'cm-bookmark-marker cm-bookmark-marker-on' : 'cm-bookmark-marker'
+    dom.title = 'Toggle bookmark'
+    return dom
+  }
+}
+
+const BOOKMARKED = new BookmarkGutterMarker(true)
+const NOT_BOOKMARKED = new BookmarkGutterMarker(false)
+
+/** A narrow column left of the line numbers (there with the numbers hidden
+ * too) showing each line's bookmark; a click toggles it. */
+function bookmarkGutter(bookmarks: number[]) {
+  const marked = new Set(bookmarks)
+  return Prec.high(
+    gutter({
+      class: 'cm-bookmark-gutter',
+      lineMarker: (view, line) => (marked.has(view.state.doc.lineAt(line.from).number) ? BOOKMARKED : NOT_BOOKMARKED),
+      initialSpacer: () => NOT_BOOKMARKED,
+      domEventHandlers: {
+        mousedown(view, line, event) {
+          if ((event as MouseEvent).button !== 0) return false
+          const detail = view.state.doc.lineAt(line.from).number
+          view.dom.dispatchEvent(new CustomEvent(BOOKMARK_GUTTER_CLICK, { bubbles: true, detail }))
+          return true
+        },
+      },
+    }),
+  )
+}
+
+/** Pure client-side/session bookmarks (never written to the file or persisted server-side) -- `bookmarks` is a
  * plain list of 1-indexed line numbers, owned and toggled by Viewer.svelte
- * per open tab, rendered here the same way severity line-tints are. */
+ * per open tab, rendered here the same way severity line-tints are, and in
+ * the bookmark column. */
 export function bookmarkHighlighting(bookmarks: number[]) {
+  return [bookmarkGutter(bookmarks), bookmarkLines(bookmarks)]
+}
+
+function bookmarkLines(bookmarks: number[]) {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet
@@ -426,8 +495,7 @@ export function bookmarkHighlighting(bookmarks: number[]) {
   )
 }
 
-/** Per-file-type syntax highlighting (docs/design-decisions.md, "Live
- * browsing, scratch and the viewer"), picked from the open file's own extension
+/** Per-file-type syntax highlighting, picked from the open file's own extension
  * (see file-language.ts) -- `@codemirror/lang-json`/`lang-xml`/
  * `lang-javascript` were already-installed dependencies, unused anywhere
  * in the codebase until now. Returns `[]` for anything unrecognized (most

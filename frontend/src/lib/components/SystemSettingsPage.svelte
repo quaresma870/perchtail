@@ -71,7 +71,7 @@
     margin: 0;
     color: var(--text);
   }
-  /* Settings are grouped in cards that fill the page width (#357): two or
+  /* Settings are grouped in cards that fill the page width: two or
      three columns on a wide screen, one on a narrow one. */
   .grid {
     columns: 3 420px;

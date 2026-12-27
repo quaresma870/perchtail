@@ -1,6 +1,6 @@
 import { writable } from 'svelte/store'
 
-/** A question asked in a popup instead of the browser's confirm() (#301). */
+/** A question asked in a popup instead of the browser's confirm(). */
 export interface ConfirmRequest {
   title: string
   message: string

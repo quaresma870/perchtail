@@ -4,9 +4,9 @@ Revision ID: d7e3b9a4c162
 Revises: a3f5c8e17b42
 Create Date: 2026-11-08 20:00:00.000000
 
-Each scheduled job's last run (#327): when it started and finished, whether
+Each scheduled job's last run: when it started and finished, whether
 it worked and why not, so an overdue job runs soon after a restart. Each
-source's background-check backoff (#343): consecutive failed checks and
+source's background-check backoff: consecutive failed checks and
 until when they're skipped.
 """
 

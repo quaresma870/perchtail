@@ -14,6 +14,7 @@ from app.auth.rbac import (
     folder_in_reach,
     holds_capability_at,
     move_keeps_access_within,
+    not_found,
     org_reach,
     require_any_global_capability,
     require_global_capability,
@@ -56,7 +57,7 @@ class FolderUpdate(BaseModel):
 def _get_customer_or_404(session: Session, user: User, customer_id: int) -> Customer:
     customer = session.get(Customer, customer_id)
     if customer is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
+        raise not_found("Customer not found", user=user)
     if not customer_in_reach(session, user, customer_id):
         raise concealed("Customer not found", reason="customer_out_of_reach", user=user)
     return customer
@@ -68,7 +69,7 @@ def _get_folder_or_404(session: Session, user: User, folder_id: int) -> Folder:
     doesn't exist."""
     folder = session.get(Folder, folder_id)
     if folder is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=FOLDER_NOT_FOUND)
+        raise not_found(FOLDER_NOT_FOUND, user=user)
     if not folder_in_reach(session, user, folder_id):
         raise concealed(FOLDER_NOT_FOUND, reason="folder_out_of_reach", user=user)
     return folder
@@ -86,7 +87,7 @@ def _validate_parent(
         return
     parent = session.get(Folder, parent_folder_id)
     if parent is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=PARENT_NOT_FOUND)
+        raise not_found(PARENT_NOT_FOUND, user=user)
     if not folder_in_reach(session, user, parent_folder_id):
         raise concealed(PARENT_NOT_FOUND, reason="folder_out_of_reach", user=user)
     if parent.customer_id != customer_id:

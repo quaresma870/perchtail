@@ -1,15 +1,17 @@
-// Display helpers for Settings -> Access review (#384). The report itself,
+// Display helpers for Settings -> Access review. The report itself,
 // and what it may show, comes from the server (GET /access-report,
 // backend/app/access_report.py); nothing here adds to or widens it. These
 // only group, filter and word what the API sent.
 
 import { ALL_CAPABILITIES, CAPABILITY_LABELS, SCOPE_TYPE_LABELS } from './capabilities'
+import { OUTSIDE_AUTHORITY_ROLE } from './sso-mappings'
 import { matchesText } from './table-view'
 import type {
   AccessReportAccess,
   AccessReportFlag,
   AccessReportHolder,
   AccessReportPlace,
+  AccessReportRole,
   AccessReportSource,
   AccessReportUser,
   AccessReportVia,
@@ -107,10 +109,16 @@ export function filterUsers(
     (user) =>
       (flags.size === 0 || user.flags.some((flag) => flags.has(flag))) &&
       matchesText(
-        [user.username, user.display_name, user.role.name, ...user.groups.map((g) => g.name)],
+        [user.username, user.display_name, roleText(user.role), ...user.groups.map((g) => g.name)],
         query,
       ),
   )
+}
+
+/** A user's role, or the wording of one beyond the viewer's authority,
+ * which the server doesn't name. */
+export function roleText(role: AccessReportRole): string {
+  return role.outside_authority || role.name === null ? OUTSIDE_AUTHORITY_ROLE : role.name
 }
 
 /** The names of a user's groups, or a dash. */
@@ -209,7 +217,7 @@ export function holdersByCapability(
 function viaWho(via: AccessReportVia, formatTime: (iso: string) => string): string {
   switch (via.principal_type) {
     case 'role':
-      return `Role ${via.principal_name}`
+      return via.principal_name === null ? OUTSIDE_AUTHORITY_ROLE : `Role ${via.principal_name}`
     case 'group':
       return via.principal_name === null ? HIDDEN_GROUP : `Group ${via.principal_name}`
     case 'user':

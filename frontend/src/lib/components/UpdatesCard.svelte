@@ -1,13 +1,17 @@
 <script lang="ts">
-  // Settings -> Backups and updates -> Updates (#215), for super admins: the running
+  // Settings -> Backups and updates -> Updates, for super admins: the running
   // version, the latest release, and how to upgrade the way this instance
-  // was installed. No one-click upgrade: that would need the Docker socket
-  // or write access to the install, which PerchTail doesn't get.
+  // was installed. With an updater set up (UPDATER_URL) and the switch on,
+  // Upgrade now upgrades the server through it (lib/upgrade.ts); PerchTail
+  // itself never gets the Docker socket or write access to the install.
   import { onMount } from 'svelte'
   import { api, ApiError } from '../api'
   import { systemSettings } from '../settings'
   import type { InstallMethod, SystemSettings, UpdateStatus } from '../types'
+  import { availability, AVAILABILITY_TEXT, type UpgradeStatus } from '../upgrade'
   import { upgradeGuide, upgradeSteps } from '../upgrade-steps'
+  import UpgradeDialog from './UpgradeDialog.svelte'
+  import UpgradeProgress from './UpgradeProgress.svelte'
 
   const INSTALL_LABELS: Record<InstallMethod, string> = {
     docker: 'Docker image',
@@ -19,6 +23,10 @@
   let error = ''
   let checking = false
   let toggling = false
+  let upgrade: UpgradeStatus | null = null
+  let switchingOneClick = false
+  let dialogOpen = false
+  let started = false
 
   const formatDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : null)
 
@@ -27,6 +35,32 @@
       status = await api.get<UpdateStatus>('/system/update')
     } catch (err) {
       error = err instanceof ApiError ? err.detail : 'Failed to load the update status'
+    }
+    await loadUpgrade()
+  }
+
+  async function loadUpgrade() {
+    try {
+      upgrade = await api.get<UpgradeStatus>('/system/upgrade')
+    } catch {
+      upgrade = null
+    }
+  }
+
+  async function toggleOneClick() {
+    if (!upgrade) return
+    switchingOneClick = true
+    error = ''
+    try {
+      const settings = await api.patch<SystemSettings>('/system-settings', {
+        one_click_upgrade_enabled: !upgrade.enabled,
+      })
+      systemSettings.set(settings)
+      await loadUpgrade()
+    } catch (err) {
+      error = err instanceof ApiError ? err.detail : 'Failed to change the one-click upgrade'
+    } finally {
+      switchingOneClick = false
     }
   }
 
@@ -61,7 +95,13 @@
 
   onMount(load)
 
-  $: steps = status?.latest_version ? upgradeSteps(status.install_method, status.latest_version) : ''
+  $: steps = status?.latest_version
+    ? upgradeSteps(status.install_method, status.latest_version, status.latest_digest)
+    : ''
+  $: unverified =
+    status?.install_method === 'kubernetes' && status.update_available && !status.latest_digest
+  $: offer = upgrade ? availability(upgrade) : null
+  $: running = started || (!!upgrade?.attempt && !upgrade.attempt.done)
   $: guide = status?.latest_version
     ? upgradeGuide(status.install_method, status.latest_version)
     : null
@@ -132,11 +172,38 @@
       </dd>
     </dl>
 
-    {#if status.update_available}
+    {#if running}
+      <UpgradeProgress on:ended={loadUpgrade} />
+    {:else if status.update_available}
       <div class="notice" role="status">
         <strong>Version {status.latest_version} is available.</strong> Read its release notes first:
         they say when an upgrade needs more than this (a migration, upgrading the push agents).
+        {#if offer === 'ready' && status.install_method !== 'source'}
+          <div class="upgrade-now">
+            <button type="button" class="btn btn-primary" on:click={() => (dialogOpen = true)}>
+              Upgrade now
+            </button>
+            <span class="hint">Or upgrade by hand:</span>
+          </div>
+        {:else if offer && offer !== 'ready'}
+          <p class="hint unavailable" data-testid="one-click-unavailable">{AVAILABILITY_TEXT[offer]}</p>
+        {/if}
         <pre class="steps">{steps}</pre>
+        {#if unverified}
+          <p class="hint warn" data-testid="release-unverified">
+            Couldn't verify the release from here: check it as in
+            <a
+              href="https://github.com/quaresma870/perchtail/blob/v{status.latest_version}/docs/verifying-releases.md"
+              target="_blank"
+              rel="noopener noreferrer">Verifying releases</a
+            >.
+          </p>
+        {:else if status.install_method === 'kubernetes' && status.latest_digest}
+          <p class="hint" data-testid="release-verified">
+            The image digest was checked against the release's signature ({status.latest_verified_with}
+            key).
+          </p>
+        {/if}
         {#if guide}
           <p class="hint">
             The whole procedure, with rolling back:
@@ -146,6 +213,19 @@
       </div>
     {:else if status.latest_version}
       <p class="hint ok">✓ This is the latest release.</p>
+    {/if}
+
+    {#if upgrade?.last_result}
+      <p class="hint" data-testid="upgrade-last-result">
+        Last one-click upgrade, {formatDate(upgrade.last_result.at)}:
+        {#if upgrade.last_result.result === 'succeeded'}
+          upgraded to {upgrade.last_result.to_version}.
+        {:else if upgrade.last_result.result === 'rolled_back'}
+          rolled back to {upgrade.last_result.from_version} ({upgrade.last_result.reason ?? 'unknown'}).
+        {:else}
+          failed ({upgrade.last_result.reason ?? 'unknown'}).
+        {/if}
+      </p>
     {/if}
 
     <button
@@ -158,9 +238,52 @@
     </button>
   {/if}
   </div>
+
+  {#if upgrade?.configured}
+    <div class="setting-row">
+      <div>
+        <div class="setting-name" id="one-click-upgrade-name">One-click upgrade</div>
+        <p class="hint">
+          Lets a super admin upgrade the server from here, through the updater: maintenance mode, a
+          backup, the new version, and a rollback if it doesn't start.
+          {#if upgrade.locked}
+            <span data-testid="one-click-locked">Turned off by the ONE_CLICK_UPGRADE setting on the server.</span>
+          {/if}
+        </p>
+      </div>
+      <label class="switch" title={upgrade.locked ? 'Turned off by ONE_CLICK_UPGRADE=off' : ''}>
+        <input
+          type="checkbox"
+          aria-labelledby="one-click-upgrade-name"
+          checked={upgrade.enabled && !upgrade.locked}
+          disabled={switchingOneClick || upgrade.locked}
+          on:change={toggleOneClick}
+        />
+        <span class="switch-track"></span>
+      </label>
+    </div>
+  {/if}
 </div>
 
+{#if dialogOpen && status?.latest_version}
+  <UpgradeDialog
+    version={status.latest_version}
+    releaseUrl={status.latest_url}
+    on:close={() => (dialogOpen = false)}
+    on:started={() => {
+      dialogOpen = false
+      started = true
+    }}
+  />
+{/if}
+
 <style>
+  .upgrade-now {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 0.6rem;
+  }
   /* The setting-row look of the system settings pages (app.css,
      .settings-blocks), kept here so the card looks the same anywhere. */
   .card {
@@ -191,6 +314,9 @@
     font-weight: 600;
     color: var(--text);
     margin-bottom: 0.25rem;
+  }
+  .hint.unavailable {
+    color: var(--text-muted);
   }
   .hint {
     font-size: 0.85rem;

@@ -1,4 +1,4 @@
-"""When push agents may be upgraded from the portal (#319): the system-wide
+"""When push agents may be upgraded from the portal: the system-wide
 policy, each source's own, and the window automatic upgrades run in.
 
 Settings -> Agents sets the policy for every agent -- "off" (the default),

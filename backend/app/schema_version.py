@@ -1,5 +1,4 @@
-"""Which Alembic revision the database is at, and whether this app knows it
-(#334).
+"""Which Alembic revision the database is at, and whether this app knows it.
 
 A database migrated by a newer PerchTail is at a revision this image's
 migrations don't have. Going on would run this version's code against a

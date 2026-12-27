@@ -11,12 +11,12 @@ COPY frontend/ ./
 RUN npm run build
 
 # Backend + runtime stage
-FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 WORKDIR /app/backend
 
-# python:3.12-slim's own OS packages lag behind Debian's security patches
-# between upstream rebuilds (see issue #87) — pull current packages from the
+# python:3.13-slim's own OS packages lag behind Debian's security patches
+# between upstream rebuilds — pull current packages from the
 # live Debian security mirror at build time instead of trusting whatever the
 # base image tag happened to bake in.
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
@@ -50,7 +50,7 @@ COPY backend/docker-entrypoint.sh /app/docker-entrypoint.sh
 # (a CRLF shebang stops the container from starting).
 RUN sed -i 's/\r$//' /app/docker-entrypoint.sh && chmod +x /app/docker-entrypoint.sh
 
-# The signed push-agent binaries of this version (#319), which agents
+# The signed push-agent binaries of this version, which agents
 # upgraded from the portal download from the server (app/agent_upgrades.py).
 # The release workflow puts them in agent-dist/; in any other build the
 # folder only holds its .gitkeep, and agents use the GitHub release instead.
@@ -70,7 +70,7 @@ COPY docs/*.md /app/docs/
 COPY docs/images/ /app/docs/images/
 
 # Everything stateful lives under /data, the volume docker-compose.yml
-# mounts, in one directory per kind of data (#172) so each can be mounted
+# mounts, in one directory per kind of data so each can be mounted
 # on its own: /data/db holds what must be backed up (database, credential
 # salt, SSH known_hosts -- losing the salt makes every stored credential
 # undecryptable, and losing known_hosts silently resets SSH host-key
@@ -79,7 +79,7 @@ COPY docs/images/ /app/docs/images/
 # moves them (app/data_layout.py). /data/backups holds the encrypted backups
 # `python -m app.backup` makes (docs/backup-and-restore.md); copy them off
 # the host. PERCHTAIL_INSTALL tells the Updates card under Settings ->
-# System which upgrade steps to show (#215). MALLOC_ARENA_MAX=2 keeps glibc
+# System which upgrade steps to show. MALLOC_ARENA_MAX=2 keeps glibc
 # from giving each worker thread its own malloc arena: the server then holds
 # less memory and it grows more slowly over days.
 ENV DATA_DIR=/data/db \

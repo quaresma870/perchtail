@@ -5,6 +5,11 @@
   import { api, ApiError } from '../lib/api'
   import { loginNotice } from '../lib/login-notice'
   import type { LoginOptions, SSOStatus } from '../lib/types'
+  import { maintenanceActive } from '../lib/maintenance'
+  import Maintenance from './Maintenance.svelte'
+
+  // During maintenance nobody signs in: the page says so instead of showing
+  // the form (app/maintenance.py refuses every sign-in).
 
   let username = ''
   let password = ''
@@ -12,27 +17,40 @@
   let error = ''
   let submitting = false
   let sso: SSOStatus = { enabled: false, name: null }
-  // "Forgot password?" (#244): only when recovery by email is on and ready.
+  // "Forgot password?": only when recovery by email is on and ready.
   let passwordReset = false
   // Shown once, e.g. after a password reset.
   let notice = ''
+  // The sign-in banner a super admin set (Settings -> Sign-in security):
+  // plain text, never HTML.
+  let banner: string | null = null
+  // As the server words it for a local sign-in (session_limit_reached); an
+  // SSO sign-in refused for it comes back with sso_error=session_limit.
+  const SESSION_LIMIT_MESSAGE =
+    'You already have the most sessions allowed. Sign out of one of them, or wait for it to end.'
   // Set once the password step succeeds but the account needs a second
   // factor -- switches the form to asking for the TOTP/backup code instead
   // of restarting from username/password (see lib/auth.ts's login()).
   let awaitingMfaCode = false
 
   onMount(async () => {
-    if (window.location.hash.includes('sso_error=1')) {
+    const ssoError = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('sso_error')
+    if (ssoError === 'session_limit') {
+      error = SESSION_LIMIT_MESSAGE
+    } else if (ssoError) {
       error = 'SSO sign-in failed — please try again or use your local account.'
     }
     notice = $loginNotice
     loginNotice.set('')
     const [ssoStatus, options] = await Promise.all([
       api.get<SSOStatus>('/auth/sso/status').catch(() => ({ enabled: false, name: null })),
-      api.get<LoginOptions>('/auth/login-options').catch(() => ({ password_reset: false })),
+      api
+        .get<LoginOptions>('/auth/login-options')
+        .catch((): LoginOptions => ({ password_reset: false, signin_banner: null })),
     ])
     sso = ssoStatus
     passwordReset = options.password_reset
+    banner = options.signin_banner || null
   })
 
   async function handleSubmit() {
@@ -67,12 +85,18 @@
   }
 </script>
 
+{#if $maintenanceActive}
+  <Maintenance />
+{:else}
 <div class="login-page">
   <form class="card" on:submit|preventDefault={handleSubmit}>
     <div class="brand">
       <img src="/favicon.svg" alt="" width="40" height="40" />
       <h1>PerchTail</h1>
     </div>
+    {#if banner}
+      <section class="banner" aria-label="Sign-in notice">{banner}</section>
+    {/if}
     {#if awaitingMfaCode}
       <p class="hint">Enter the 6-digit code from your authenticator app, or a backup code.</p>
       <label>
@@ -133,6 +157,7 @@
     {/if}
   </form>
 </div>
+{/if}
 
 <style>
   .login-page {
@@ -185,6 +210,18 @@
     color: var(--success);
     font-size: 0.85rem;
     margin: 0;
+  }
+  .banner {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    margin: 0;
+    padding: 0.7rem 0.8rem;
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    background: var(--bg-elevated-2);
+    color: var(--text);
+    font-size: 0.82rem;
+    line-height: 1.45;
   }
   .forgot {
     align-self: center;

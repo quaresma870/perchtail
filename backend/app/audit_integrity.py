@@ -8,7 +8,7 @@ window itself -- retention
 decides what's kept, this decides how often what's kept gets re-verified,
 and the two shouldn't be coupled just because they both touch AuditLog.
 
-Known breaks from the #213 race (#217). Before 0.5.2, two concurrent audit
+Known breaks from the pre-0.5.2 race. Before 0.5.2, two concurrent audit
 writes could chain from the same tip, so the chain forked: rows whose
 prev_hash is an earlier row's hash rather than the row just before them.
 That's a break to a linear walk, but not tampering, and the HMAC key tells
@@ -37,8 +37,11 @@ from dataclasses import dataclass, field
 from sqlmodel import Session, select
 
 from app.audit_hash_chain import (
+    _take_write_lock,
     chain_maintenance_lock,
     chain_reset_row_id,
+    compute_tip_mac,
+    expected_chain_tip,
     read_chain_marker,
     row_hash_for,
     unsigned_row_ids,
@@ -73,7 +76,7 @@ class ChainVerificationResult:
     checked_count: int
     # The first tampered row if any, else the first unrecorded race break.
     broken_row_id: int | None
-    # Breaks that match the #213 race signature but aren't recorded yet.
+    # Breaks that match the pre-0.5.2 race signature but aren't recorded yet.
     race_break_ids: list[int] = field(default_factory=list)
     # Recorded race breaks the walk accepted.
     known_break_count: int = 0
@@ -83,12 +86,16 @@ class ChainVerificationResult:
     # no longer holds it, see app.audit_hash_chain.ChainMarker),
     # "unsigned_row" (a row
     # with no hash), "hash_mismatch" (a row that doesn't verify or doesn't
-    # link), "race_breaks" (only unrecorded #213 race breaks); None when ok.
+    # link), "chain_tip_truncated"/"chain_tip_missing"/"chain_tip_forged"
+    # (the newest signed row no longer matches the signed tip stored outside
+    # the rows -- the most recent entries were deleted or rewritten, the tip
+    # was taken away, or the stored tip itself was changed; see _tip_problem),
+    # "race_breaks" (only unrecorded pre-0.5.2 race breaks); None when ok.
     reason: str | None = None
 
 
 class NoRaceBreaksError(Exception):
-    """record_known_breaks found no unrecorded break matching the #213
+    """record_known_breaks found no unrecorded break matching the pre-0.5.2
     race signature."""
 
 
@@ -112,7 +119,7 @@ class _Walk:
     known_break_count: int
 
 
-# Rows read per query while walking the chain (#346).
+# Rows read per query while walking the chain.
 WALK_BLOCK = 2000
 
 
@@ -159,8 +166,8 @@ def _recorded_known_breaks(session: Session) -> tuple[dict[int, dict], dict[int,
 
 
 def _chain_rows(session: Session):
-    """Every AuditLog row in id order, read WALK_BLOCK rows at a time
-    (#346): the walk never holds the whole table in memory."""
+    """Every AuditLog row in id order, read WALK_BLOCK rows at a time:
+    the walk never holds the whole table in memory."""
     after = None
     while True:
         query = select(
@@ -197,7 +204,7 @@ def _walk(key: bytes, session: Session, state: AuditChainState | None) -> _Walk:
     hash, so every break is found and classified (see the module
     docstring).
 
-    Rows are streamed (#346), and only what a later row can need is kept:
+    Rows are streamed, and only what a later row can need is kept:
     the hashes of rows up to the newest one a break can be (the race cutoff
     or a recorded break), which is where a break's parent can be, and the
     hashes of the recorded rows."""
@@ -342,6 +349,56 @@ def _get_or_create_state(session: Session) -> AuditChainState:
     return state
 
 
+_TIP_REASONS = frozenset({"chain_tip_truncated", "chain_tip_missing", "chain_tip_forged"})
+
+
+def _tip_problem(
+    key: bytes, session: Session, state: AuditChainState | None, marker
+) -> tuple[int | None, str] | None:
+    """Catches deletion (or rewriting) of the chain's most recent rows by
+    comparing the newest signed row against the signed tip kept outside the
+    rows (AuditChainState.tip_hash/tip_mac, app/audit_hash_chain.py).
+    Returns (broken_row_id, reason) or None when the tip vouches for the
+    newest row.
+
+    _walk and the anchor/chain_reset checks don't see this: a row deleted
+    after the tip, with the rest left internally consistent, leaves a chain
+    that still walks cleanly (id gaps are normal after rollbacks). The
+    signed tip is the hash the next row chains from, moved under the key
+    with every write, so it can't be forged by anyone who only has the
+    database. broken_row_id, when reported, is the newest surviving row
+    (for the banner); the tip itself is compared by hash."""
+    tip_mac = state.tip_mac if state else None
+    tip_hash = state.tip_hash if state else None
+    expected = expected_chain_tip(session)
+    newest_id = expected[0] if expected is not None else None
+
+    if tip_mac is None:
+        # No tip stored. With the chain marker present and something signed
+        # (or an anchor) in the database, the tip was taken away: fail
+        # closed, like chain_reset. Without the marker the chain hasn't
+        # started here yet, so there is nothing to vouch for.
+        if marker is not None and expected is not None:
+            return (newest_id, "chain_tip_missing")
+        return None
+
+    if not _hashes_match(tip_mac, compute_tip_mac(key, tip_hash)):
+        # The stored tip was changed or repointed without the key.
+        return (newest_id, "chain_tip_forged")
+
+    if expected is None:
+        # The tip signed a row, but nothing signed is left and there is no
+        # anchor: the whole log was removed (chain_reset covers this with
+        # the marker present; this catches it even without one).
+        return (None, "chain_tip_truncated")
+
+    if _hashes_match(expected[1], tip_hash):
+        return None
+    # The newest signed row no longer matches the signed tip: rows after it
+    # were deleted, or the tail was rewritten.
+    return (newest_id, "chain_tip_truncated")
+
+
 @_exclusive
 def verify_chain(key: bytes, session: Session) -> ChainVerificationResult:
     """Verifies the whole chain (see _walk) and persists the result onto
@@ -351,13 +408,25 @@ def verify_chain(key: bytes, session: Session) -> ChainVerificationResult:
 
     Status: "ok" when every break is a recorded known break; "broken" when
     any break isn't explained (tampering), with broken_row_id the first
-    one; "race_breaks" when the only unexplained breaks match the #213 race
+    one; "race_breaks" when the only unexplained breaks match the pre-0.5.2 race
     signature and can be recorded."""
     state = session.exec(select(AuditChainState)).first()
     walk = _walk(key, session, state)
     race_ids = [race.row_id for race in walk.race_breaks]
     unsigned_anchor = _unsigned_anchor_row_id(session, state)
-    reset_row = chain_reset_row_id(session, state, read_chain_marker())
+    marker = read_chain_marker()
+    reset_row = chain_reset_row_id(session, state, marker)
+    # The tip and the newest row are read with separate statements, and
+    # writers don't wait for a check: a row committed in between would look
+    # like a deleted tail. Under the write lock, which every writer takes
+    # before it moves the tip, both come from one view; it is held only from
+    # here to the caller's commit, which follows at once.
+    _take_write_lock(session)
+    if state is not None:
+        session.refresh(state)
+    else:
+        state = session.exec(select(AuditChainState)).first()
+    tip_problem = _tip_problem(key, session, state, marker)
 
     if unsigned_anchor is not None:
         status, broken_row_id, reason = "broken", unsigned_anchor, "unsigned_anchor"
@@ -366,18 +435,23 @@ def verify_chain(key: bytes, session: Session) -> ChainVerificationResult:
     elif walk.tampered_ids:
         status, broken_row_id = "broken", walk.tampered_ids[0]
         reason = "unsigned_row" if broken_row_id in walk.unsigned_ids else "hash_mismatch"
+    elif tip_problem is not None:
+        status, broken_row_id, reason = "broken", tip_problem[0], tip_problem[1]
     elif race_ids:
         status, broken_row_id, reason = "race_breaks", race_ids[0], "race_breaks"
     else:
         status, broken_row_id, reason = "ok", None, None
 
-    # Rows up to and including the first problem, as before #217: what
+    # Rows up to and including the first problem, as before 0.5.2: what
     # comes after a break isn't vouched for by the rows before it. With an
     # anchor nothing vouches for, no row is.
     if broken_row_id is None:
         checked = walk.rows_checked
     elif unsigned_anchor is not None or reset_row is not None:
         checked = 0
+    elif reason in _TIP_REASONS:
+        # The surviving rows all verified; what's missing is after them.
+        checked = walk.rows_checked
     else:
         checked = walk.checked_up_to[broken_row_id]
 
@@ -423,7 +497,7 @@ def _leaf_rows(session: Session, up_to: int, exclude: set[int]) -> list[tuple[in
 def record_known_breaks(
     key: bytes, session: Session, user_id: int | None
 ) -> ChainVerificationResult:
-    """Records every unrecorded break that matches the #213 race signature,
+    """Records every unrecorded break that matches the pre-0.5.2 race signature,
     plus the fork's leaves, in a chained `audit.chain.known_breaks_recorded`
     entry, then re-verifies. Only rows that match the signature can be
     recorded; raises NoRaceBreaksError if there are none. Does not commit."""
@@ -528,26 +602,46 @@ def run_audit_integrity_check() -> None:
     from app.db import engine
 
     with Session(engine) as session:
-        result = verify_chain(audit_chain_key(), session)
+        verify_and_report(audit_chain_key(), session, user_id=None, engine=engine)
+
+
+def verify_and_report(key: bytes, session: Session, *, user_id: int | None, engine) -> None:
+    """One verification, scheduled (user_id None) or asked for with "Verify
+    now" (app/api/audit.py, the user who asked): verify_chain, committed,
+    then a failed check audited (record_failed_check, committed), logged,
+    and the `audit.chain_broken` system event opened or, when the chain is
+    intact, closed (on `engine`, in a session of its own)."""
+    from app.notifications import events
+
+    result = verify_chain(key, session)
+    session.commit()
+    if not result.ok:
+        record_failed_check(session, result, user_id=user_id)
         session.commit()
-        if not result.ok:
-            record_failed_check(session, result, user_id=None)
-            session.commit()
-        if result.ok:
-            logger.info(
-                "audit_integrity.check_complete",
-                checked=result.checked_count,
-                known_breaks=result.known_break_count,
-            )
-        elif result.race_break_ids and result.broken_row_id in result.race_break_ids:
-            logger.warning(
-                "audit_integrity.race_breaks_unrecorded",
-                checked=result.checked_count,
-                race_break_ids=result.race_break_ids,
-            )
-        else:
-            logger.error(
-                "audit_integrity.chain_broken",
-                checked=result.checked_count,
-                broken_row_id=result.broken_row_id,
-            )
+    if result.ok:
+        logger.info(
+            "audit_integrity.check_complete",
+            checked=result.checked_count,
+            known_breaks=result.known_break_count,
+        )
+        events.resolve_event(events.AUDIT_CHAIN_BROKEN, engine=engine)
+    elif result.race_break_ids and result.broken_row_id in result.race_break_ids:
+        logger.warning(
+            "audit_integrity.race_breaks_unrecorded",
+            checked=result.checked_count,
+            race_break_ids=result.race_break_ids,
+        )
+    else:
+        logger.error(
+            "audit_integrity.chain_broken",
+            checked=result.checked_count,
+            broken_row_id=result.broken_row_id,
+        )
+        # The `audit.chain_broken` system event (never raises): another
+        # broken row is a new opening, announced again.
+        events.raise_event(
+            events.AUDIT_CHAIN_BROKEN,
+            engine=engine,
+            fingerprint=str(result.broken_row_id),
+            data={"broken_row_id": result.broken_row_id},
+        )

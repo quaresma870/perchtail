@@ -1,5 +1,5 @@
 <script lang="ts">
-  // One source or folder of the advanced filter (#274, #284): the files
+  // One source or folder of the advanced filter: the files
   // whose names match the filter, in the explorer's order. Every folder
   // below is searched right away, breadth first, through the shared
   // listing limiter (a few listings at a time, so sources aren't flooded),
@@ -96,7 +96,7 @@
     stop()
   }
 
-  // Auto-refresh (#272): the ticked folder and the folders that had files,
+  // Auto-refresh: the ticked folder and the folders that had files,
   // through the same limiter. A refresh still running when the next one
   // is due makes that one wait for the following tick.
   let refreshing = false

@@ -23,6 +23,7 @@ What you can see and do depends on your role, your groups and any access given t
 
 **With a PerchTail account:** enter your **Username** and **Password** and click **Sign in**.
 
+- Your administrator may show a notice above the sign-in form, for example about who may use the system. It is plain text set by a super admin.
 - With two-factor authentication, enter the 6-digit **Authentication code** from your app, or a backup code, and click **Verify** (**Back** starts again).
 - A new account, a reset password or an expired password must first **Set a new password**: enter the temporary or current password, then the new one, following the rules shown under the field.
 - By default, 5 failed attempts in a row lock that username for 5 minutes, and 5 failed attempts from one address lock that address for 5 minutes. The page says "Too many failed login attempts. Try again later."
@@ -38,6 +39,8 @@ When an administrator has turned on password recovery, the sign-in page shows **
 **With single sign-on:** click **Sign in with** and your organisation's provider, which handles your password and second factor. Your account is created at the first sign-in, and your role follows your identity provider groups at every sign-in: with no mapped group, you see nothing until an administrator maps one.
 
 A session lasts 12 hours by default, and ends sooner after an hour without use (also by default). A running Tail counts as use; a browser left open on the explorer doesn't. Signing in with another account in the same browser ends the previous session. **Log out** is in the menu with your name at the top right, and closes your open tabs.
+
+Your administrator may limit how many sessions one account has at once (browsers and devices signed in as you). At the limit, signing in either ends your session used longest ago, or is refused with "You already have the most sessions allowed. Sign out of one of them, or wait for it to end.": sign out on another device, or end a session under **My profile → Sessions** where you are still signed in.
 
 ## The explorer
 
@@ -111,6 +114,8 @@ The index is refreshed every 30 minutes by default, so results can be that old; 
 Each file opens in its own tab; tabs of several sources show the source's name and a coloured dot. Hover for the source and path.
 
 - **×** or a middle click closes a tab. Right-click it (or Menu key, Shift+F10) for **Close**, **Close others**, **Close to the left**/**right**, **Close all**, **Reload**, **Download**, **Compare with active tab** and **Copy path**.
+- Drag a tab onto another to move it; a line shows on which side it will land. The tab shown stays the same, and the tabs reopen in their new order after a maintenance.
+- Keyboard, anywhere in the viewer but in a text field, a list or a popup: **Alt+W** closes the tab shown, **Alt+PageUp** and **Alt+PageDown** show the previous and next tab (going round at either end), and **Alt+Shift+PageUp** and **Alt+Shift+PageDown** move the tab shown one place left or right. Ctrl+W and Ctrl+Tab stay the browser's.
 - At most 30 tabs: a 31st shows "30 files are open, the most the viewer keeps at once. Close a tab to open another."
 - Tabs stay open while you move around PerchTail, and close on page reload, sign-out, or when their source is disabled, deleted or no longer granted to you.
 
@@ -129,7 +134,7 @@ A file bigger than **Open from the end above** (Settings → Explorer and limits
 
 Until the start is loaded, line numbers, **Go to line** and Copy lines are off ("Line numbers need the whole file"); Find all and Compare say "In the loaded part only". `.gz` files and files inside archives always open whole.
 
-When opening a whole file takes more than a second, a bar shows its progress (for example "128 MB of 300 MB", or "128 MB" when the size isn't known, as on a push agent source, whose agent says the size only once it has sent the file) and **Cancel**. It may say "Waiting for the source…", "Redacting…", "Finishing…" and "Receiving…". At most three files are opened whole at once per browser tab; the others show "Queued" and wait their turn. Cancel stops the read on the source (or takes a queued file out of the queue).
+When opening a whole file takes more than a second, a bar shows its progress (for example "128 MB of 300 MB", or "128 MB" when the size isn't known, as on a push agent source whose agent is older than 1.1.0) and **Cancel**. It may say "Waiting for the source…", "Redacting…", "Finishing…" and "Receiving…". At most three files are opened whole at once per browser tab; the others show "Queued" and wait their turn. Cancel stops the read on the source (or takes a queued file out of the queue).
 
 Opened whole, a file over 200 MB first shows a warning offering **Tail the end** (last 1 MB with Tail; not for `.gz` files or files inside archives), **Download** (if you can) and **Open anyway** (can be slow).
 
@@ -152,12 +157,21 @@ On a push-agent source whose agent is older than 0.7, folders list but nothing c
 | **Highlight** | Colours every occurrence of a text, or a regular expression as `re:…`, ignoring case; several, each in its own colour. **×** removes one, **Clear highlights** all. |
 | **Tail** | Shows new lines as they're written, see [Tail](#tail). |
 | Copy lines | Copies the selected lines with their line numbers. Off while only the end of a file is loaded. |
-| Bookmark | Toggles a bookmark on the current line; the arrows jump between bookmarks. |
+| Bookmark (Ctrl/Cmd+F2) | Toggles a bookmark on the current line; the arrows (Shift+F2 and F2) jump between bookmarks, and **⋯** (Bookmark actions) copies or clears them, see [Bookmarks](#bookmarks). |
 | Previous and next problem | Jump between lines the severity indicators mark. |
 | Reload | Reads the file again from the source. |
 | Download | Downloads the file, if your role can download. |
 
 Wrap, Show chars, highlights and bookmarks belong to the tab and are lost when it closes.
+
+### Bookmarks
+
+A bookmarked line is tinted and has a dot in the narrow column left of the line numbers.
+
+- Click that column to bookmark a line, or to take its bookmark off; it is there also while the line numbers are hidden.
+- With the focus in the file (click a line first): **Ctrl+F2** (Cmd+F2 on macOS) toggles the bookmark of the cursor's line, **F2** goes to the next bookmark and **Shift+F2** to the previous one, going round at either end. Without bookmarks, F2 and Shift+F2 do nothing.
+- **Copy bookmarked lines** copies the bookmarked lines in their order, one per line. **Copy bookmarked lines with line numbers** puts each line's number before it, as **Copy with line numbers** does, and is hidden when that is. **Clear bookmarks** takes every bookmark of the tab off. All three are in the line's right-click menu and under the toolbar's **⋯** (Bookmark actions), while the tab has bookmarks.
+- Bookmarks and highlights stay on their lines while Tail adds lines, and when Tail drops the oldest ones.
 
 ### Right-click menu
 
@@ -166,7 +180,8 @@ Right-click a line (or press the Menu key or Shift+F10 for the cursor's line). O
 - **Copy** (Ctrl+C): the selection, or the whole line.
 - **Copy with line numbers**.
 - **Find all of selection** and **Highlight selection**: for a selection on one line.
-- **Toggle bookmark**, **Go to line…** (Ctrl+G) and **Copy link to line** (not inside an archive).
+- **Toggle bookmark** (Ctrl+F2), and, while the tab has bookmarks, **Copy bookmarked lines**, **Copy bookmarked lines with line numbers** and **Clear bookmarks**.
+- **Go to line…** (Ctrl+G) and **Copy link to line** (not inside an archive).
 
 Copy with line numbers, Go to line and Copy link to line are hidden while only the end of a file is loaded, and once Tail has dropped older lines. In any menu, arrows, Home and End move, Enter or Space chooses, Escape closes; Shift+right-click shows the browser's menu. Copying needs HTTPS (or localhost): "Copy needs a secure page (HTTPS or localhost)".
 
@@ -228,7 +243,7 @@ Server limits:
 - 2 downloads or folder ZIPs in progress per user by default. When busy, PerchTail answers "try again in a few seconds".
 - When the server is out of space for temporary files, downloads are refused until space is freed.
 
-A folder ZIP streams at once, one file at a time, so the browser doesn't know its size; if something fails midway (a source error, a file that grew past the limit), the ZIP is incomplete. `.gz` files go in as they are. A folder is refused before anything is sent with:
+A folder ZIP streams at once, one file at a time, so the browser doesn't know its size; a file whose name wouldn't be safe to extract on every system (a backslash, a `..` or empty part, a leading `/`, a drive letter such as `C:`, or a control character) is left out, and so is one that can't be read when its turn comes (it was removed, or the source account has no permission to read it); each is listed in `SKIPPED.txt` (`REDACTION-SKIPPED.txt` when downloads are redacted) and the ZIP goes on. If the source fails midway (a lost connection, a timeout), a file is locked by another process or the files grow past the limit, the ZIP is incomplete. A folder download also ends, incomplete, when the session it was started from ends or when you can no longer download from the source, and when an administrator changes the redaction rules for it or the source's connection settings (download it again). `.gz` files go in as they are. A folder is refused before anything is sent with:
 
 - "This folder is nested too deeply for a ZIP; narrow it to a subfolder": folders 32 or more levels down.
 - "This folder has more entries than a ZIP can list; narrow it to a subfolder": a push agent cut a listing inside it short (50,000 entries).
@@ -243,7 +258,8 @@ Limits:
 
 - A `.tar.gz` or `.tgz` with more than 50,000 entries, or more than 8 MiB of names, lists only its first entries: "This archive has more entries than were read; showing the N read." Files past them can't be opened from it.
 - A `.tar.gz` whose headers are too large or chained too deep, and a `.zip` with more than 50,000 entries, can't be read.
-- A damaged archive: "This archive can't be read: it is damaged, or it isn't really a .zip or .tar.gz file." A damaged `.gz`: "This compressed file can't be read: it is damaged, or it isn't really a .gz file."
+- A damaged archive: "This archive can't be read: it is damaged, or it isn't really a .zip or .tar.gz file." A `.zip` whose entries overlap, or whose member's own header names another member, gets the same answer. A damaged `.gz`: "This compressed file can't be read: it is damaged, or it isn't really a .gz file."
+- A file whose name inside the archive starts with a drive letter (`C:/app.log`) is shown, opened and rebuilt without it (`app.log`).
 - An encrypted `.zip` member, or one compressed with an unsupported method: "This archive member is encrypted or compressed with a method PerchTail can't read, so it can't be opened." Through a push agent, an unsupported method answers "The source returned an error".
 
 An archive can be downloaded whole only when the rules hide none of its files on purpose; otherwise: "This archive can't be downloaded whole: open or download its files one by one." With any exclude rule on the source, a whole archive is also refused when it can't be read as an archive, its listing was cut short, or it holds another archive. With redacted downloads, it is rebuilt instead (see [Downloads](#downloads)), except a `.tar.gz` whose listing was cut short. A folder ZIP leaves such archives out and lists them in `SKIPPED.txt` (or `SKIPPED (PerchTail).txt` if the folder already has one).
@@ -255,6 +271,10 @@ Open the menu with your name at the top right and click **My profile**.
 ### Name and email
 
 A PerchTail account can change its **Display name** and **Email** (**Save**). Changing the email also asks for **Current password, to change your email**, and your previous address is told when PerchTail sends email. An unusable address is refused with "That email address can't be used. Enter another one." Your **Username** can't be changed. SSO accounts get these from the identity provider at each sign-in.
+
+### Notifications sent to me
+
+**Send me the alert emails of other users' notification channels** is on by default. Turned off, the alert emails of channels other users made for you stop; the emails of your own channels, and account emails such as password recovery, still come.
 
 ### Password
 

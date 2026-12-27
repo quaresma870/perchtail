@@ -4,7 +4,7 @@ Revision ID: c3f9a2d4e815
 Revises: b7d4f2a9c610
 Create Date: 2026-11-04 14:00:00.000000
 
-The OS an agent reports on connect (#189), so rules for a Windows agent are
+The OS an agent reports on connect, so rules for a Windows agent are
 matched case-insensitively. Null for existing sources until their agent
 reconnects with 0.5.1 or later.
 """

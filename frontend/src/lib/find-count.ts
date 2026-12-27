@@ -1,4 +1,4 @@
-// The find bar's "3 of 120" (#299). Every match is counted, with no limit,
+// The find bar's "3 of 120". Every match is counted, with no limit,
 // but only per line (one number per line, not one per match: a 100 MB log
 // can hold tens of millions of matches), and in short slices so a big file
 // doesn't freeze the page while it's counted.

@@ -1,4 +1,4 @@
-"""The access report (#384): who holds what, where, for periodic access
+"""The access report: who holds what, where, for periodic access
 reviews.
 
 Built from the same grant resolution every request goes through
@@ -25,7 +25,9 @@ What the generator sees (need-to-know):
   only that access. Folder names above the generator's own grant aren't
   shown (`rbac.folder_path_boundary`), nor the id or name of a grant scope
   above it, nor a temporary grant's reason there. A user's groups are named
-  only when within the generator's authority (`rbac.group_within_authority`).
+  only when within the generator's authority (`rbac.group_within_authority`),
+  and a role (the user's, or one an access comes from) only when within it
+  (`rbac.role_within_authority`); beyond it, neither its id nor its name.
   Users with no access in that scope are listed only to a
   generator who also holds `manage_users`, who sees every user in the
   Users list anyway.
@@ -75,8 +77,10 @@ from app.auth.rbac import (
     group_within_authority,
     resolve_user_access,
     role_principal,
+    role_within_authority,
     temporary_principal,
 )
+from app.csv_safety import safe_cell
 from app.models import Customer, Folder, Source
 from app.timeutils import utcnow
 
@@ -370,7 +374,8 @@ class ViaEntry:
     also carries when it ends and the reason it was given. `capabilities`
     is what this principal gives on the source.
 
-    A group beyond a delegated generator's authority (`_Scope.shown_groups`)
+    A group or role beyond a delegated generator's authority
+    (`_Scope.shown_groups`, `_Scope.shown_roles`)
     is never named: for it, or a temporary grant given to it, both
     `principal_id` and `principal_name` are None; the rest is kept."""
 
@@ -441,8 +446,10 @@ class UserEntry:
     id: int
     username: str
     display_name: str | None
-    role_id: int
-    role_name: str
+    # None (both) when the role is beyond a delegated generator's
+    # authority (`_Scope.role_shown`), as a hidden group is.
+    role_id: int | None
+    role_name: str | None
     auth_provider: str
     sso_role_group: str | None
     last_login_at: datetime | None
@@ -489,12 +496,15 @@ class _Scope:
         snapshot: Snapshot,
         generator_principals: UserPrincipals,
         shown_groups: set[int] | None = None,
+        shown_roles: set[int] | None = None,
     ) -> None:
         self.snapshot = snapshot
         self.full = generator_principals.is_super_admin
         self.principals = generator_principals
         # The groups a delegated generator may see by name (None: every one).
         self.shown_groups = None if self.full else (shown_groups or set())
+        # The roles a delegated generator may see by name (None: every one).
+        self.shown_roles = None if self.full else (shown_roles or set())
         self.ctx = FolderVisibilityContext(
             is_super_admin=self.full,
             folders_by_id=snapshot.folders,  # type: ignore[arg-type]
@@ -581,14 +591,20 @@ class _Scope:
     def group_shown(self, group_id: int) -> bool:
         return self.shown_groups is None or group_id in self.shown_groups
 
+    def role_shown(self, role_id: int) -> bool:
+        return self.shown_roles is None or role_id in self.shown_roles
+
     def via(self, source: _SourceRow, via: AccessVia) -> ViaEntry:
         principal_id: int | None = via.principal_id
         principal_name: str | None = ""
         holder_type: str | None = None
         reason: str | None = None
         if via.principal_type == PRINCIPAL_ROLE:
-            role = self.snapshot.roles.get(via.principal_id)
-            principal_name = role.name if role is not None else ""
+            if self.role_shown(via.principal_id):
+                role = self.snapshot.roles.get(via.principal_id)
+                principal_name = role.name if role is not None else ""
+            else:
+                principal_id = principal_name = None
         elif via.principal_type == PRINCIPAL_GROUP:
             if self.group_shown(via.principal_id):
                 principal_name = self.snapshot.groups.get(via.principal_id, "")
@@ -661,6 +677,33 @@ def _shown_groups(
     }
 
 
+def _shown_roles(
+    session: Session, generator: User, snapshot: Snapshot, generator_role
+) -> set[int] | None:
+    """The roles a delegated generator sees by name, those within their
+    authority (`role_within_authority`, as every route naming a role
+    decides); None for a super admin, who sees every one."""
+    if generator_role.is_super_admin:
+        return None
+    return {
+        role.id
+        for role in snapshot.roles.values()
+        if role_within_authority(session, generator, role)
+    }
+
+
+def _scope_of(session: Session, generator: User, snapshot: Snapshot) -> _Scope:
+    """The generator's view (`_Scope`), with the groups and roles they may
+    see by name."""
+    generator_role = snapshot.roles[generator.role_id]
+    return _Scope(
+        snapshot,
+        snapshot.principals_of(generator.id, generator_role),
+        _shown_groups(session, generator, snapshot, generator_role),
+        _shown_roles(session, generator, snapshot, generator_role),
+    )
+
+
 def build_report(
     session: Session,
     generator: User,
@@ -673,8 +716,8 @@ def build_report(
     now = now or utcnow()
     snapshot = load_snapshot(session, now=now)
     generator_role = snapshot.roles[generator.role_id]
-    shown_groups = _shown_groups(session, generator, snapshot, generator_role)
-    scope = _Scope(snapshot, snapshot.principals_of(generator.id, generator_role), shown_groups)
+    scope = _scope_of(session, generator, snapshot)
+    shown_groups = scope.shown_groups
 
     access_cache: dict[tuple[tuple, int], AccessDecision] = {}
 
@@ -786,10 +829,13 @@ def build_report(
                 id=row.id,
                 username=row.username,
                 display_name=row.display_name,
-                role_id=role.id,
-                role_name=role.name,
+                role_id=role.id if scope.role_shown(role.id) else None,
+                role_name=role.name if scope.role_shown(role.id) else None,
                 auth_provider=str(row.auth_provider),
-                sso_role_group=None if is_local else row.sso_role_group,
+                # The group that gave the role names it as well: hidden with it.
+                sso_role_group=(
+                    None if is_local or not scope.role_shown(role.id) else row.sso_role_group
+                ),
                 last_login_at=row.last_login_at,
                 mfa=mfa,
                 global_capabilities=global_capabilities,
@@ -880,9 +926,7 @@ def source_explainer(
     reach (`_Scope.covers`). Doesn't write."""
     now = now or utcnow()
     snapshot = load_snapshot(session, now=now)
-    generator_role = snapshot.roles[generator.role_id]
-    shown_groups = _shown_groups(session, generator, snapshot, generator_role)
-    scope = _Scope(snapshot, snapshot.principals_of(generator.id, generator_role), shown_groups)
+    scope = _scope_of(session, generator, snapshot)
     source = next((row for row in snapshot.sources if row.id == source_id), None)
     if source is None or not scope.covers(source):
         return None
@@ -1010,12 +1054,19 @@ def _place_dict(place: SourcePlace) -> dict:
     }
 
 
+def _role_dict(user: UserEntry) -> dict:
+    """The user's role; one beyond the generator's authority unnamed."""
+    if user.role_id is None:
+        return {"id": None, "name": None, "outside_authority": True}
+    return {"id": user.role_id, "name": user.role_name}
+
+
 def _user_dict(user: UserEntry) -> dict:
     return {
         "id": user.id,
         "username": user.username,
         "display_name": user.display_name,
-        "role": {"id": user.role_id, "name": user.role_name},
+        "role": _role_dict(user),
         "groups": [{"id": group_id, "name": name} for group_id, name in user.groups],
         "auth_provider": user.auth_provider,
         "sso_role_group": user.sso_role_group,
@@ -1056,7 +1107,7 @@ def to_json(report: AccessReport, view: str) -> dict:
                         "id": user.id,
                         "username": user.username,
                         "display_name": user.display_name,
-                        "role": {"id": user.role_id, "name": user.role_name},
+                        "role": _role_dict(user),
                         "capabilities": [str(c) for c in entry.capabilities],
                         "via": [via.as_dict() for via in entry.via],
                     }
@@ -1113,29 +1164,6 @@ SOURCES_CSV_COLUMNS = (
     "via",
 )
 
-# A cell starting with one of these, after any leading whitespace, is read as
-# a formula by spreadsheet programs, which also take the full-width forms
-# (U+FF1D, U+FF0B, U+FF0D, U+FF20) for the ASCII ones; usernames and display
-# names can come from an identity provider.
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "＝", "＋", "－", "＠")
-# A cell starting with one of these is refused as is: a spreadsheet may drop
-# it and read what follows as a formula.
-_CONTROL_PREFIXES = ("\t", "\r", "\n")
-# What a spreadsheet skips before it looks for a formula character.
-_LEADING_SPACE = " \t\r\n 　"
-
-
-def safe_cell(value) -> str:
-    """A CSV cell that a spreadsheet won't run: one starting with a tab, a
-    carriage return or a line feed, or with a formula character (ASCII or
-    full-width) after any leading whitespace, gets a leading `'`."""
-    text = "" if value is None else str(value)
-    if text.startswith(_CONTROL_PREFIXES) or text.lstrip(_LEADING_SPACE).startswith(
-        _FORMULA_PREFIXES
-    ):
-        return "'" + text
-    return text
-
 
 def _via_text(via: ViaEntry) -> str:
     if via.scope_type == VIA_SUPER_ADMIN:
@@ -1144,7 +1172,9 @@ def _via_text(via: ViaEntry) -> str:
         where = f"{via.scope_type} above your scope"
     else:
         where = f"{via.scope_type} {via.scope_name or via.scope_id}"
-    name = HIDDEN_GROUP_TEXT if via.principal_name is None else via.principal_name
+    name = via.principal_name
+    if name is None:
+        name = HIDDEN_ROLE_TEXT if via.principal_type == PRINCIPAL_ROLE else HIDDEN_GROUP_TEXT
     if via.principal_type == PRINCIPAL_TEMPORARY:
         holder = f"{via.holder_type} {name}" if via.holder_type else "unknown"
         # Above the generator's scope the reason is hidden (`_Scope.via`).
@@ -1155,6 +1185,12 @@ def _via_text(via: ViaEntry) -> str:
 
 # How a group beyond the generator's authority is shown, unnamed.
 HIDDEN_GROUP_TEXT = "(a group you can't manage)"
+# How a role beyond the generator's authority is shown, unnamed.
+HIDDEN_ROLE_TEXT = "(a role outside your authority)"
+
+
+def _role_text(user: UserEntry) -> str:
+    return HIDDEN_ROLE_TEXT if user.role_id is None else (user.role_name or "")
 
 
 def _joined(values) -> str:
@@ -1179,7 +1215,7 @@ def iter_csv(report: AccessReport, view: str) -> Iterator[str]:
             person = (
                 user.username,
                 user.display_name,
-                user.role_name,
+                _role_text(user),
                 _joined(name for _group_id, name in user.groups),
                 user.auth_provider,
                 user.sso_role_group,
@@ -1216,7 +1252,7 @@ def iter_csv(report: AccessReport, view: str) -> Iterator[str]:
                     *where,
                     user.username,
                     user.display_name,
-                    user.role_name,
+                    _role_text(user),
                     _joined(entry.capabilities),
                     _joined(_via_text(via) for via in entry.via),
                 )

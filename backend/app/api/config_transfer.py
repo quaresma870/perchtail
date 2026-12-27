@@ -1,4 +1,4 @@
-"""Bulk import/export of the source configuration as YAML (#179); the
+"""Bulk import/export of the source configuration as YAML; the
 format and the matching rules are in app/config_transfer.py and
 docs/bulk-import.md. Super admins only: one file can create or repoint any
 number of sources, and an import may carry credentials."""
@@ -94,7 +94,11 @@ def import_config(
                 session,
                 user_id=user.id,
                 action="config.import",
-                metadata={"sources": len(parsed.sources), **counts},
+                metadata={
+                    "sources": len(parsed.sources),
+                    "notification_channels": len(parsed.channels),
+                    **counts,
+                },
             )
             session.commit()
     except Exception:
@@ -115,8 +119,9 @@ def export_config(
     user: User = Depends(require_super_admin),
     session: Session = Depends(get_session),
 ):
-    """Every customer, folder, source and rule as an importable YAML file,
-    without credentials."""
+    """Every customer, folder, source and rule, and every notification
+    channel but the system ones, as an importable YAML file, without
+    credentials, channel URLs or recipients."""
     text = config_transfer.export(session)
     record_audit_event(session, user_id=user.id, action="config.export")
     session.commit()

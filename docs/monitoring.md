@@ -24,14 +24,14 @@ None of the four answers the world. The bearer token is the monitoring token fro
 
 ## GET /readyz
 
-Answers `200 {"status": "ready"}`, or `503 {"status": "not_ready", "failed": [...]}` naming the failed checks:
+Answers `200 {"status": "ready", "version": "<version>"}` with the running version, or `503 {"status": "not_ready", "failed": [...]}` naming the failed checks:
 
 - `database`: an insert rolled back at once; it gives up after 2 seconds, so a locked database, a read-only database or a PostgreSQL standby fails fast.
 - `data_dir`: a temporary file written and removed in `DATA_DIR`; a full disk or read-only mount fails it.
 - `scheduler`: the background job scheduler runs.
 - `database_lock`: PostgreSQL only, listed only once it has failed: another instance took the database's one-instance lock after this one lost its connection (`database.instance_lock_lost`). It stays failed, with this instance's scheduled jobs paused, until this instance is restarted.
 
-It returns nothing else. It needs the same authorization as `/healthz` ([Who may call them](#who-may-call-them)): an orchestrator that can't send the token belongs in `PROBE_ALLOWED_NETWORKS`.
+It returns nothing else; the version is there so that an upgrade can confirm the new version took over ([upgrade.md](upgrade.md#confirming-the-version)). It needs the same authorization as `/healthz` ([Who may call them](#who-may-call-them)): an orchestrator that can't send the token belongs in `PROBE_ALLOWED_NETWORKS`.
 
 ## Generating a monitoring token
 
@@ -69,6 +69,7 @@ curl -H "Authorization: Bearer <token>" https://your-perchtail-host/monitoring/h
     "busiest_user_transfers": 1,
     "rejected": { "global": 0, "source": 4, "user": 1 }
   },
+  "access_cache": { "enabled": true, "entries": 42, "hits": 18734, "misses": 611, "invalidations": 37 },
   "disks": {
     "data": { "free_bytes": 41234567168, "total_bytes": 105089261568, "free_fraction": 0.39 },
     "scratch": { "free_bytes": 41234567168, "total_bytes": 105089261568, "free_fraction": 0.39 },
@@ -141,6 +142,8 @@ Timestamps are UTC without a time zone (`next_run_at` has one). Unknown fields a
 | `limits.per_source_max`, `limits.busiest_source_in_use`, `limits.sources_in_use` | Per-source limit, the busiest source, slots in use per source id. |
 | `limits.per_user_transfers_max`, `limits.transfers_in_use`, `limits.busiest_user_transfers` | Per-user limit on downloads and folder ZIPs, those in progress in all, the busiest user. |
 | `limits.rejected` | Requests answered 503 (busy, with `Retry-After`) since start, by full limit: `global`, `source` or `user`. Steady growth means limits too low for the load, or something hammering the server. |
+| `access_cache.enabled`, `access_cache.entries` | The access cache is on (`ACCESS_CACHE_ENABLED`), and the users whose access it holds now. |
+| `access_cache.hits`, `access_cache.misses`, `access_cache.invalidations` | Since start: requests that took the user's access from the cache, those that loaded it from the database, and commits of an access change (a grant, a role, a group member, a user's role or status, a source or folder moved) that emptied the cache. Mostly misses with few invalidations means users rarely come back within a few seconds; many invalidations means access is changed often. |
 | `disks.data`, `disks.scratch`, `disks.logs` | Free and total bytes, and free share, of the filesystems of `DATA_DIR`, `SCRATCH_DIR` and `LOG_DIR` (`null` when unreadable). |
 | `sources_by_protocol` | Enabled sources per protocol. |
 | `agent.configured`, `agent.connected` | Enabled `agent` sources, connected push agents. |
@@ -152,16 +155,16 @@ Timestamps are UTC without a time zone (`next_run_at` has one). Unknown fields a
 | `alerts.last_pass_at`, `alerts.last_pass_age_seconds` | The last live alert pass. |
 | `alerts.overdue` | No pass finished in twice the Settings → Alerts interval plus 30 seconds. Always `false` while alerts are turned off (**Allow alerts**), as no pass runs then. |
 | `alerts.files_waiting` | Files left for the next passes. |
-| `alerts.pending_deliveries`, `alerts.failed_deliveries` | Webhook calls being retried with backoff (up to an hour), and those given up (each alert shows its own on the Alerts page). |
+| `alerts.pending_deliveries`, `alerts.failed_deliveries` | Notifications (webhook, Slack or email) waiting to be sent or retried with backoff (up to an hour), system event ones included, and the alerts' ones given up (each alert shows its own on the Alerts page). |
 | `scheduler.running`, `scheduler.failed_jobs` | The scheduler runs; jobs whose last run failed. |
-| `scheduler.jobs[]` | Each job: `id`, `name`, `next_run_at`, last start, finish and success, `last_success_age_seconds`, `last_ok`, `last_error` (URLs and credential-like values hidden), `last_duration_ms`; the record fields are `null` until the job has run once. |
+| `scheduler.jobs[]` | Each job: `id`, `name`, `next_run_at`, last start, finish and success, `last_success_age_seconds`, `last_ok`, `last_error` (URLs and credential-like values hidden), `last_duration_ms`; the record fields are `null` until the job has run once. For `backup`, `last_ok` and `last_error` are those of the last attempt at a scheduled backup and `last_success_at` is the last one made (`null` until then); the other fields are the last check of the schedule. An error before an attempt, such as the database not answering when the settings are read, is recorded too and stays until the next backup is made. While scheduled backups are off, `last_ok` is `true` and `last_success_at` keeps its value. |
 | `audit_integrity.status` | Last audit hash-chain check: `ok`, `broken` (a row changed or deleted outside PerchTail), `race_breaks` (old breaks a super admin can record on the Audit Log page) or `unknown` (never checked). |
 | `audit_integrity.last_checked_at`, `audit_integrity.broken_row_id` | When it was checked, and the first failing row. |
 | `logs.used_bytes`, `logs.max_total_bytes`, `logs.retention_days` | Own logs under `LOG_DIR`, against `LOG_MAX_TOTAL_MB` and `LOG_RETENTION_DAYS`. |
 | `logs.size_limit_deleted_early`, `logs.size_limit_deleted_files`, `logs.size_limit_newest_deleted_day` | `true` once `LOG_MAX_TOTAL_MB` deleted archives `LOG_RETENTION_DAYS` would have kept, so you have less history than configured, usually because `LOG_LEVEL=DEBUG` was left on or `LOG_QUIET_THIRD_PARTY` turned off. Lower `LOG_LEVEL`, keep `LOG_QUIET_THIRD_PARTY=true` (default), or give logs more space. |
 | `trusted_proxies_suspect` | `true` once, since this process started, a request carried `X-Forwarded-For` or `Forwarded` from a peer outside `TRUSTED_PROXIES` (logged as `client_address.untrusted_forwarded_header`). Usually a reverse proxy missing from `TRUSTED_PROXIES`, so all clients share its sign-in lockout ([troubleshooting.md](troubleshooting.md)). Add it and restart. Doesn't change `status`. |
 
-Background jobs: `scratch_idle_sweep`, `scratch_size_guard`, `alert_pass`, `name_index_sweep`, `source_checks`, `agent_upgrades`, `temporary_access_expiry`, `audit_purge`, `session_purge`, `update_check`, `audit_integrity_check`, `wal_checkpoint`, `database_lock_check` (PostgreSQL only) and `backup` ([backup-and-restore.md](backup-and-restore.md); idle while its interval is 0). After a failed scheduled backup, `backup` tries again once an hour has passed (or the interval, if shorter), or straight away after a restart.
+Background jobs: `scratch_idle_sweep`, `scratch_size_guard`, `alert_pass`, `name_index_sweep`, `source_checks`, `agent_upgrades`, `notification_events`, `temporary_access_expiry`, `audit_purge`, `session_purge`, `update_check`, `audit_integrity_check`, `wal_checkpoint`, `database_lock_check` (PostgreSQL only) and `backup` ([backup-and-restore.md](backup-and-restore.md); idle while its interval is 0). After a failed scheduled backup, `backup` tries again once an hour has passed (or the interval, if shorter), or straight away after a restart.
 
 ## When the status degrades
 
@@ -170,17 +173,17 @@ Background jobs: `scratch_idle_sweep`, `scratch_size_guard`, `alert_pass`, `name
   - scratch at or above 90% of `SCRATCH_MAX_GB`;
   - the data, scratch or log filesystem under 5% free;
   - the scheduler isn't running, or a job has no next run time;
-  - a job's last run failed (`scheduler.failed_jobs` above 0; clears when it works again);
+  - a job's last run failed (`scheduler.failed_jobs` above 0; clears when it works again, and for `backup` when a scheduled backup succeeds or scheduled backups are turned off);
   - the live alert pass is overdue;
   - the audit hash chain is `broken`;
   - an `agent` source is enabled but no agent is connected.
 - `ok`: none of the above.
 
-Reported but not affecting the status: failing or backing-off sources, file-name index age and messages, pending or given-up webhook calls, unrecorded race breaks and logs deleted early. Alert on those separately (the Zabbix template and the Prometheus rules below do).
+Reported but not affecting the status: failing or backing-off sources, file-name index age and messages, pending or given-up notifications, unrecorded race breaks and logs deleted early. Alert on those separately (the Zabbix template and the Prometheus rules below do).
 
 ## Log events worth alerting on
 
-PerchTail logs JSON lines to stdout and to `LOG_DIR` (see the README); the `event` field holds the name.
+PerchTail logs JSON lines to stdout and to `LOG_DIR` (see the README); the `event` field holds the name, or `message` with `LOG_FORMAT=ecs`. Sending them to a SIEM, and the audit events worth an alert: [log-shipping.md](log-shipping.md).
 
 | Event | Level | What happened |
 |---|---|---|
@@ -203,9 +206,12 @@ PerchTail logs JSON lines to stdout and to `LOG_DIR` (see the README); the `even
 | `audit_integrity.race_breaks_unrecorded` | warning | Old race breaks wait to be recorded on the Audit Log page. |
 | `job.failed` | error | A background job failed (`job_id`); also in `scheduler.jobs[]`. |
 | `job.record_not_saved` | warning | A job's run couldn't be recorded (usually a locked or full database). |
-| `alert.webhook_insecure` | warning | A webhook call went to an old `http://` URL (`alert_id`, never the URL). Give the alert an `https://` URL. |
-| `alert.webhook_failed` | warning | A webhook call failed and will be retried. |
-| `alert.webhook_given_up` | warning | A webhook call was given up after an hour of retries. |
+| `alert.webhook_insecure` | warning | A webhook call went to an old `http://` URL (`alert_id`, `channel_id`, never the URL). Give the channel an `https://` URL. |
+| `alert.webhook_failed` | warning | An alert's notification, to a channel of any kind, failed and will be retried (`alert_id`, `channel_id`, `error`). |
+| `alert.webhook_given_up` | warning | An alert's notification, to a channel of any kind, was given up: after an hour of retries, or at once for an error a retry can't fix. |
+| `notification.event_failed`, `notification.event_given_up` | warning | The same for a system event's notification (`channel_id`, `system_event`). |
+| `notification.send_failed` | warning | A notification delivery raised an exception while being sent and will be retried (`channel_id`, `delivery_id`, `error_type`, never the exception's message). |
+| `smtp_host.refused` | warning | The SMTP server's name was refused: it doesn't resolve, or resolves to a loopback, link-local, multicast, unspecified or reserved address. The real reason is only in this log; the interface shows a fixed message. |
 | `alert.evaluate_failed` | error | An alert couldn't be evaluated in a pass. |
 | `name_index.source_failed` | warning | A source's file-name index pass failed. |
 | `source.status_changed` | warning | A source started failing (`status: failing`); info when it recovers. |
@@ -217,7 +223,7 @@ PerchTail logs JSON lines to stdout and to `LOG_DIR` (see the README); the `even
 | `limits.busy` | warning | A request got 503 because a limit in Settings → Explorer and limits was full (`scope`). |
 | `database.pool_exhausted` | warning | A request got 503 `database_busy`: no database connection came free within 10 seconds (`method`, `path`, never the request's parameters or body). Connections are held only while requests work on the database, not while they wait for a source, a server thread or the client, so frequent ones mean more database work at once than `DATABASE_POOL_SIZE` plus `DATABASE_MAX_OVERFLOW` can carry. |
 | `archive.zip_stream_failed` | warning | A folder ZIP failed mid-stream; the client got an incomplete download. |
-| `archive.late_audit_failed` | error | The audit entries written once a download ended couldn't be saved (`action` says which). |
+| `archive.late_audit_failed` | error | The audit entries written once a download ended couldn't all be saved: `action` says which, `unwritten` how many are missing. Those saved before the failure stay. |
 | `scratch.leftovers_not_cleared` | error | `SCRATCH_DIR` is a filesystem root or holds the database or logs, so it wasn't cleared at startup. Fix `SCRATCH_DIR`. |
 | `shutdown.jobs_still_running` | warning | A stop didn't wait for a running job within `SHUTDOWN_TIMEOUT_SECONDS`. |
 | `shutdown.pool_still_running` | warning | Same for the file-name index or source-check workers. |
@@ -227,6 +233,12 @@ PerchTail logs JSON lines to stdout and to `LOG_DIR` (see the README); the `even
 | `backup.restore_undo_failed` | error | A failed restore couldn't put a step back (`error` names the file); check `DATA_DIR` and the `before-restore` copy by hand before starting PerchTail. |
 | `readyz.database_not_writable`, `readyz.data_dir_not_writable` | warning | A readiness check failed. |
 | `update_check.failed` | warning | The update check couldn't reach GitHub. |
+| `maintenance.started`, `maintenance.ended` | info | Maintenance mode was turned on or off; `via` (`settings` or `cli`) only ([upgrade.md](upgrade.md#maintenance-mode)). |
+| `maintenance.scheduler_paused`, `maintenance.scheduler_resumed` | info | The scheduled jobs paused for maintenance mode, or went on after it. |
+| `maintenance.marker_invalid` | warning | `DATA_DIR/maintenance.json` can't be read; maintenance mode counts as on until it is turned off. |
+| `startup.maintenance_active` | warning | PerchTail started in maintenance mode: it was on when it stopped. |
+| `update_check.manifest_verified` | info | The latest release's image manifest was checked against the release key; `digest` and `key` (`primary` or `reserve`) are kept for the Kubernetes upgrade command. |
+| `update_check.manifest_unverified` | warning | The latest release's image manifest couldn't be downloaded or didn't verify (`reason`); the Updates card shows the upgrade steps without a digest. Tried again at the next check. |
 | `sso.login.discovery_failed`, `sso.login.insecure_idp_url`, `sso.login.issuer_mismatch`, `sso.callback.no_access_role_missing` | error | SSO sign-in can't work: provider unreachable or on a refused address, issuer or endpoint not `https://`, discovery names another issuer, or the no-access role is missing. |
 | `client_address.untrusted_forwarded_header` | warning | First request since startup with `X-Forwarded-For` or `Forwarded` from a peer outside `TRUSTED_PROXIES` (`peer`); sets `trusted_proxies_suspect`. |
 | `agent.redaction_fallback` | warning | A push agent that can't redact itself serves a redacted source, so the server redacts. Once per connection. Content requests to agents older than 0.7 are refused instead (`agent_update_required`); upgrade them. |
@@ -284,6 +296,7 @@ Make one HTTP agent item on `/monitoring/health` with the bearer header, and dep
 | `perchtail_connector_slots_in_use`, `perchtail_connector_slots_max`, `perchtail_connector_slots_per_source_max`, `perchtail_connector_slots_busiest_source` | | Requests talking to sources, against the limits. |
 | `perchtail_transfers_in_use`, `perchtail_transfers_per_user_max` | | Downloads and folder ZIPs in progress, and the per-user limit. |
 | `perchtail_limit_rejections_total` (counter) | `limit` (`global`, `source`, `user`) | Requests answered 503 because a limit was full. |
+| `perchtail_access_cache_hits_total`, `perchtail_access_cache_misses_total`, `perchtail_access_cache_invalidations_total` (counters) | | Requests served from the access cache, requests that loaded the user's access, and access changes that emptied it. |
 | `perchtail_log_used_bytes`, `perchtail_log_max_bytes`, `perchtail_log_size_limit_deleted_early` | | PerchTail's own logs. |
 | `perchtail_disk_free_bytes`, `perchtail_disk_total_bytes` | `dir` (`data`, `scratch`, `logs`) | Filesystem space per directory. |
 | `perchtail_sources_enabled` | `protocol` | Enabled sources. |

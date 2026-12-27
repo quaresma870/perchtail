@@ -34,7 +34,15 @@ class ScratchEntry:
     last_accessed: float = field(default_factory=time.monotonic)
 
     def size(self) -> int:
-        return sum(p.stat().st_size for p in self.paths if p.exists())
+        # A file another request deletes while it is summed counts as 0 bytes,
+        # as in disk_bytes; checking exists() first would leave the race open.
+        total = 0
+        for p in self.paths:
+            try:
+                total += p.stat().st_size
+            except OSError:
+                continue
+        return total
 
 
 class ScratchStore:
@@ -171,13 +179,13 @@ class ScratchStore:
         """Current total scratch usage, for the detailed health endpoint
         (app/api/monitoring.py): what's on disk under the scratch
         directory, so folder ZIPs and copies being worked on count too, not
-        only the entries tracked here (#329)."""
+        only the entries tracked here."""
         return disk_bytes(self.root)
 
     def clear_leftovers(self, protected: Iterable[Path] = ()) -> int:
         """Deletes everything in the scratch directory. Only for startup,
         when nothing in it can be in use: whatever is there was left by a
-        crash or a killed container (#329). Refused when the directory is a
+        crash or a killed container. Refused when the directory is a
         filesystem root or holds one of `protected` (the database, the
         logs), in case SCRATCH_DIR points somewhere it shouldn't."""
         root = self.root.resolve()
@@ -234,7 +242,7 @@ class ScratchStore:
         return evicted
 
     def ensure_room(self, expected_bytes: int = 0) -> None:
-        """Called before a fetch into scratch starts (#345): makes room by
+        """Called before a fetch into scratch starts: makes room by
         evicting unreferenced entries, then refuses the fetch
         (ScratchFullError) when scratch would still go over max_bytes, or
         when free space on its filesystem is below the minimum
@@ -274,7 +282,7 @@ class ScratchStore:
 
 class ScratchFullError(Exception):
     """A fetch refused before it started because scratch is full or the
-    disk under it is low on space (#345); answered 507."""
+    disk under it is low on space; answered 507."""
 
     def __init__(self, message: str, *, reason: str):
         super().__init__(message)
@@ -338,8 +346,8 @@ def disk_bytes(root: Path) -> int:
 def scratch_temp_dir(prefix: str = "perchtail-") -> Iterator[Path]:
     """A temporary directory under SCRATCH_DIR, deleted on exit, for remote
     copies (local_copy) and the like: it counts in scratch usage and a
-    leftover is cleared at the next startup (#329). Refused up front
-    (ScratchFullError) when scratch or its disk is full (#345)."""
+    leftover is cleared at the next startup. Refused up front
+    (ScratchFullError) when scratch or its disk is full."""
     root = Path(get_settings().scratch_dir)
     root.mkdir(parents=True, exist_ok=True)
     ensure_scratch_room()

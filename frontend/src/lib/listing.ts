@@ -1,4 +1,4 @@
-// Folder and archive listings (#347): the server returns at most
+// Folder and archive listings: the server returns at most
 // `listing_max_entries` entries and says when there were more; an
 // archive's members come in one flat list the explorer keeps while the
 // archive is open, instead of fetching the archive again for every folder

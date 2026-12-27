@@ -43,12 +43,20 @@ export const systemSettings = writable<SystemSettings>({
   password_reset_minutes: 30,
   password_context_words: [],
   session_idle_minutes: 60,
+  session_lifetime_hours: 12,
+  session_lifetime_source: 'environment',
+  session_max_per_user: 0,
+  session_limit_action: 'end_oldest',
+  signin_banner_text: '',
   temporary_access_enabled: false,
   temporary_access_max_hours: 168,
   // Off until the real value says otherwise: the Alerts menu isn't shown
   // to then disappear.
   alerts_enabled: false,
+  system_notifications_enabled: false,
   password_reset_unavailable: null,
+  one_click_upgrade_enabled: false,
+  one_click_upgrade_locked: false,
 })
 
 // Whether the settings above came from the server at least once, so a page
@@ -72,7 +80,7 @@ export async function refreshSystemSettings(): Promise<void> {
 
 // Settings an admin changes reach users who already have the app open on
 // their next navigation or when they come back to the tab, instead of only
-// after a reload (#196). At most one request per `maxAgeMs`.
+// after a reload. At most one request per `maxAgeMs`.
 export function refreshSystemSettingsIfStale(maxAgeMs = 30_000): Promise<void> | undefined {
   if (Date.now() - loadedAt < maxAgeMs) return undefined
   loadedAt = Date.now()

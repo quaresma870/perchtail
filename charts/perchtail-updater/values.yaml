@@ -1,0 +1,88 @@
+# The updater of PerchTail's one-click upgrade on Kubernetes
+# (docs/kubernetes.md, "One-click upgrade"; docs/updater.md).
+#
+# Install it as a release of its own, in the namespace of the PerchTail
+# release it upgrades. It never upgrades itself: upgrade it by hand with
+# `helm upgrade` of this chart. It runs one pod, replaced with the Recreate
+# strategy.
+
+# The PerchTail release this updater upgrades.
+perchtail:
+  # The name of the Helm release of the perchtail chart (UPDATER_HELM_RELEASE).
+  # Required.
+  release: ""
+  # The name of that release's Deployment, Service and claim. Empty: worked out
+  # as the perchtail chart does (the release's name, with "-perchtail" added
+  # unless it already contains "perchtail"). Set it only if the install gives
+  # PerchTail another name.
+  fullname: ""
+
+image:
+  registry: ghcr.io
+  repository: quaresma870/perchtail-updater-kubernetes
+  # Empty: the chart's appVersion.
+  tag: ""
+  # A digest (sha256:...) pins the image; it wins over the tag. Use the digest
+  # of ghcr.io/quaresma870/perchtail-updater-kubernetes that you verified with
+  # `cosign verify` (docs/verifying-releases.md, "The updater's chart and image
+  # on Kubernetes").
+  digest: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+  # - name: my-registry
+
+# The token PerchTail sends (and the updater expects) on every request, in an
+# existing Secret, mounted as a file (UPDATER_TOKEN_FILE), never as an
+# environment variable. The chart never makes one up. Create it with:
+#   kubectl -n <namespace> create secret generic perchtail-updater-token \
+#     --from-literal=token="$(openssl rand -base64 32)"
+token:
+  existingSecret: ""
+  existingSecretKey: token
+
+# true declares the install managed by GitOps (Argo CD, Flux, ...): the updater
+# then refuses every upgrade (UPDATER_GITOPS), and PerchTail keeps showing the
+# manual steps.
+gitops: false
+
+# Minutes, from 2 to 60 (PERCHTAIL_UPDATER_READY_TIMEOUT): how long a started
+# version has to be ready before it is rolled back. With PerchTail's startup
+# probe (probes.startup of its chart), it must cover the migrations and, after
+# a rollback, the restore of the backup.
+readyTimeout: 15
+
+# The updater's own state (the attempt, the verified chart package, Sigstore's
+# trusted root). Kept by `helm uninstall`.
+persistence:
+  size: 64Mi
+  # Empty: the cluster's default storage class.
+  storageClass: ""
+  annotations: {}
+
+service:
+  port: 8080
+  annotations: {}
+
+# Only PerchTail's pods (app.kubernetes.io/name=perchtail and
+# app.kubernetes.io/instance=<perchtail.release>) may reach the API. Traffic
+# out stays open: the updater reaches the Kubernetes API server, GitHub, ghcr.io
+# and Sigstore (docs/updater.md, "Network access").
+networkPolicy:
+  enabled: true
+
+# Anything else, for example the test build's variables.
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""

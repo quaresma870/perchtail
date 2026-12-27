@@ -43,7 +43,7 @@ A disabled source isn't contacted: it answers "This source is disabled. An admin
 | "Authentication to the source failed" | 502 | The username, password or key was refused. |
 | "This source has no credential yet: set one in its settings" | 502 | No saved credential, often after a bulk import. |
 | "The source account has no read permission for this path" | 403 | The account can't read that file or folder on the host. |
-| "Not found on the source" | 404 | The path doesn't exist, the rules hide it, a link leads outside the base path or to something hidden, or a folder was asked for as a file. The audit log records the reason. |
+| "Not found on the source" | 404 | The path doesn't exist, the rules hide it, a link leads outside the base path or to something hidden, a folder was asked for as a file, the file or folder changed while it was read, or the source can't accept the name (a Windows reserved name such as `aux.log` on an SMB or WinRM source or a push agent on Windows, or one too long). The audit log records the reason of a refusal ([audit-events.md](audit-events.md#access-to-sources-and-files)). |
 | "The file is locked by another process on the source" | 409 | Windows refused to open the file. |
 | "The source's TLS certificate isn't trusted: its issuer is unknown, so add the issuing CA certificate to the source" | 502 | WinRM over HTTPS with a certificate from an unknown CA. |
 | "The source returned an error" | 502 | Any other error; the log has the details. |
@@ -57,9 +57,11 @@ A disabled source isn't contacted: it answers "This source is disabled. An admin
 - **"The SSH server offers only algorithms PerchTail doesn't use (CBC ciphers, SHA-1 or MD5 MACs)"**: the server is older than OpenSSH 6.2 or its `Ciphers` and `MACs` settings leave only those. Add `aes256-ctr` or `aes256-gcm@openssh.com` to `Ciphers` and `hmac-sha2-256` to `MACs` in `sshd_config`, or update OpenSSH.
 - **"Authentication to the source failed"**: wrong username, password or key, or the key isn't in `authorized_keys`. Keys: Ed25519, ECDSA or RSA, OpenSSH or PEM, without a passphrase ("Encrypted SSH private keys aren't supported; provide the key without a passphrase").
 - **"Not found on the source" for the base path with a `ChrootDirectory`**: the base path is relative to the chroot, usually `/`.
-- **Timeouts**: 10 seconds to connect, then `REMOTE_READ_TIMEOUT_SECONDS` (60) for the banner, login and every read; a stalled server gives "Can't reach the source".
+- **Timeouts**: 10 seconds for the connection, the server's banner and the key exchange, then `REMOTE_READ_TIMEOUT_SECONDS` (60) for the login and every read; a stalled server gives "Can't reach the source".
+- **"Can't reach the source" now and then, with `Error reading SSH protocol banner` in the log**: the server closed the connection before answering. PerchTail tries once more after a short pause (logged as `ssh.connect_retried`), so what you still see is the second attempt failing too. Check the server's `MaxStartups` and, on OpenSSH 9.8 and later, `PerSourcePenalties` (`sshd -T | grep -i -e maxstartups -e persourcepenalties -e logingracetime`), its log (`exceeded MaxStartups`, `penalty`), and any limit of connections per address in a firewall or load balancer in front of it.
 - **Letter case**: include rules are case-sensitive on SSH (`**/*.log` doesn't show `APP.LOG`); exclude rules ignore case everywhere.
 - **A link is missing or answers "Not found on the source"**: a symlink is shown only when it leads inside the base path to something the rules show. Check the rules against the target, not only the link's name. The audit log records the reason `link_target_hidden`. The same applies to local-disk and push-agent sources.
+- **A file or folder answers "Not found on the source" once, then opens**: on SSH and local-disk sources, a file or folder that changes between the rules' check and the read (on SSH, also a folder whose entries keep changing while it is listed, which is listed up to three times first) is refused as if it didn't exist. Try again. The audit log records the reason `changed_during_read`, and the application log `local.path_changed_during_read` or `ssh.path_changed_during_read` with the path asked for.
 
 ### SMB
 
@@ -72,6 +74,7 @@ A disabled source isn't contacted: it answers "This source is disabled. An admin
 - **"Authentication to the source failed"**: PerchTail always uses NTLM, never Kerberos. Check the password, that the account isn't locked or expired, and that NTLM isn't restricted. `DOMAIN\user` works for a domain account.
 - **"The source account has no read permission for this path"**: give the account read on both the share and NTFS ([source-setup.md](source-setup.md#3-match-the-ntfs-acl-to-the-share)).
 - **Signing and encryption** (**SMB security** in the source editor): a server that can't sign fails while **Require signing** is on (the default); one that can't encrypt fails while **Encrypt (SMB 3)** is on.
+- **"The SMB server didn't confirm where the opened file is (FileNormalizedNameInformation, NT status …)"** on every file: a server that negotiates SMB 3.1.1 (a Samba one, as Windows does answer) doesn't answer that question (`smb.normalized_name_unavailable` in the log). Update it, or use the push agent ([source-setup.md](source-setup.md#4-protocol-version-and-auth)).
 - **Junctions and symbolic links** in the share are never listed or followed.
 - **Timeouts**: `REMOTE_READ_TIMEOUT_SECONDS`; a server that stops answering fails after up to about twice that.
 
@@ -90,6 +93,7 @@ A disabled source isn't contacted: it answers "This source is disabled. An admin
 - **Without a JEA endpoint**: "The WinRM account isn't allowed to run commands on the server (see docs/source-setup.md, WinRM)": the account needs remote-shell rights ([source-setup.md](source-setup.md#2-create-a-dedicated-account)). Prefer the JEA endpoint.
 - **"WinRM Base path must be an absolute Windows path on a drive, e.g. D:\Logs\App"**: UNC and device paths are refused.
 - **"This source's Base path isn't a path on a drive (e.g. D:\Logs): edit the source to correct it"**: a source saved before 0.7.0 with a UNC or device path (`winrm.base_path_not_on_drive` in the log). Change it to a drive path, or use an SMB source for the share.
+- **Folders list but no file opens ("The source returned an error")**: reading a file runs `Add-Type` on the host, over a WinRS shell at each read and behind the JEA endpoint when it loads. Check that AppLocker, WDAC or an antivirus doesn't block it, the C# compiler or the account's `%TEMP%` folder ([source-setup.md](source-setup.md#winrm-windows-fallback-when-smb-isnt-open)).
 - **Large files are slow**: minutes for a few hundred MB. WinRM is deprecated: move such hosts to the push agent, SMB or OpenSSH ([Moving a WinRM source](source-setup.md#moving-a-winrm-source), [Large files](source-setup.md#4-large-files)).
 - **`winrm.envelope_fallback`** (WARNING): the server's `MaxEnvelopeSizekb` is below 500, so reads are slower. Restore it with `winrm set winrm/config '@{MaxEnvelopeSizekb="500"}'` (check with `winrm get winrm/config`).
 - Use **Test connection** after each change.
@@ -135,7 +139,8 @@ HTTP 429 with `Retry-After`. Wrong MFA codes count as failures. Either count loc
 - **Per username**: `LOGIN_MAX_ATTEMPTS` (5) failures in a row lock the username for `LOGIN_LOCKOUT_SECONDS` (300), from every address, so someone guessing a password also locks out the real user.
 - **Per address**: as many failures from one address, whatever the usernames, lock that address (IPv6 by /64). Everyone behind one NAT or proxy shares an address. Behind a reverse proxy, set `TRUSTED_PROXIES` ([audit-events.md](audit-events.md#client-address)); a missing proxy logs `client_address.untrusted_forwarded_header` and `/monitoring/health` reports `trusted_proxies_suspect: true` ([monitoring.md](monitoring.md)).
 - **Super admins with MFA on** are counted per username and address, so failures from one address never lock them out of another. Set up MFA on every super admin.
-- Lockouts are in memory: they end on their own, and a restart clears them. Failures and lockouts are audited (`user.locked_out`, with its `scope`).
+- Lockouts are in memory: they end on their own, and a restart clears them. Failures and lockouts are audited (`user.locked_out`, with its `scope`), and so are attempts while locked out (`user.login_throttled`, for a locked address one entry a minute whatever the usernames).
+- A username longer than 254 characters or a code longer than 64 is refused with 422 before it is checked or counted.
 
 Re-entering your password to change your password, email or MFA shares this count ("Too many failed attempts. Try again later.", 429).
 
@@ -149,6 +154,16 @@ A new local account, one whose password an admin reset, and one whose password e
 - "Invalid authentication code": wrong or already used. One 30-second step of clock difference is tolerated: check the phone's and the server's clocks.
 - Lost authenticator: sign in with a backup code (each works once), then turn MFA off and on under **My profile** (password and another backup code).
 - Administrators can't turn off another user's MFA, and a password reset doesn't remove it.
+
+### "You already have the most sessions allowed"
+
+"You already have the most sessions allowed. Sign out of one of them, or wait for it to end." (HTTP 409, `session_limit_reached`; through SSO, back at the sign-in page with the same words): the account already has **Most sessions per user** sessions (Settings → Sign-in security) and **At the most, a new sign-in** is set to **is refused**. Sign out on another device or browser, end a session from **My profile → Sessions** where you are still signed in, or wait for one to end (**Sessions last**, or **End unused sessions after** for one nobody uses: unused ones don't count). An administrator with Manage users can end the user's sessions in Settings → Users. It isn't a wrong password: it doesn't count toward the lockouts. Audited as `user.login_failed` (or `user.sso_login_failed`) with `reason` `session_limit`.
+
+With **ends the session used longest ago** instead, the sign-in works and the session used longest ago ends: someone signed in elsewhere finds themselves at the sign-in page on their next request (`session.revoke`, `reason` `session_limit`).
+
+### Sessions end sooner than expected
+
+A session ends **Sessions last** hours after its sign-in (Settings → Sign-in security; `SESSION_TTL_HOURS` until a value is saved there), or once unused for **End unused sessions after**. Shortening **Sessions last** also shortens the sessions already open (`system_settings.update` with `sessions_shortened`), and a sign-in past **Most sessions per user** can end the oldest session. Sessions end by the server's clock, in UTC: if the server's clock jumped forward, sessions end early. Keep it in time with NTP.
 
 ### Sign-in seems to work, then you're back at the sign-in page
 
@@ -171,6 +186,7 @@ A failed SSO sign-in comes back to the sign-in page with "SSO sign-in failed —
 | `sso.callback.idp_error` | The provider sent back an error, or no code. | Read the `error` field; often an unknown redirect URI (below). |
 | `sso.callback.state_cookie_mismatch` | The browser came back without PerchTail's sign-in cookie. | Open PerchTail at the `PUBLIC_BASE_URL` address, over HTTPS. |
 | `sso.callback.invalid_state` | The sign-in took over 10 minutes. | Start again. |
+| `sso.callback.state_reused` | The sign-in answer was already used (audited, reason `state_reused`). | Start the sign-in again. |
 | `sso.callback.login_failed` | The code exchange or ID token check failed. | Read the `error` field ([sso-setup.md](sso-setup.md#troubleshooting)). |
 | `sso.callback.no_access_role_missing` | The built-in **No Access** role is missing. | Check the startup log. |
 
@@ -204,13 +220,13 @@ Connector work (listings, opens, Tail, downloads, folder ZIPs) is limited; a req
 - "This source is busy with other requests right now. Try again in a few seconds."
 - "You already have as many downloads and folder ZIPs in progress as this server allows. Wait for one to finish, then try again."
 
-Limits: **Settings → Explorer and limits → Limits**: **Listings and downloads at once** (32), **At once on one source** (8), **Downloads per user** (2). Downloads never take a source's last slot, so listings, opens and Tail keep working. The log has `limits.busy`; `/monitoring/health` shows usage ([monitoring.md](monitoring.md)).
+Limits: **Settings → Explorer and limits → Limits**: **Listings and downloads at once** (32), **At once on one source** (8), **Downloads per user** (2). A cancelled folder ZIP, or file redacted as it is sent, counts until its audit entries are saved, which can take a while when a ZIP left out thousands of files. Downloads never take a source's last slot, so listings, opens and Tail keep working. The log has `limits.busy`; `/monitoring/health` shows usage ([monitoring.md](monitoring.md)).
 
 Any request, sign-in included, can also get 503 with `Retry-After: 5` and the error code `database_busy` ("The server is busy. Try again in a few seconds.") when no database connection came free within 10 seconds. The log has `database.pool_exhausted`. Neither a slow source nor a slow download (a file, a folder ZIP, an agent's new binary) holds a connection, nor does a request waiting for a server thread, so this means more database work at once than the pool carries: raise `DATABASE_POOL_SIZE` and `DATABASE_MAX_OVERFLOW` ([configuration.md](configuration.md)), on PostgreSQL within the server's `max_connections`.
 
 ### A large ZIP is cut short behind the proxy
 
-A folder ZIP or large download ends early and won't open (missing end-of-central-directory record): while PerchTail copies a large file into scratch it sends nothing, and the proxy's read timeout closes the response (nginx: `upstream timed out ... while reading upstream`). If PerchTail failed instead, its log has `archive.zip_stream_failed`.
+A folder ZIP or large download ends early and won't open (missing end-of-central-directory record): while PerchTail copies a large file into scratch it sends nothing, and the proxy's read timeout closes the response (nginx: `upstream timed out ... while reading upstream`). If PerchTail failed instead, its log has `archive.zip_stream_failed`. If the user lost access or their session ended meanwhile, the audit log has `file.download_denied` with the reason `access_ended`; if the redaction rules changed, `redaction_rules_changed`, and if the source's connection settings changed, `source_changed`: download it again.
 
 Raise the proxy's timeout for `/sources/<id>/download` and `/sources/<id>/download-zip` to 600 seconds or more ([hardening.md](hardening.md#timeouts-for-downloads)), or download smaller folders.
 
@@ -223,7 +239,7 @@ Raise the proxy's timeout for `/sources/<id>/download` and `/sources/<id>/downlo
 ### Archive members and folder ZIPs refused
 
 - "This archive member is encrypted or compressed with a method PerchTail can't read, so it can't be opened." (409; reason `member_encrypted` or `member_unsupported_compression`).
-- "This archive can't be read: it is damaged, or it isn't really a .zip or .tar.gz file." (409, reason `archive_unreadable`, log `archive.unreadable`). On SSH, SMB and WinRM it also means a `.zip` changed size while read (`RemoteFileChangedError`): try again once it is stable.
+- "This archive can't be read: it is damaged, or it isn't really a .zip or .tar.gz file." (409, reason `archive_unreadable`, log `archive.unreadable`). On SSH, SMB and WinRM it also means a `.zip` changed size while read (`RemoteFileChangedError`): try again once it is stable. A `.zip` whose entries overlap (two entries in the same bytes, or one running into the archive's index), or whose member's own header names another member, gets the same answer, on the server and on a push agent: a well-formed archive never does that.
 - "This compressed file can't be read: it is damaged, or it isn't really a .gz file." (409, `archive_unreadable`).
 - "This archive can't be downloaded whole: open or download its files one by one." (403): it holds a file an exclude rule hides, or, on a source with an exclude rule, it can't be fully checked.
 - "This folder is nested too deeply for a ZIP; narrow it to a subfolder" and "This folder has more entries than a ZIP can list; narrow it to a subfolder" (409, or 403 redacted; reasons `too_deep`, `listing_truncated`): 32 or more levels, or a truncated agent listing.
@@ -291,6 +307,10 @@ The rotation prompts for the new key. To run PerchTail before rotating, set `CRE
 
 By design: every open fetches the file fresh into scratch, deleted when closed or after `SCRATCH_IDLE_SECONDS` unused. The file-name index keeps only names, sizes and times, never content.
 
+### I changed access in the database by hand and nothing changed
+
+PerchTail keeps each user's resolved access between requests and drops it when an access change is saved through PerchTail. A change made with SQL while PerchTail runs isn't seen at once: it applies within 5 seconds. Changing the database by hand while PerchTail runs isn't supported; restart PerchTail after it.
+
 ### Why does a file reload whole when I Tail it?
 
 Tail reads only what was added, except for a `.gz` file or archive member (409 `follow_unsupported`; reloaded whole without a message) and once after rotation: "<file> was rotated or truncated: reloaded from the start." A refusal that won't change at the next check (disabled source, agent to update, unredactable content) stops Tail: "The tab keeps what it had; Tail stopped."
@@ -301,7 +321,7 @@ The role has no grant ("No sources visible to your account."; check **Settings �
 
 ### Why is a file or folder missing from the listing?
 
-The rules hide it, it is a link that leads out of the base path or to something the rules hide, its name contains a control character, or the folder has more entries than **Entries per listing**.
+The rules hide it, it is a link that leads out of the base path or to something the rules hide, its name contains a control character, its name isn't valid UTF-8 on an SSH source (logged as `ssh.listing_names_skipped` with how many were left out) or on a push agent running on Linux (the agent's log has the line `agent: listing: N names that are not valid UTF-8 left out`, with the count only), or the folder has more entries than **Entries per listing**.
 
 ### Why did the viewer turn a severity indicator off?
 

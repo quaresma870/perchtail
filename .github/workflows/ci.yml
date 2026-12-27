@@ -20,7 +20,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
 
@@ -58,7 +58,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -133,6 +133,61 @@ jobs:
           go-version-input: "1.27"
           check-latest: true
           work-dir: agent
+
+  updater:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: updater
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          check-latest: true
+          cache-dependency-path: updater/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Format check (gofmt)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Build
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/perchtail-updater-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o dist/perchtail-updater-linux-arm64 .
+
+      # Both images for both platforms, as the release builds them: the
+      # kubernetes target downloads helm and checks its SHA-256 for each.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the images (docker and kubernetes targets)
+        run: |
+          set -euo pipefail
+          for target in docker kubernetes; do
+            docker buildx build --platform linux/amd64,linux/arm64 --target "$target" .
+          done
+
+      - name: Static security analysis (gosec)
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          "$(go env GOPATH)/bin/gosec" -quiet ./...
+
+      - name: Dependency vulnerability scan (govulncheck)
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          go-version-input: "1.27"
+          check-latest: true
+          work-dir: updater
 
   docker-image:
     runs-on: ubuntu-latest
@@ -241,11 +296,13 @@ jobs:
           path: sbom.cyclonedx.json
 
   kubernetes:
-    # The Helm chart (charts/perchtail): lint, the rendered objects checked
-    # against the oldest Kubernetes it supports and the current one, then
-    # installed on a kind cluster with the image the docker-image job built:
-    # the sign-in page through a port-forward, a sign-in with the first super
-    # admin's temporary password, and a `helm upgrade` that keeps the data.
+    # The Helm charts (charts/perchtail and charts/perchtail-updater): lint,
+    # the rendered objects checked against the oldest Kubernetes they support
+    # and the current one, then PerchTail's installed on a kind cluster with
+    # the image the docker-image job built: the sign-in page through a
+    # port-forward, a sign-in with the first super admin's temporary
+    # password, and a `helm upgrade` that keeps the data; and the updater's
+    # Role, asked of the API server for what it allows and what it doesn't.
     needs: docker-image
     runs-on: ubuntu-latest
     permissions:
@@ -257,18 +314,20 @@ jobs:
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v3.19.0
+          version: v3.22.2
 
-      # The chart carries the app's version (CONTRIBUTING.md, releases, step 1):
-      # a chart left behind would install an older image on a newer database.
-      - name: The chart's version is the app's
+      # The charts carry the app's version, set with it at each release: a
+      # chart left behind would install an older image on a newer database.
+      - name: The charts' version is the app's
         run: |
           set -euo pipefail
           app="$(python3 -c "import re; print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('backend/app/version.py').read()).group(1))")"
-          chart="$(sed -n 's/^version: *//p' charts/perchtail/Chart.yaml)"
-          appversion="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' charts/perchtail/Chart.yaml)"
-          echo "app $app, chart $chart, appVersion $appversion"
-          test "$chart" = "$app" && test "$appversion" = "$app"
+          for name in perchtail perchtail-updater; do
+            chart="$(sed -n 's/^version: *//p' "charts/$name/Chart.yaml")"
+            appversion="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "charts/$name/Chart.yaml")"
+            echo "app $app, $name chart $chart, appVersion $appversion"
+            test "$chart" = "$app" && test "$appversion" = "$app"
+          done
 
       - name: Lint the chart and validate what it renders (kubeconform)
         run: |
@@ -282,6 +341,13 @@ jobs:
                   ghcr.io/yannh/kubeconform@sha256:85dbef6b4b312b99133decc9c6fc9495e9fc5f92293d4ff3b7e1b30f5611823c \
                   -strict -summary -kubernetes-version "$version" -
           done
+          # The chart gives PerchTail no access to the Kubernetes API: no
+          # Role, RoleBinding or ServiceAccount, and no token in the pod.
+          rendered="$(helm template perchtail charts/perchtail -f charts/perchtail/ci/full-values.yaml)"
+          if grep -Eq '^kind: (Role|ClusterRole|RoleBinding|ClusterRoleBinding|ServiceAccount)$' <<<"$rendered"; then
+            echo "the chart creates Kubernetes API access"; exit 1
+          fi
+          grep -q 'automountServiceAccountToken: false' <<<"$rendered"
           # Without a key, the chart refuses to render, saying how to make one.
           if helm template perchtail charts/perchtail > /dev/null 2> "$RUNNER_TEMP/no-key.txt"; then
             echo "the chart rendered without a key"; exit 1
@@ -296,6 +362,35 @@ jobs:
             fi
             grep -q "invalid propertyName '$name'" "$RUNNER_TEMP/secret-env.txt"
           done
+
+      - name: Lint the updater's chart and validate what it renders (kubeconform)
+        run: |
+          set -euo pipefail
+          helm lint --strict charts/perchtail-updater \
+            --set perchtail.release=perchtail --set token.existingSecret=perchtail-updater-token
+          helm lint --strict charts/perchtail-updater -f charts/perchtail-updater/ci/full-values.yaml
+          for version in 1.29.0 1.36.0; do
+            helm template perchtail-updater charts/perchtail-updater \
+                -f charts/perchtail-updater/ci/full-values.yaml --kube-version "$version" \
+              | docker run --rm -i \
+                  ghcr.io/yannh/kubeconform@sha256:85dbef6b4b312b99133decc9c6fc9495e9fc5f92293d4ff3b7e1b30f5611823c \
+                  -strict -summary -kubernetes-version "$version" -
+          done
+          # A Role in the namespace, never one for the cluster.
+          rendered="$(helm template perchtail-updater charts/perchtail-updater -f charts/perchtail-updater/ci/full-values.yaml)"
+          if grep -Eq '^kind: (ClusterRole|ClusterRoleBinding)$' <<<"$rendered"; then
+            echo "the updater's chart creates cluster-wide access"; exit 1
+          fi
+          # Without the release it upgrades or the token's Secret, it refuses
+          # to render.
+          if helm template perchtail-updater charts/perchtail-updater \
+              --set token.existingSecret=perchtail-updater-token > /dev/null 2>&1; then
+            echo "the updater's chart rendered without perchtail.release"; exit 1
+          fi
+          if helm template perchtail-updater charts/perchtail-updater \
+              --set perchtail.release=perchtail > /dev/null 2>&1; then
+            echo "the updater's chart rendered without token.existingSecret"; exit 1
+          fi
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -382,6 +477,38 @@ jobs:
             "$RUNNER_TEMP/login.json"
           echo "after the upgrade, the account and its new password are still there"
 
+      # Only what the Role grants: the API server answers for the updater's
+      # ServiceAccount. Its pod isn't started here (no image in the cluster).
+      - name: The updater's Role allows only what it needs
+        run: |
+          set -euo pipefail
+          helm install perchtail-updater charts/perchtail-updater -n perchtail \
+            --set perchtail.release=perchtail --set token.existingSecret=perchtail-updater-token
+          sa=system:serviceaccount:perchtail:perchtail-updater
+          # A word after a slash is a name: deployments.apps/perchtail is that
+          # Deployment; subresources go in --subresource.
+          can() { kubectl auth can-i "$@" --as="$sa" 2>/dev/null || true; }
+          for allowed in "patch deployments.apps/perchtail" "delete deployments.apps/perchtail" \
+              "list deployments.apps" "watch replicasets.apps" "list pods" "create secrets" \
+              "update services/perchtail" "patch persistentvolumeclaims/perchtail-data"; do
+            # shellcheck disable=SC2086
+            if [ "$(can $allowed -n perchtail)" != yes ]; then echo "the Role refuses: $allowed"; exit 1; fi
+          done
+          for refused in "patch deployments.apps/other" "delete deployments.apps/other" \
+              "create pods" "create pods --subresource=exec" "get pods --subresource=log" "create jobs.batch" \
+              "delete persistentvolumeclaims/perchtail-data" "create roles.rbac.authorization.k8s.io" \
+              "create rolebindings.rbac.authorization.k8s.io"; do
+            # shellcheck disable=SC2086
+            if [ "$(can $refused -n perchtail)" != no ]; then echo "the Role allows: $refused"; exit 1; fi
+          done
+          # Nothing outside the namespace.
+          for refused in "list pods -n kube-system" "list secrets -n default" "list namespaces" \
+              "list nodes"; do
+            # shellcheck disable=SC2086
+            if [ "$(can $refused)" != no ]; then echo "the Role allows: $refused"; exit 1; fi
+          done
+          echo "the updater's Role allows only what it needs"
+
       - name: Show the pod on failure
         if: failure()
         run: |
@@ -401,7 +528,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - name: Audit the workflows (zizmor)
         run: |
           pip install --require-hashes -r .github/requirements/zizmor.txt

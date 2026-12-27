@@ -1,3 +1,4 @@
+import unicodedata
 from datetime import datetime
 from typing import Literal
 
@@ -10,7 +11,7 @@ from app import alerts, backup, key_strength, password_policy, system_settings
 from app.api.auth import get_current_active_user
 from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
-from app.auth import password_reset
+from app.auth import password_reset, sessions
 from app.auth.models import GlobalCapability, TemporaryGrant, User
 from app.auth.rbac import forbidden, record_temporary_revoked, require_global_capability
 from app.config import get_settings
@@ -27,7 +28,7 @@ require_manage = require_global_capability(
 
 
 ExplorerSort = Literal["name_asc", "name_desc", "mtime_desc", "mtime_asc", "size_desc"]
-# How often Tail polls an open file (#283): a System setting, not each
+# How often Tail polls an open file: a System setting, not each
 # user's, so sources see a known load.
 TailIntervalSeconds = Literal[1, 2, 5, 10]
 
@@ -41,7 +42,7 @@ class SystemSettingsPublic(BaseModel):
     connections_view_switchable: bool
     connections_view_default: Literal["list", "tree"]
     update_check_enabled: bool
-    # Password policy (#245, app/password_policy.py).
+    # Password policy (app/password_policy.py).
     password_min_length: int
     password_max_length: int
     password_reject_simple: bool
@@ -49,36 +50,36 @@ class SystemSettingsPublic(BaseModel):
     password_history: int
     password_required_classes: int
     password_max_age_days: int
-    # Explorer (#272, #273).
+    # Explorer.
     explorer_sort_default: ExplorerSort
     explorer_refresh_seconds: int
     tail_interval_seconds: int
-    # Background source check (#276), minutes; 0 = off.
+    # Background source check, minutes; 0 = off.
     source_check_minutes: int
-    # File-name index (#304).
+    # File-name index.
     name_index_enabled: bool
     name_index_minutes: int
-    # Live alerts (#305).
+    # Live alerts.
     alerts_interval_seconds: int
-    # Credential age warning (#248); 0 = off.
+    # Credential age warning; 0 = off.
     credential_max_age_days: int
-    # Server-side limits (#344, app/limits.py).
+    # Server-side limits (app/limits.py).
     concurrency_global: int
     concurrency_per_source: int
     concurrency_user_transfers: int
-    # Listing cap (#347).
+    # Listing cap.
     listing_max_entries: int
     # Files above this many MB open at their end in the viewer; 0 = off.
     open_from_end_mb: int
-    # Scheduled backup (#334, app/backup.py), hours; 0 = off.
+    # Scheduled backup (app/backup.py), hours; 0 = off.
     backup_interval_hours: int
-    # Redaction (#382, #249): changed by super admins only.
+    # Redaction: changed by super admins only.
     redaction_enabled: bool
     redaction_downloads: bool
     redaction_download_suffix: bool
     # MFA for every local account (app/auth/mfa_policy.py).
     require_mfa_local_accounts: bool
-    # Password recovery by email (#244, app/auth/password_reset.py):
+    # Password recovery by email (app/auth/password_reset.py):
     # changed by super admins only.
     password_reset_enabled: bool
     password_reset_minutes: int
@@ -86,19 +87,37 @@ class SystemSettingsPublic(BaseModel):
     # unused session lasts (0 = no limit).
     password_context_words: list[str]
     session_idle_minutes: int
-    # Temporary access (#247): changed by super admins only.
+    # How long a session lasts from its sign-in, in hours, and whether that
+    # is SESSION_TTL_HOURS (`environment`, nothing stored yet) or the value
+    # stored here (`setting`).
+    session_lifetime_hours: int
+    session_lifetime_source: Literal["environment", "setting"]
+    # The most sessions one user may have (0 = no limit), and what a sign-in
+    # past it does.
+    session_max_per_user: int
+    session_limit_action: Literal["end_oldest", "refuse"]
+    # Shown on the sign-in page as plain text; empty = no banner. Changed by
+    # super admins only.
+    signin_banner_text: str
+    # Temporary access: changed by super admins only.
     temporary_access_enabled: bool
-    # The longest temporary access an admin may give, in hours (#247).
+    # The longest temporary access an admin may give, in hours.
     temporary_access_max_hours: int
     # Live alerts as a whole: changed by super admins only.
     alerts_enabled: bool
+    # System event notifications as a whole: changed by super admins only.
+    system_notifications_enabled: bool
     # Why it can't be turned on or doesn't work now (email not set up and
     # on, PUBLIC_BASE_URL not https), or null when it can.
     password_reset_unavailable: str | None
+    # The one-click server upgrade's switch: changed by super admins only,
+    # and locked off while ONE_CLICK_UPGRADE=off (the stored value is kept).
+    one_click_upgrade_enabled: bool
+    one_click_upgrade_locked: bool
 
 
 class BackupPublic(BaseModel):
-    """One backup in BACKUP_DIR (#334). Listed only: never downloadable."""
+    """One backup in BACKUP_DIR. Listed only: never downloadable."""
 
     name: str
     created_at: datetime
@@ -106,13 +125,13 @@ class BackupPublic(BaseModel):
     reason: str
 
 
-# Ranges for the server-side limits (#344) and the file-name index interval:
+# Ranges for the server-side limits and the file-name index interval:
 # defined once, in app/system_settings.py, which also clamps stored values.
 _GLOBAL_MIN, _GLOBAL_MAX = system_settings.INT_BOUNDS["concurrency_global"]
 _PER_SOURCE_MIN, _PER_SOURCE_MAX = system_settings.INT_BOUNDS["concurrency_per_source"]
 _USER_MIN, _USER_MAX = system_settings.INT_BOUNDS["concurrency_user_transfers"]
 _INDEX_MIN, _INDEX_MAX = system_settings.INT_BOUNDS["name_index_minutes"]
-# Listing cap (#347): below an agent's own cap (collectors/agent.py).
+# Listing cap: below an agent's own cap (collectors/agent.py).
 LISTING_MAX_ENTRIES_MIN = 100
 LISTING_MAX_ENTRIES_MAX = 20000
 # Opening large files at their end: 0 (off) to 100000 MB.
@@ -124,7 +143,16 @@ OPEN_FROM_END_MB_MAX = 100_000
 SESSION_IDLE_MIN_MINUTES = 5
 SESSION_IDLE_MAX_MINUTES = 720
 
-# The longest temporary access an admin may give, in hours (#247).
+# How long a session lasts from its sign-in, in hours.
+SESSION_LIFETIME_MIN_HOURS, SESSION_LIFETIME_MAX_HOURS = system_settings.SESSION_LIFETIME_BOUNDS
+# The most sessions one user may have: 0 (no limit) to SESSION_MAX_PER_USER_MAX.
+SESSION_MAX_PER_USER_MAX = system_settings.INT_BOUNDS["session_max_per_user"][1]
+# The sign-in banner: at most SIGNIN_BANNER_MAX_CHARS once trimmed. The
+# request may carry a little more (spaces at the ends, \r\n line breaks).
+SIGNIN_BANNER_MAX_CHARS = 2000
+SIGNIN_BANNER_MAX_SENT = 4000
+
+# The longest temporary access an admin may give, in hours.
 TEMPORARY_ACCESS_MIN_HOURS = 1
 TEMPORARY_ACCESS_MAX_HOURS = 2160
 
@@ -149,7 +177,7 @@ class SystemSettingsUpdate(BaseModel):
     # so the message can say 0 is allowed too).
     audit_retention_days: int | None = Field(default=None, ge=0)
     audit_folder_listings: bool | None = None
-    # Folders per source (#161): 1 turns several folders off; 100 is the
+    # Folders per source: 1 turns several folders off; 100 is the
     # hard cap (source_roots.HARD_MAX_ROOTS).
     source_max_roots: int | None = Field(default=None, ge=1, le=HARD_MAX_ROOTS)
     connections_view_switchable: bool | None = None
@@ -211,6 +239,19 @@ class SystemSettingsUpdate(BaseModel):
     password_context_words: list[str] | None = Field(default=None, max_length=200)
     # 0 = no limit; otherwise at least 5 minutes (checked in the endpoint).
     session_idle_minutes: int | None = Field(default=None, ge=0, le=SESSION_IDLE_MAX_MINUTES)
+    # Longer than now, super admins only (_check_session_lifetime); shorter
+    # also shortens the running sessions.
+    session_lifetime_hours: int | None = Field(
+        default=None, ge=SESSION_LIFETIME_MIN_HOURS, le=SESSION_LIFETIME_MAX_HOURS
+    )
+    # Raising it, turning it off (0) or changing the action to end_oldest,
+    # super admins only (_check_session_limit). Lowering it doesn't end
+    # sessions already open.
+    session_max_per_user: int | None = Field(default=None, ge=0, le=SESSION_MAX_PER_USER_MAX)
+    session_limit_action: Literal["end_oldest", "refuse"] | None = None
+    # Super admins only (_check_signin_banner); trimmed, \r\n made \n, no
+    # other control character (_signin_banner).
+    signin_banner_text: str | None = Field(default=None, max_length=SIGNIN_BANNER_MAX_SENT)
     # Super admins only, either way (_check_temporary_access).
     temporary_access_enabled: bool | None = None
     # Not a setting: the temporary grants to revoke as the request turns
@@ -228,6 +269,13 @@ class SystemSettingsUpdate(BaseModel):
     # drops the pending webhook calls; turning it on starts every alert at
     # the current end of its files (_switch_alerts).
     alerts_enabled: bool | None = None
+    # Super admins only, either way (_check_system_notifications). Turning
+    # it off drops the system events' pending deliveries; turning it on
+    # announces again what is open (_switch_system_notifications).
+    system_notifications_enabled: bool | None = None
+    # Super admins only, either way; refused while ONE_CLICK_UPGRADE=off
+    # (_check_one_click_upgrade).
+    one_click_upgrade_enabled: bool | None = None
 
 
 _PASSWORD_INTS = (
@@ -247,7 +295,13 @@ _CONCURRENCY_INTS = (
 
 
 def _read_all(session: Session) -> SystemSettingsPublic:
+    lifetime, lifetime_source = system_settings.get_session_lifetime(session)
     return SystemSettingsPublic(
+        session_lifetime_hours=lifetime,
+        session_lifetime_source=lifetime_source,
+        session_max_per_user=system_settings.get_int(session, "session_max_per_user"),
+        session_limit_action=system_settings.get_choice(session, "session_limit_action"),
+        signin_banner_text=system_settings.get_text(session, "signin_banner_text"),
         **system_settings.get_all_bool(session),
         audit_retention_days=system_settings.get_int(session, "audit_retention_days"),
         source_max_roots=max_roots(session),
@@ -262,6 +316,7 @@ def _read_all(session: Session) -> SystemSettingsPublic:
         backup_interval_hours=system_settings.get_int(session, "backup_interval_hours"),
         password_reset_minutes=system_settings.get_int(session, "password_reset_minutes"),
         password_reset_unavailable=password_reset.unavailable_reason(session),
+        one_click_upgrade_locked=get_settings().one_click_upgrade == "off",
         password_context_words=system_settings.get_list(session, "password_context_words"),
         session_idle_minutes=system_settings.get_int(session, "session_idle_minutes"),
         temporary_access_max_hours=system_settings.get_int(session, "temporary_access_max_hours"),
@@ -284,7 +339,7 @@ def get_system_settings(
 @router.get("/backups", response_model=list[BackupPublic])
 def list_system_backups(user: User = Depends(require_manage)):
     """The backups in BACKUP_DIR, newest first, for Settings -> Backups and
-    updates (#334). Read-only: there is no way to download one, by design."""
+    updates. Read-only: there is no way to download one, by design."""
     return [
         BackupPublic(
             name=info.name,
@@ -404,6 +459,11 @@ def update_system_settings(
     changed = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
     revoke_ids = changed.pop("revoke_temporary_grant_ids", None)
     before = _read_all(session).model_dump()
+    if "signin_banner_text" in changed:
+        changed["signin_banner_text"] = _signin_banner(changed["signin_banner_text"])
+    _check_signin_banner(user, before["signin_banner_text"], changed)
+    _check_session_lifetime(user, before["session_lifetime_hours"], changed)
+    _check_session_limit(user, before, changed)
     _check_temporary_access(user, before["temporary_access_enabled"], changed, revoke_ids)
     _check_redaction_settings(user, changed)
     _check_audit_retention(user, before["audit_retention_days"], changed)
@@ -411,6 +471,8 @@ def update_system_settings(
     _check_session_idle(user, before["session_idle_minutes"], changed)
     _check_require_mfa(user, before["require_mfa_local_accounts"], changed)
     _check_alerts_enabled(user, before["alerts_enabled"], changed)
+    _check_system_notifications(user, before["system_notifications_enabled"], changed)
+    _check_one_click_upgrade(user, before["one_click_upgrade_enabled"], changed)
     _check_password_reset(user, before, changed)
     min_length = changed.get(
         "password_min_length", system_settings.get_int(session, "password_min_length")
@@ -462,8 +524,19 @@ def update_system_settings(
     for key in system_settings.LIST_DEFAULTS:
         if key in changed:
             system_settings.set_list(session, key, changed[key])
+    for key in system_settings.TEXT_DEFAULTS:
+        if key in changed:
+            system_settings.set_text(session, key, changed[key])
+    shortened = None
+    if "session_lifetime_hours" in changed:
+        hours = changed["session_lifetime_hours"]
+        system_settings.set_session_lifetime(session, hours)
+        # Shorter: the running sessions end by the new lifetime too, counted
+        # from their sign-in. Longer: they keep the expiry they had.
+        if hours < before["session_lifetime_hours"]:
+            shortened = sessions.shorten_sessions(session, hours)
     # Lowering or turning off "don't reuse" drops the hashes it no longer
-    # needs right away, not at each account's next change (#245).
+    # needs right away, not at each account's next change.
     if "password_history" in changed:
         password_policy.trim_all_history(session, changed["password_history"])
     if revoke_ids is not None:
@@ -472,6 +545,13 @@ def update_system_settings(
     dropped = _switch_alerts(session, before["alerts_enabled"], changed)
     if dropped is not None:
         metadata["dropped_deliveries"] = dropped
+    dropped_system = _switch_system_notifications(
+        session, before["system_notifications_enabled"], changed
+    )
+    if dropped_system is not None:
+        metadata["dropped_system_deliveries"] = dropped_system
+    if shortened is not None:
+        metadata["sessions_shortened"] = shortened
     record_audit_event(
         session,
         user_id=user.id,
@@ -555,7 +635,7 @@ def _check_audit_retention(user: User, current: int, changed: dict) -> None:
 
 
 def _check_redaction_settings(user: User, changed: dict) -> None:
-    """Redaction is configured by super admins only (#382, #249): it decides
+    """Redaction is configured by super admins only: it decides
     what everyone, super admins included, sees of file content."""
     if not user.role.is_super_admin and system_settings.REDACTION_SETTINGS & changed.keys():
         raise forbidden(
@@ -594,9 +674,78 @@ def _check_session_idle(user: User, current: int, changed: dict) -> None:
         )
 
 
+def _check_session_lifetime(user: User, current: int, changed: dict) -> None:
+    """Sessions may be made to end sooner at anyone's say who manages system
+    settings; letting them last longer is a super admin's call."""
+    new = changed.get("session_lifetime_hours")
+    if new is not None and new > current and not user.role.is_super_admin:
+        raise forbidden(
+            "Only a super admin can let sessions last longer",
+            reason="session_lifetime_longer",
+            user=user,
+        )
+
+
+def _session_limit_rank(maximum: int) -> float:
+    # 0 is no limit: looser than any number.
+    return float("inf") if maximum == 0 else maximum
+
+
+def _check_session_limit(user: User, before: dict, changed: dict) -> None:
+    """Lowering the most sessions per user, or refusing sign-ins past it, is
+    open to whoever manages system settings; raising it, turning it off or
+    ending the oldest sessions instead of refusing is a super admin's call."""
+    if user.role.is_super_admin:
+        return
+    new_max = changed.get("session_max_per_user")
+    looser_max = new_max is not None and _session_limit_rank(new_max) > _session_limit_rank(
+        before["session_max_per_user"]
+    )
+    looser_action = (
+        changed.get("session_limit_action") == "end_oldest"
+        and before["session_limit_action"] != "end_oldest"
+    )
+    if looser_max or looser_action:
+        raise forbidden(
+            "Only a super admin can allow more sessions per user, turn the limit off,"
+            " or end the oldest sessions instead of refusing",
+            reason="session_limit_looser",
+            user=user,
+        )
+
+
+def _signin_banner(text: str) -> str:
+    """The sign-in banner to store: \\r\\n made \\n, trimmed at both ends;
+    422 for any other control character or more than
+    SIGNIN_BANNER_MAX_CHARS characters. Empty is no banner."""
+    text = text.replace("\r\n", "\n").strip()
+    if any(ch != "\n" and unicodedata.category(ch) == "Cc" for ch in text):
+        raise HTTPException(
+            status_code=422,
+            detail="The sign-in banner can't contain control characters other than line breaks",
+        )
+    if len(text) > SIGNIN_BANNER_MAX_CHARS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The sign-in banner can be {SIGNIN_BANNER_MAX_CHARS} characters at most",
+        )
+    return text
+
+
+def _check_signin_banner(user: User, current: str, changed: dict) -> None:
+    """What everyone reads before signing in is a super admin's call."""
+    new = changed.get("signin_banner_text")
+    if new is not None and new != current and not user.role.is_super_admin:
+        raise forbidden(
+            "Only a super admin can change the sign-in banner",
+            reason="signin_banner_changed",
+            user=user,
+        )
+
+
 def _check_password_reset(user: User, before: dict, changed: dict) -> None:
     """Password recovery by email changes how accounts are signed into, so
-    only a super admin changes it (#244). Turning it on needs email set up
+    only a super admin changes it. Turning it on needs email set up
     and on and PUBLIC_BASE_URL https: refused with the reason otherwise."""
     sent = system_settings.PASSWORD_RESET_SETTINGS & changed.keys()
     if any(changed[key] != before[key] for key in sent) and not user.role.is_super_admin:
@@ -613,7 +762,7 @@ def _check_temporary_access(
     user: User, current: bool, changed: dict, revoke_ids: list[int] | None
 ) -> None:
     """Whether temporary access can be given is a super admin's call, both
-    ways (#247). The grants to revoke are only taken in the request that
+    ways. The grants to revoke are only taken in the request that
     turns it off."""
     value = changed.get("temporary_access_enabled")
     if value is not None and value != current and not user.role.is_super_admin:
@@ -660,6 +809,58 @@ def _check_alerts_enabled(user: User, current: bool, changed: dict) -> None:
             "Only a super admin can turn alerts on or off",
             reason="alerts_enabled_changed",
             user=user,
+        )
+
+
+def _check_system_notifications(user: User, current: bool, changed: dict) -> None:
+    """Whether PerchTail's own events leave for the system channels is a
+    super admin's call, both ways."""
+    value = changed.get("system_notifications_enabled")
+    if value is not None and value != current and not user.role.is_super_admin:
+        raise forbidden(
+            "Only a super admin can turn system notifications on or off",
+            reason="system_notifications_enabled_changed",
+            user=user,
+        )
+
+
+def _switch_system_notifications(session: Session, current: bool, changed: dict) -> int | None:
+    """In the request's transaction: turning system notifications off drops
+    the system events' pending deliveries (alerts' stay) and returns how
+    many, for the audit entry; turning them on clears when each open event
+    was announced, so the next pass announces it. None otherwise."""
+    from app.notifications import events
+    from app.notifications.queue import drop_event_deliveries
+
+    value = changed.get("system_notifications_enabled")
+    if value is None or value == current:
+        return None
+    if value:
+        events.reannounce_open(session)
+        return None
+    return drop_event_deliveries(session)
+
+
+def _check_one_click_upgrade(user: User, current: bool, changed: dict) -> None:
+    """Whether a super admin may upgrade the server from here is a super
+    admin's call, both ways; and ONE_CLICK_UPGRADE=off on the server keeps it
+    off, whatever is asked here."""
+    value = changed.get("one_click_upgrade_enabled")
+    if value is None or value == current:
+        return
+    if not user.role.is_super_admin:
+        raise forbidden(
+            "Only a super admin can turn the one-click upgrade on or off",
+            reason="one_click_upgrade_super_admin",
+            user=user,
+        )
+    if value and get_settings().one_click_upgrade == "off":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Turned off by the ONE_CLICK_UPGRADE setting on the server",
+                "error_code": "one_click_upgrade_locked",
+            },
         )
 
 

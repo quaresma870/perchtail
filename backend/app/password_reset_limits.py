@@ -1,4 +1,4 @@
-"""Rate limits for password recovery by email (#244, app/auth/password_reset.py).
+"""Rate limits for password recovery by email (app/auth/password_reset.py).
 
 Every request counts, not only failures (unlike app/login_throttle.py): the
 point is to cap how many links can be asked for and how many tokens can be

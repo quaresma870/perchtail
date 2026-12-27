@@ -1,4 +1,4 @@
-"""Which database engine a migration runs on (#306).
+"""Which database engine a migration runs on.
 
 The revisions up to a7c3e9d2f514 were written for SQLite (FTS5, sqlite_master,
 sqlite_sequence, tables rebuilt in batch mode). A PostgreSQL database never

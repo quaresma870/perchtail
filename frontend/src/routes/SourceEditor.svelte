@@ -36,7 +36,7 @@
   import HelpLink from '../lib/components/HelpLink.svelte'
 
   export let params: { id?: string } = {}
-  /** In a popup over the sources (#302): no settings navigation or page
+  /** In a popup over the sources: no settings navigation or page
    * header, a Cancel button, and `saved` / `cancel` instead of moving on. */
   export let embedded = false
   const dispatch = createEventDispatcher<{ saved: { id: number }; cancel: void }>()
@@ -50,7 +50,7 @@
   let loading = !isNew
   let saving = false
   let error = ''
-  // Shown next to the Save button, where the user is looking (#206).
+  // Shown next to the Save button, where the user is looking.
   let saveError = ''
 
   let name = ''
@@ -61,7 +61,7 @@
   let port: number | null = null
   // The folder(s) this source reads. One entry is an ordinary source
   // (its path is the Base path); two or more each get a label and show up
-  // as top-level folders in the viewer (#161).
+  // as top-level folders in the viewer.
   let roots: SourceRoot[] = [{ label: '', path: '' }]
   let hadRoots = false
   let originalPaths = ''
@@ -74,7 +74,7 @@
   $: rootsLimit = $systemSettings.source_max_roots
   let winrmScheme: 'https' | 'http' = 'https'
   let tlsCaPem = ''
-  // JEA endpoint (#169): the PowerShell session configuration name; empty =
+  // JEA endpoint: the PowerShell session configuration name; empty =
   // the WinRS shell.
   let winrmConfiguration = ''
   // SMB: signing required unless turned off for a server that can't sign;
@@ -244,7 +244,7 @@
     if (showRedaction) await loadRedaction()
   })
 
-  // Redaction (#382, #249): only a super admin sees and changes a source's
+  // Redaction: only a super admin sees and changes a source's
   // redaction (the API refuses anyone else): which system rules apply here
   // and the source's own rules. Saved at once, apart from the form above.
   $: showRedaction = !isNew && sourceId !== null && ($currentUser?.is_super_admin ?? false)
@@ -287,7 +287,7 @@
     return rule.detector !== null ? detectorInfo(rule.detector).title : rule.name
   }
 
-  // Unsaved changes, so the popup can ask before closing (#302).
+  // Unsaved changes, so the popup can ask before closing.
   let savedState = ''
   function formState(): string {
     return JSON.stringify([
@@ -398,7 +398,7 @@
           name_index_enabled: nameIndexEnabled,
           ...(credential ? { credential } : {}),
         })
-        // Land on the read-only overview, not back on this form (#157).
+        // Land on the read-only overview, not back on this form.
         justCreatedSourceId.set(created.id)
         savedState = formState()
         push(`/settings/sources/${created.id}`)
@@ -1026,7 +1026,7 @@
     color: var(--text);
   }
   /* Full width for text fields only -- checkboxes and radios keep their
-     natural size, so they sit right next to their label (#158). */
+     natural size, so they sit right next to their label. */
   input:not([type='checkbox']):not([type='radio']),
   select,
   textarea {

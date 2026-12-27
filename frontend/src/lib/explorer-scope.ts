@@ -1,4 +1,4 @@
-// The explorer's advanced filter (#274, #284): sources, folders inside them
+// The explorer's advanced filter: sources, folders inside them
 // and folders of sources (customers and organizational folders) picked as
 // scopes, and the file-name filter applied inside them. Memory only, like
 // the open tabs: kept while the app is open, gone on reload or logout.
@@ -143,7 +143,7 @@ function globToRegex(glob: string): string {
 }
 
 /**
- * How a file is matched by the filter (#284):
+ * How a file is matched by the filter:
  * - plain text: anywhere in the name;
  * - a glob (`*`, `?`, `**`) when Regex is off: the whole name;
  * - with Regex on, a regular expression found anywhere in the name.
@@ -179,7 +179,7 @@ export const isMatcherError = (m: Matcher | { error: string }): m is { error: st
   typeof m !== 'function'
 
 /**
- * What the explorer's search box holds (#300): a regex when written between
+ * What the explorer's search box holds: a regex when written between
  * slashes (`/app\.log\.\d/`), otherwise text or a glob, which
  * compileMatcher tells apart by `*` and `?`. No separate Regex option.
  */

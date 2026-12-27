@@ -1,4 +1,4 @@
-// Auto-refresh of the folders open in the explorer (#272): only their
+// Auto-refresh of the folders open in the explorer: only their
 // listings, never file content. Every expanded source or folder registers
 // how to re-list itself; one timer re-lists them all, one folder at a time
 // per source (so a refresh never opens several connections to the same

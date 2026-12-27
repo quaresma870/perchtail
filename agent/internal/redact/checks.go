@@ -6,7 +6,7 @@ import (
 )
 
 // ipv6OK tells whether a string is an IPv6 address the way Python's
-// ipaddress.IPv6Address (CPython 3.12) accepts it, so both engines decide
+// ipaddress.IPv6Address (CPython 3.13) accepts it, so both engines decide
 // alike: net/netip differs on zones and embedded IPv4. An optional
 // non-empty %zone without a second %, at most 45 characters before it, at
 // least 3 and at most 9 colon-separated parts, at most one "::" (which must

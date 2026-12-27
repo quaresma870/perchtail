@@ -13,6 +13,7 @@ from app.auth.rbac import (
     delete_scope_grants,
     forbidden,
     holds_on_customer_itself,
+    not_found,
     org_reach,
     require_any_global_capability,
     require_global_capability,
@@ -53,7 +54,7 @@ def _get_customer_in_reach(session: Session, user: User, customer_id: int) -> Cu
     outside their reach answers exactly like one that doesn't exist."""
     customer = session.get(Customer, customer_id)
     if customer is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=CUSTOMER_NOT_FOUND)
+        raise not_found(CUSTOMER_NOT_FOUND, user=user)
     if not customer_in_reach(session, user, customer_id):
         raise concealed(CUSTOMER_NOT_FOUND, reason="customer_out_of_reach", user=user)
     return customer

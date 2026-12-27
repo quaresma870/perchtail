@@ -25,14 +25,14 @@ from app.logging_config import get_logger
 logger = get_logger(__name__)
 
 # How long a write waits for another writer to finish before failing with
-# "database is locked" (#188). Writers hold the lock only briefly (the
+# "database is locked". Writers hold the lock only briefly (the
 # file-name index commits in batches), so this is a backstop, not the fix.
 SQLITE_BUSY_TIMEOUT_SECONDS = 30
-# What the WAL file is cut back to after a checkpoint (#346): without a
+# What the WAL file is cut back to after a checkpoint: without a
 # limit it keeps the size of its biggest burst of writes.
 SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
 
-# PostgreSQL (#306): the oldest server accepted (server_version_num), how
+# PostgreSQL: the oldest server accepted (server_version_num), how
 # long connecting may take, and how long a pooled connection is kept before
 # it is replaced (a firewall or proxy may drop idle ones silently).
 POSTGRESQL_MIN_SERVER_VERSION = 180000
@@ -114,7 +114,7 @@ engine = create_engine(settings.database_url, **engine_options(settings.database
 
 def configure_sqlite_connection(dbapi_connection, _record=None) -> None:
     """WAL lets requests read while a write is in progress, and a writer no
-    longer blocks readers at commit (#188). The setting is stored in the
+    longer blocks readers at commit. The setting is stored in the
     database file, so this only changes something on the first connection
     to a database that was still in rollback-journal mode."""
     cursor = dbapi_connection.cursor()
@@ -141,7 +141,7 @@ def sqlite_file() -> Path | None:
 
 
 def run_wal_checkpoint() -> None:
-    """The hourly job (#346): copies the WAL back into the database and
+    """The hourly job: copies the WAL back into the database and
     truncates it, so the WAL file doesn't keep growing between SQLite's own
     automatic checkpoints, which never shrink it. A checkpoint that can't
     finish because readers are busy is tried again next hour."""
@@ -159,7 +159,7 @@ WAL_CHECKPOINT_INTERVAL = timedelta(hours=1)
 
 
 def register_upkeep_jobs(scheduler) -> None:
-    """Database upkeep (#346), registered at startup (app/main.py)."""
+    """Database upkeep, registered at startup (app/main.py)."""
     from app.jobs import register
 
     register(
@@ -187,7 +187,7 @@ class DatabaseServer:
 
 
 class DatabaseServerRefusedError(RuntimeError):
-    """The database server can't be used (#306): too old, not UTF8, or
+    """The database server can't be used: too old, not UTF8, or
     reached without a verified certificate while that is required."""
 
 

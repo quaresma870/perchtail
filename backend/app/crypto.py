@@ -31,7 +31,7 @@ def _load_or_create_salt(path: Path) -> bytes:
         return path.read_bytes()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     salt = secrets.token_bytes(16)
-    # Readable by this user only (#193); O_EXCL so two workers starting at
+    # Readable by this user only; O_EXCL so two workers starting at
     # once can't each write a different salt.
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -77,6 +77,13 @@ def _derive_audit_chain_key(secret: str) -> bytes:
     against exactly the "compromised admin account" threat this feature
     exists for."""
     salt = _load_or_create_salt(Path(get_settings().credential_salt_path))
+    return audit_chain_key_for_salt(secret, salt)
+
+
+def audit_chain_key_for_salt(secret: str, salt: bytes) -> bytes:
+    """The audit chain key for a CREDENTIAL_ENCRYPTION_KEY and a given salt,
+    for app/backup.py, which establishes the signed chain tip of a restored
+    database with the salt in the backup rather than the one on disk."""
     kdf = PBKDF2HMAC(
         algorithm=hashes.SHA256(),
         length=_KEY_LENGTH_BYTES,

@@ -14,13 +14,13 @@
   let checkSaved = 10
   let checkError = ''
 
-  // File-name index (#304).
+  // File-name index.
   let nameIndexEnabled = true
   let nameIndexInput = '30'
   let nameIndexSaved = 30
   let nameIndexError = ''
 
-  // Credential age warning (#248), days; 0 = off.
+  // Credential age warning, days; 0 = off.
   let credentialAgeInput = '90'
   let credentialAgeSaved = 90
   let credentialAgeError = ''

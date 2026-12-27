@@ -5,9 +5,9 @@
   import { ago } from '../source-status'
   import type { Source } from '../types'
 
-  /** The explorer's one search (#300), with nothing ticked: sources (by
+  /** The explorer's one search, with nothing ticked: sources (by
    * name, host, customer or folder) and file names in every source the
-   * user can view, from the file-name index (#304). Results replace the
+   * user can view, from the file-name index. Results replace the
    * tree while there's text in the box. */
   export let query: string
   export let regex: boolean

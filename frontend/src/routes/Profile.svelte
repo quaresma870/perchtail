@@ -1,5 +1,5 @@
 <script lang="ts">
-  // My profile (#243): name and email, password, two-factor authentication
+  // My profile: name and email, password, two-factor authentication
   // and sessions, for the signed-in user. An SSO account's name and email
   // come from the identity provider, and it has no password or MFA here.
   import { onMount } from 'svelte'
@@ -10,9 +10,10 @@
   import PasswordRules from '../lib/components/PasswordRules.svelte'
   import SessionsPanel from '../lib/components/SessionsPanel.svelte'
   import { formatUtc } from '../lib/grants'
+  import { savePreference } from '../lib/preferences'
   import type { CurrentUser, MyAccess, PasswordPolicy } from '../lib/types'
 
-  // My groups and temporary access (#246, #247), read-only.
+  // My groups and temporary access, read-only.
   let access: MyAccess | null = null
   let accessError = ''
   onMount(async () => {
@@ -31,7 +32,7 @@
   let profileError = ''
   let profileSaved = false
 
-  // Changing the email needs the current password (#244): it's where a
+  // Changing the email needs the current password: it's where a
   // password-reset link would go.
   let emailPassword = ''
   $: emailChanging = email.trim().toLowerCase() !== ($currentUser?.email ?? '')
@@ -184,6 +185,22 @@
 
     <MfaPanel />
   {/if}
+
+  <section class="card section" data-testid="my-notifications">
+    <h2>Notifications sent to me</h2>
+    <label class="notify-choice">
+      <input
+        type="checkbox"
+        checked={$currentUser?.preferences.notification_emails !== 'off'}
+        on:change={(event) =>
+          savePreference('notification_emails', event.currentTarget.checked ? null : 'off')}
+      />
+      Send me the alert emails of other users' notification channels
+    </label>
+    <p class="hint">
+      Emails from your own channels, and account emails such as password recovery, always come.
+    </p>
+  </section>
 
   <section class="card section" data-testid="my-groups">
     <h2>Groups</h2>

@@ -5,8 +5,8 @@
 
   /** One folder in Settings -> Folders, with its sources and subfolders
    * below. Its actions are buttons; rename, move, subfolder and delete open
-   * popups in the page (#301). Folders and sources can also be dragged onto
-   * another folder (#355); the page decides where a drop is allowed. */
+   * popups in the page. Folders and sources can also be dragged onto
+   * another folder; the page decides where a drop is allowed. */
   export let node: FolderTreeNode
   export let depth = 0
   export let errorsById: Record<number, string>

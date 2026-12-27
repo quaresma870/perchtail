@@ -26,3 +26,11 @@ PerchTail {{ .Chart.AppVersion }} is starting as {{ include "perchtail.fullname"
    - the key in Secret {{ include "perchtail.keySecretName" . }}: without it, nothing
      encrypted in the volume can be read, and without the volume, the key is useless.
    `helm uninstall` keeps the volume{{ if .Values.credentialEncryptionKey.value }} and the key's Secret{{ end }}.
+{{- if .Values.updater.url }}
+
+4. The one-click upgrade talks to the updater at {{ .Values.updater.url }}, with the token in
+   Secret {{ .Values.updater.existingSecret }}. Turn it on under Settings -> Backups and updates
+   (docs/kubernetes.md, "One-click upgrade"). The startup probe
+   ({{ mul .Values.probes.startup.periodSeconds .Values.probes.startup.failureThreshold }} seconds) and the updater's readyTimeout must cover the
+   migrations and, after a rollback, the restore of the backup.
+{{- end }}

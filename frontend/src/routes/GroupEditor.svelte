@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A group (#246): name, description and identity provider group, saved
+  // A group: name, description and identity provider group, saved
   // with one button; then its members and its grants, each change saved at
   // once. Name, description and grants need manage_roles (whoever opens this
   // page); the identity provider group also manage_sso; members manage_users.

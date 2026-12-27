@@ -4,7 +4,7 @@ Revision ID: c5e8a1f37b92
 Revises: b3d7e9f21c56
 Create Date: 2026-11-06 22:00:00.000000
 
-Each source's last known reachability (#276), kept on the server and
+Each source's last known reachability, kept on the server and
 shared by every user. Null until a check or an operation records it.
 """
 

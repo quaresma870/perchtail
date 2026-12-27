@@ -5,7 +5,7 @@ Revises: f7a2c4e9b351
 Create Date: 2026-11-15 10:00:00.000000
 
 Adds the password_reset_token table (app.auth.models.PasswordResetToken):
-pending password-reset links for local accounts (#244), stored as the
+pending password-reset links for local accounts, stored as the
 SHA-256 of the token with fingerprints of the password hash and email they
 were issued for. Empty until the feature is turned on and used.
 """

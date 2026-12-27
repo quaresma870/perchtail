@@ -1,4 +1,4 @@
-"""Per-user preferences (#273): small display choices that follow a user
+"""Per-user preferences: small display choices that follow a user
 across browsers and machines, each falling back to a deployment-wide
 default under Settings -> Explorer and limits when the user hasn't chosen.
 
@@ -13,10 +13,16 @@ from app.auth.models import User
 EXPLORER_SORTS = ("name_asc", "name_desc", "mtime_desc", "mtime_asc", "size_desc")
 CONNECTIONS_VIEWS = ("list", "tree")
 
-# Preference key -> (allowed values, the System setting with its default).
-CHOICES: dict[str, tuple[tuple[str, ...], str]] = {
+NOTIFICATION_EMAILS = ("on", "off")
+
+# Preference key -> (allowed values, the System setting with its default, or
+# None when the first value is the default).
+CHOICES: dict[str, tuple[tuple[str, ...], str | None]] = {
     "explorer_sort": (EXPLORER_SORTS, "explorer_sort_default"),
     "connections_view": (CONNECTIONS_VIEWS, "connections_view_default"),
+    # The notification emails other users' channels send this user (My
+    # profile, "Notifications sent to me"); never account emails.
+    "notification_emails": (NOTIFICATION_EMAILS, None),
 }
 
 
@@ -33,8 +39,9 @@ def effective(session: Session, user: User) -> dict[str, str]:
     """Each preference: the user's choice, or the System default."""
     chosen = own_choices(user)
     return {
-        key: chosen.get(key) or system_settings.get_choice(session, default_key)
-        for key, (_allowed, default_key) in CHOICES.items()
+        key: chosen.get(key)
+        or (system_settings.get_choice(session, default_key) if default_key else allowed[0])
+        for key, (allowed, default_key) in CHOICES.items()
     }
 
 

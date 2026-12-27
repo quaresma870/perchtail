@@ -1,4 +1,4 @@
-// Redaction (#382, #249): the server replaces secrets and personal data
+// Redaction: the server replaces secrets and personal data
 // with `[redacted: <label>]` before content reaches the browser. The viewer
 // only shows them: it highlights the markers and says how many there are.
 

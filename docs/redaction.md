@@ -1,6 +1,6 @@
 # Redaction
 
-Redaction replaces secrets, card numbers and personal data in file content with a marker such as `[redacted: email]` in the viewer, Tail, downloads and alert webhooks. It never changes files on the source.
+Redaction replaces secrets, card numbers and personal data in file content with a marker such as `[redacted: email]` in the viewer, Tail, downloads and alert notifications. It never changes files on the source.
 
 **Redaction is best effort.** A rule finds only the forms it was written for: a secret split across lines, encoded or in an unexpected format stays in clear, and a rule can replace text that isn't secret. Test rules on real files, and keep access to sources limited: redaction backs up access control, it doesn't replace it.
 
@@ -68,8 +68,9 @@ The source editor's **Redaction** section lists the **system rules** (one on sys
 
 ## Where content is redacted
 
-- **SSH, SMB, WinRM and local sources**: on the PerchTail server as content arrives; only the redacted copy reaches scratch, browsers or webhooks.
-- **Push agents 0.7.0 and later**: on the agent's host, with the same engine and the rules sent with each request; the original never leaves the host. The server only rebuilds archives and ZIPs from redacted content, and rejects an answer not redacted with the rules it sent. A custom rule the agent can't run fails the request, naming the rule.
+- **SSH, SMB, WinRM and local sources**: on the PerchTail server as content arrives; only the redacted copy reaches scratch, browsers or notifications.
+- **Push agents 0.7.0 and later**: on the agent's host, with the same engine and the rules sent with each request; the original never leaves the host. The server only rebuilds archives and ZIPs from redacted content, and rejects an answer not redacted with the rules it sent or not by the same version of the redaction engine as the server's, which the agent names in each answer from 1.1.0; such an answer is never shown, and the request fails with "The content couldn't be redacted on the agent, so it isn't shown". PerchTail trusts the agent's binary to apply the rules; [upgrade the agents](upgrade.md#upgrading-push-agents) with the server. A custom rule the agent can't run fails the request, naming the rule.
+- **Push agents from 0.7.0 to 1.0.x, on a 1.1.0 server**: they don't name the engine version, so content from a source with redaction on isn't shown until the agent is upgraded. Sources without redaction aren't affected.
 - **Push agents older than 0.7.0**: no file is read, with or without redaction. Folders can be browsed and alerts skip their files; opening, Tail, downloads, folder ZIPs and archives get 409 "This source's agent must be updated before its files can be read. Ask an administrator to update it from Settings → Agents.", audited as `agent_update_required`. **Settings → Agents** shows **Update required**; [upgrade them by hand](agent-service.md#upgrading-by-hand) once.
 
 ## What users see
@@ -88,7 +89,7 @@ While **Redact downloads too** is on, every redacted download carries `X-PerchTa
 
 - a file, `.gz` file (decompressed) or member is redacted as sent; UTF-16 stays UTF-16; content that turns UTF-32 part way ends with `[redacted: unsupported encoding]`; UTF-32 files, content in a compressed format PerchTail doesn't decompress and `.gz` members that can't be redacted whole get 409;
 - a whole `.zip` or `.tar.gz` is rebuilt in its format, hidden members left out and the rest redacted; an unreadable archive gets 403;
-- a folder ZIP holds every file redacted, sent one file at a time;
+- a folder ZIP holds every file redacted, sent one file at a time, all with the same rules: when the rules that apply to downloads from the source change while it is sent, or start or stop applying, it ends there, incomplete, and downloading it again uses the new ones;
 - what can't be redacted is listed with the reason in `REDACTION-SKIPPED.txt`;
 - each rebuilt archive logs `archive.rebuild_done` (INFO).
 
@@ -96,7 +97,7 @@ Details per case: [configuration.md](configuration.md#settings--redaction). Off,
 
 ## Alerts
 
-Alerts query and send only redacted lines (redacted like Tail, on the agent for agents that redact), so a replaced value can't match. Offsets stay those of the original file, and toggling redaction neither restarts a file nor repeats a match. Queued webhook calls are redacted again with the current rules as they go out, and wait while the rules can't run. A file redaction can't read (UTF-32, also from part way through, or a compressed format PerchTail doesn't decompress) waits where it is, logged once as `alert.file_read_failed` until it changes. See [Alerts](admin-guide.md#how-alerts-read-files).
+Alerts query and send only redacted lines (redacted like Tail, on the agent for agents that redact), so a replaced value can't match. Offsets stay those of the original file, and toggling redaction neither restarts a file nor repeats a match. Queued notifications are redacted again with the current rules as they go out, and wait while the rules can't run. A file redaction can't read (UTF-32, also from part way through, or a compressed format PerchTail doesn't decompress) waits where it is, logged once as `alert.file_read_failed` until it changes. See [Alerts](admin-guide.md#how-alerts-read-files).
 
 ## What redaction doesn't cover
 
@@ -114,7 +115,7 @@ Alerts query and send only redacted lines (redacted like Tail, on the agent for 
 
 - `redaction_rule.create` (values), `redaction_rule.update` (changed fields, old and new), `redaction_rule.delete` (name), `redaction_override.set` (a source turning a system rule off or on); switch changes as `system_settings.update`.
 - `file.open`, `file.follow`, `file.download` and `folder.download` carry `"redaction": "applied"` and `"redaction_at": "server"` or `"agent"`; whole archives add `skipped_count`, and `folder.download` (written before the ZIP starts) `file_count`.
-- Content cut at UTF-32: `redaction_refused` and `redaction_refused_offset` on `file.open`, `file.follow` and agent-redacted `file.download`; a server-redacted download gets a following `file.download_redaction_skipped` (`"reason": "redaction_unsupported_encoding"`, `offset`). A folder ZIP, when it ends however it ends, gets one `file.download_redaction_skipped` per file or member left out (`path`, `member`, `folder`, `reason`).
+- Content cut at UTF-32: `redaction_refused` and `redaction_refused_offset` on `file.open`, `file.follow` and agent-redacted `file.download`; a server-redacted download gets a following `file.download_redaction_skipped` (`"reason": "redaction_unsupported_encoding"`, `offset`). A folder ZIP, when it ends however it ends, gets one `file.download_redaction_skipped` per file or member left out (`path`, `member`, `folder`, `reason`), a file the rules stopped showing meanwhile included (`hidden_by_rules`); one that ends because access was lost gets a `file.download_denied` (`access_ended`), and so does one that ends because the redaction rules (`redaction_rules_changed`) or the source's connection settings (`source_changed`) changed.
 - Refusals: `file.open_denied` (`"follow": true` for Tail) or `file.download_denied`, with a reason such as `redaction_unsupported_encoding`, `redaction_unsupported_format` or `redaction_whole_archive`.
 
 The audit log never holds file content. Every event: [audit-events.md](audit-events.md).

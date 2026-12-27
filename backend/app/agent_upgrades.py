@@ -1,4 +1,4 @@
-"""Push-agent upgrades from the portal (#319): where the bundled agent
+"""Push-agent upgrades from the portal: where the bundled agent
 binaries are, every upgrade attempt, and the automatic upgrades.
 
 The server only tells an agent which version to upgrade to (its own

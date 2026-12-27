@@ -1,4 +1,4 @@
-"""A thread pool that can be drained at shutdown (#335): it stops taking
+"""A thread pool that can be drained at shutdown: it stops taking
 work, drops what's still queued and waits, up to a time limit, for what's
 running. The name index and the background source check use one each."""
 

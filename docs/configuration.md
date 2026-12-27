@@ -34,7 +34,7 @@ Defaults below are the code's. Relative paths are relative to the working direct
 | `DATABASE_POOL_SIZE` | `10` | A whole number, at least 1 | Database connections kept open, on SQLite and PostgreSQL. A request only holds one while it works on the database, never while it reads a source, sends its answer or waits for a server thread; one that finds none free within 10 seconds gets 503 `database_busy` with `Retry-After`. |
 | `DATABASE_MAX_OVERFLOW` | `20` | A whole number, at least 0 | Extra connections during a burst, on SQLite and PostgreSQL. On PostgreSQL the defaults use at most 30 connections (one holds the instance lock): keep the server's `max_connections` above that. |
 | `DATABASE_REQUIRE_VERIFIED_TLS` | `true` | `true`, `false` | PostgreSQL only: `true` refuses to start when the database isn't on this host and `sslmode` (from the URL, or `PGSSLMODE`) isn't `verify-ca` or `verify-full` (`startup.database_tls_not_verified`, `CRITICAL`). `false` starts with a warning and a notice on the system settings pages. Use `false` only on a network nobody else can reach, such as a Docker Compose project's network. |
-| `CREDENTIAL_SALT_PATH` | `<DATA_DIR>/credential_salt` | A file path | The per-install random salt that, with `CREDENTIAL_ENCRYPTION_KEY`, protects stored credentials, SSO, MFA and SMTP secrets, webhook URLs and the audit hash chain. Losing it makes all of those unreadable: see [backup-and-restore.md](backup-and-restore.md#what-the-keys-and-the-salt-protect). |
+| `CREDENTIAL_SALT_PATH` | `<DATA_DIR>/credential_salt` | A file path | The per-install random salt that, with `CREDENTIAL_ENCRYPTION_KEY`, protects stored credentials, SSO, MFA and SMTP secrets, notification channel URLs and recipients, and the audit hash chain. Losing it makes all of those unreadable: see [backup-and-restore.md](backup-and-restore.md#what-the-keys-and-the-salt-protect). |
 | `SSH_KNOWN_HOSTS_PATH` | `<DATA_DIR>/ssh_known_hosts` | A file path | The pinned SSH host keys. Losing it resets pinning: with `SSH_HOST_KEY_POLICY=tofu` every key is trusted again on next connection. |
 | `LOG_DIR` | `./data/logs` (`/data/logs` in the image) | A directory path | PerchTail's own log, `perchtail.log`, and its archives ([Logging](#logging)). The built-in application-log source follows a change at the next start (audited `source.update`, reason `log_dir_changed`). |
 | `SCRATCH_DIR` | `./data/scratch` (`/data/scratch` in the image) | A directory path | Short-lived copies of fetched files and ZIPs being built; emptied at startup. Never a filesystem root, or a directory that is or contains `DATA_DIR`, `LOG_DIR`, `BACKUP_DIR`, the database's folder, the credential salt or the SSH `known_hosts` file (PerchTail then refuses to clear it, `scratch.leftovers_not_cleared`). Best on its own disk. |
@@ -56,7 +56,7 @@ SQLite in `DATA_DIR` is the default and needs nothing. For PostgreSQL, give Perc
 
 #### Docker Compose with PostgreSQL
 
-`docker-compose.postgres.yml` runs PerchTail and a PostgreSQL 18 `postgres` service (data in the `perchtail-postgres` volume, no published port) with the same restrictions as `docker-compose.yml`. Use it instead of `docker-compose.yml` for a new installation; to move a SQLite one, see [upgrade.md](upgrade.md#moving-from-sqlite-to-postgresql).
+`docker-compose.postgres.yml` runs PerchTail and a PostgreSQL 18 `postgres` service (data in the `perchtail-postgres` volume, no published port) with the same restrictions as `docker-compose.yml`. Use it instead of `docker-compose.yml` for a new installation; to move a SQLite one, see [upgrade.md](upgrade.md#moving-from-sqlite-to-postgresql). Put `COMPOSE_FILE=docker-compose.postgres.yml` in `.env`, so that a plain `docker compose` command, as the guides write them, reads this file: `docker-compose.yml` would start PerchTail on an empty SQLite database.
 
 Prepare `.env` as in the README's Quick start, without `DATABASE_URL`, then create the password and URL secret files and start it:
 
@@ -80,16 +80,16 @@ docker compose -f docker-compose.postgres.yml exec perchtail cat /data/db/initia
 
 | Variable | Default | Accepted values | Effect |
 |---|---|---|---|
-| `CREDENTIAL_ENCRYPTION_KEY` | `changeme` | Any string; generate one with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` | The root secret. With the salt it encrypts source credentials, SSO settings, MFA secrets, webhook URLs and the SMTP password, keys the audit hash chain, and encrypts backups unless `BACKUP_ENCRYPTION_KEY` is set. PerchTail refuses to start while it is `changeme` (`startup.insecure_credential_encryption_key`) or weak: under 32 bytes or 128 bits of estimated entropy (`startup.weak_credential_encryption_key`; see `CREDENTIAL_KEY_REFUSE_WEAK`). Changing it needs a rotation: [credential-key-rotation.md](credential-key-rotation.md). |
+| `CREDENTIAL_ENCRYPTION_KEY` | `changeme` | Any string; generate one with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` | The root secret. With the salt it encrypts source credentials, SSO settings, MFA secrets, notification channel URLs and recipients and the SMTP password, keys the audit hash chain, and encrypts backups unless `BACKUP_ENCRYPTION_KEY` is set. PerchTail refuses to start while it is `changeme` (`startup.insecure_credential_encryption_key`) or weak: under 32 bytes or 128 bits of estimated entropy (`startup.weak_credential_encryption_key`; see `CREDENTIAL_KEY_REFUSE_WEAK`). Changing it needs a rotation: [credential-key-rotation.md](credential-key-rotation.md). |
 | `CREDENTIAL_ENCRYPTION_KEY_FILE` | empty | The path of a readable file | Reads the key from a file (a mounted secret), so it isn't in the environment; trailing line breaks are removed. Set this or `CREDENTIAL_ENCRYPTION_KEY`, not both: both, or a missing, unreadable or empty file, stops startup naming `CREDENTIAL_ENCRYPTION_KEY_FILE`. Checked like the variable. `python -m app.backup` and `python -m app.rotate_credential_key` read it too. |
 | `CREDENTIAL_KEY_REFUSE_WEAK` | `true` | `true`, `false` | `false` lets PerchTail start with a key that fails the strength check, only while you rotate it (the shipped `changeme` is always refused): warnings at every start (`startup.weak_credential_encryption_key`, `startup.weak_credential_key_allowed`) and a notice on the system settings pages. Rotate ([credential-key-rotation.md](credential-key-rotation.md)), then remove `CREDENTIAL_KEY_REFUSE_WEAK=false`. Keys from the generator above always pass. |
 | `API_DOCS` | `false` | `true`, `false` | `true` serves the API documentation at `/docs` and `/redoc` and the schema at `/openapi.json`; off, they answer 404. The API is internal to the web UI. |
-| `CREDENTIAL_SALT_ALLOW_REGENERATE` | `false` | `true`, `false` | Leave it `false`: with the salt missing and encrypted data present, PerchTail refuses to start (`startup.credential_salt_missing`) so you can restore the salt. `true` starts with a new salt (`startup.credential_salt_regenerated`): every source credential, SSO secret, MFA secret, webhook URL and the SMTP password must be entered again, and older audit rows fail the integrity check. Set it back to `false` afterwards. |
-| `SESSION_TTL_HOURS` | `12` | A whole number of hours | How long a sign-in lasts, whatever the activity; the cookie has the same lifetime. |
+| `CREDENTIAL_SALT_ALLOW_REGENERATE` | `false` | `true`, `false` | Leave it `false`: with the salt missing and encrypted data present, PerchTail refuses to start (`startup.credential_salt_missing`) so you can restore the salt. `true` starts with a new salt (`startup.credential_salt_regenerated`): every source credential, SSO secret, MFA secret, notification channel URL and recipient list, and the SMTP password must be entered again, and older audit rows fail the integrity check. Set it back to `false` afterwards. |
+| `SESSION_TTL_HOURS` | `12` | A whole number of hours, read as 1 to 720 | How long a sign-in lasts, whatever the activity, until a value is saved in **Sessions last** (Settings → Sign-in security, `session_lifetime_hours`); from then on the saved value counts and this variable no longer does. The cookie has the same lifetime. |
 | `SESSION_COOKIE_SECURE` | `true` | `true`, `false` | The `Secure` flag on the session and SSO cookies. Keep `true` behind HTTPS; on plain `http://` sign-in silently fails, so use `false` only for local tests. Cookies are `__Host-perchtail_session` and `__Host-perchtail_sso_state` with `true`, `perchtail_session` and `perchtail_sso_state` with `false`. Changing it signs everyone out. |
 | `LOGIN_MAX_ATTEMPTS` | `5` | A whole number | A username is locked after this many failed sign-ins less than `LOGIN_LOCKOUT_SECONDS` apart (a success clears it); a client address (IPv6: its `/64`) after as many failures against any usernames, which successes don't clear, for everyone behind it. Behind a reverse proxy, set `TRUSTED_PROXIES`. An active local super admin with MFA on is locked per username and address. See [troubleshooting.md](troubleshooting.md#too-many-failed-login-attempts-try-again-later). |
 | `LOGIN_LOCKOUT_SECONDS` | `300` | A whole number of seconds | How long the lockout lasts. Kept in memory: a restart clears it. |
-| `INITIAL_ADMIN_USERNAME` | `admin` | A username | The break-glass super admin created on first start, only when there are no users. Its generated password is in `DATA_DIR/initial-admin-password` (readable by PerchTail's user only; the log only names the file, `initial_super_admin.seeded`), must be changed at first sign-in, and the file is then deleted. Changing the variable later does nothing. |
+| `INITIAL_ADMIN_USERNAME` | `admin` | A username of at most 40 characters | The break-glass super admin created on first start, only when there are no users; a longer name stops that start. Its generated password is in `DATA_DIR/initial-admin-password` (readable by PerchTail's user only; the log only names the file, `initial_super_admin.seeded`), must be changed at first sign-in, and the file is then deleted. Changing the variable later does nothing. |
 | `SSO_ALLOW_HTTP_LOCALHOST` | `false` | `true`, `false` | The OIDC issuer and its endpoints must be `https://`. `true` also accepts `http://` on `localhost`, `127.0.0.1` and `::1` for local development with a test identity provider ([sso-setup.md](sso-setup.md)), and also lets PerchTail call an identity provider on those loopback addresses, which the address policy otherwise refuses. Never on another host. |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | The external URL users reach PerchTail at, without a trailing slash | Builds the OIDC redirect URI `<PUBLIC_BASE_URL>/auth/sso/callback`, which must match the one registered at the identity provider ([sso-setup.md](sso-setup.md)), and the links in password-reset emails, which need it to start with `https://`. |
 
@@ -120,9 +120,12 @@ How much work runs at once is a system setting: the **Limits** card of **Setting
 
 PerchTail logs JSON lines to standard output and to `LOG_DIR/perchtail.log`, which rotates at `LOG_MAX_FILE_MB` or at midnight; rotated files are compressed as `perchtail.log.<date>.<n>.gz`.
 
+The application log holds one line per HTTP request, including those the web interface makes on its own, such as Tail and the progress of files being opened: with many people at once, the active file reaches `LOG_MAX_FILE_MB` sooner and the oldest archives reach `LOG_MAX_TOTAL_MB` sooner.
+
 | Variable | Default | Accepted values | Effect |
 |---|---|---|---|
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, or any other name of a Python logging level (any case); anything else counts as `INFO` | The lowest level logged. `DEBUG` can write gigabytes a day. |
+| `LOG_FORMAT` | `json` | `json`, `ecs` (lowercase); anything else stops PerchTail at startup | The field names of both outputs, the web server's own lines included (its access log without the query string). `json`: PerchTail's own (`event`, `level`, `timestamp`, `request_id` and each event's fields); audit lines carry `username` next to `user_id`. `ecs`: the Elastic Common Schema (`@timestamp`, `log.level`, `message`, `http.request.id`, `error.*`, each event's fields under `perchtail.`, audit lines as ECS events). See [log-shipping.md](log-shipping.md). |
 | `LOG_RETENTION_DAYS` | `30` | A whole number of days; `0` keeps archives regardless of age | Older archives are deleted. |
 | `LOG_MAX_FILE_MB` | `100` | A number of MiB; `0` rotates at midnight only | The size at which the active file rotates. |
 | `LOG_MAX_TOTAL_MB` | `2048` | A number of MiB; `0` for no limit | The most all logs may take; oldest archives go first. When this deletes archives retention would have kept, PerchTail logs `logs.retention.size_limit` and reports it in `/monitoring/health`. |
@@ -162,9 +165,19 @@ How backups are made, checked and restored: [backup-and-restore.md](backup-and-r
 
 | Variable | Default | Accepted values | Effect |
 |---|---|---|---|
-| `UPDATE_CHECK` | `true` | `true`, `false` | `true` allows the daily release check (one request to `api.github.com`, nothing about the install sent), which the **Updates** switch can still turn off. `false`: never, and the switch is disabled. Use `false` without internet access. |
+| `UPDATE_CHECK` | `true` | `true`, `false` | `true` allows the daily release check (one request to `api.github.com`, nothing about the install sent, and once per new release the download of its signed image manifest from `github.com`, redirected to `objects.githubusercontent.com` or `release-assets.githubusercontent.com`), which the **Updates** switch can still turn off. `false`: never, and the switch is disabled. Use `false` without internet access. The latest version kept only goes up: an answer naming an older release than the one already seen is logged as `update_check.latest_older` and changes nothing. An answer that keeps naming an old release and never shows the newer one can't be told from a real one, as the answer carries no signed sign of freshness. |
 | `PERCHTAIL_INSTALL` | empty (`docker` in the image, `kubernetes` with the Helm chart) | `docker`, `kubernetes`, or anything else | Which upgrade steps the **Updates** card shows: Docker, `helm upgrade`, or install from source. See [upgrade.md](upgrade.md#the-updates-card). |
+| `UPDATER_URL` | empty | `http://` or `https://` URL | The updater that does a [one-click upgrade](upgrade.md#one-click-upgrade) (`http://perchtail-updater:8080` with `docker-compose.updater.yml`; the chart's `updater.url` on Kubernetes, [kubernetes.md](kubernetes.md#one-click-upgrade)). Empty: no updater, and the **Updates** card shows the steps by hand. Needs `UPDATER_TOKEN` or `UPDATER_TOKEN_FILE`, or PerchTail doesn't start. |
+| `UPDATER_TOKEN` | empty | Text | The token the updater expects, sent as a bearer token. Or `UPDATER_TOKEN_FILE`: a file holding it (a Docker secret, or the Secret the Helm chart mounts); setting both is refused. |
+| `UPDATER_TOKEN_FILE` | empty | A file path | See `UPDATER_TOKEN`. |
+| `ONE_CLICK_UPGRADE` | `allowed` | `allowed`, `off` (`false` is read as `off`) | `off` turns the one-click upgrade off from the server: the switch under **Updates** is shown off and locked, and the upgrade endpoints answer 409. The stored switch isn't changed: without the variable, it is what it was. The startup log says `startup.one_click_upgrade_locked`. |
 | `AGENT_BINARIES_DIR` | empty (`/app/agent-binaries` in the image) | A directory path | The signed push-agent binaries of this version (`perchtail-agent-<version>-<os>-<arch>`, `SHA256SUMS`, `SHA256SUMS.sig`), served to agents upgraded from the portal. Without them, agents download the release from GitHub; **Settings → Agents** says so. Release images carry them; an image built from a checkout doesn't. |
+
+## For troubleshooting
+
+| Variable | Default | Effect |
+|---|---|---|
+| `ACCESS_CACHE_ENABLED` | `true` | Keeps each user's resolved access (role, groups, grants, folder tree) between requests, until something that decides access changes: a grant, a role, a group member, a user's role or status, or a source or folder moved. `false` loads it again on every request. Meant to isolate a problem, and as a way out if the cache is ever suspected of a wrong decision; the startup log warns while it is `false` (`startup.access_cache_disabled`). |
 
 ## Other variables
 
@@ -224,7 +237,7 @@ Saved with **Save limits**. A request over a limit is answered "busy" (HTTP 503,
 |---|---|---|---|---|
 | `concurrency_global` | **Listings and downloads at once** | `32` | 1 to 32 | Listings, opens, Tail polls, downloads, folder ZIPs and archive listings at once on the server. |
 | `concurrency_per_source` | **At once on one source** | `8` | 1 to 16, and not above `concurrency_global` | The same, per source. |
-| `concurrency_user_transfers` | **Downloads per user** | `2` | 1 to 8 | Downloads and folder ZIPs one person may have in progress. |
+| `concurrency_user_transfers` | **Downloads per user** | `2` | 1 to 8 | Downloads and folder ZIPs one person may have in progress. A cancelled folder ZIP, or file redacted as it is sent, counts until its audit entries are saved. |
 | `listing_max_entries` | **Entries per listing** | `5000` | 100 to 20000 | The most entries a folder or archive listing shows; a bigger folder says so, and the search finds the rest. |
 | `open_from_end_mb` | **Open from the end above** | `50` | `0` (off), or 1 to 100000 MiB | A bigger file opens at its last 1 MiB, without a copy in scratch, with **Load earlier** and **Load whole file**. `.gz` files and archive members always open whole. `0` opens every file whole (warning above 200 MB). |
 
@@ -252,8 +265,18 @@ No stored setting: **Generate token** (or **Regenerate token**) creates the bear
 
 | Key | On screen | Default | Accepted values | Effect |
 |---|---|---|---|---|
-| `alerts_enabled` | **Allow alerts** | off on a new install; on for an install upgraded from 0.7.1 or earlier | on, off | Whether alerts run at all. Off, the **Alerts** menu and page are gone, no file is read and no webhook is called; existing alerts are kept but paused, can still be listed and deleted through the API, and creating, changing or testing one is refused (HTTP 409, `alerts_disabled`, audited as `access.denied`). Turning it off drops the pending webhook calls (their number goes in the `system_settings.update` entry as `dropped_deliveries`) and asks for confirmation; turning it on again starts each alert at the current end of its files, so nothing written meanwhile fires. Only a super admin can change it (`access.denied`, reason `alerts_enabled_changed`, for anyone else). While off, the other settings of this card are hidden. |
+| `alerts_enabled` | **Allow alerts** | off on a new install; on for an install upgraded from 0.7.1 or earlier | on, off | Whether alerts run at all. Off, the **Alerts** menu and page are gone, no file is read and no notification is sent; existing alerts are kept but paused, can still be listed and deleted through the API, and creating, changing or testing one is refused (HTTP 409, `alerts_disabled`, audited as `access.denied`). Turning it off drops the pending notifications of every channel (their number goes in the `system_settings.update` entry as `dropped_deliveries`) and asks for confirmation; turning it on again starts each alert at the current end of its files, so nothing written meanwhile fires. Only a super admin can change it (`access.denied`, reason `alerts_enabled_changed`, for anyone else). While off, the other settings of this card are hidden. |
 | `alerts_interval_seconds` | **Check alerts every** | `60` | 15 to 3600 seconds | How often the lines appended to watched files are read. |
+
+### Settings → Notifications
+
+#### System events tab
+
+Super admins only. What it shows: [admin-guide.md](admin-guide.md#system-events).
+
+| Key | On screen | Default | Accepted values | Effect |
+|---|---|---|---|---|
+| `system_notifications_enabled` | **Send system notifications** | off, on new and upgraded installs | on, off | Whether PerchTail's own events (a source unreachable, an agent disconnected, a failed backup, a broken audit chain, a new version, a weak encryption key) are sent to the system channels subscribed to them. Independent of `alerts_enabled`: alerts don't depend on it, and it doesn't depend on them. Off, the events are still followed (the tab shows which are open) but nothing is queued or sent; turning it off drops the pending system notifications (their number goes in the `system_settings.update` entry as `dropped_system_deliveries`), and turning it on announces, at the next minute, every event still open. Only a super admin can change it (`access.denied`, reason `system_notifications_enabled_changed`, for anyone else). |
 
 ### Settings → Backups and updates
 
@@ -264,6 +287,7 @@ Super admins only. What it shows: [upgrade.md](upgrade.md#the-updates-card).
 | Key | On screen | Default | Accepted values | Effect |
 |---|---|---|---|---|
 | `update_check_enabled` | The switch next to **Updates** | on | on, off | Whether PerchTail asks GitHub once a day for the latest release. `UPDATE_CHECK=false` overrides it. |
+| `one_click_upgrade_enabled` | **Upgrade now** | off | on, off | Whether a super admin can upgrade the server from this card through the updater ([upgrade.md](upgrade.md#one-click-upgrade)). Super admins only; locked off by `ONE_CLICK_UPGRADE=off`. Not part of the YAML export. |
 
 #### Backups card
 
@@ -297,9 +321,25 @@ Local accounts of super admins and of roles with any global capability must alwa
 
 | Key | On screen | Default | Accepted values | Effect |
 |---|---|---|---|---|
-| `session_idle_minutes` | **End unused sessions after** | `60` | `0` (no limit), or 5 to 720 minutes | A session unused this long ends; `SESSION_TTL_HOURS` still ends every session at the latest. Any authenticated request counts as use, a running Tail included, but not what the web interface asks on its own, so a browser left open on the Explorer still signs out. Only a super admin can lengthen or turn it off; whoever manages system settings can shorten it. A session ends up to a minute after this. |
+| `session_idle_minutes` | **End unused sessions after** | `60` | `0` (no limit), or 5 to 720 minutes | A session unused this long ends; **Sessions last** still ends every session at the latest. Any authenticated request counts as use, a running Tail included, and a folder ZIP still being sent counts at each file it reads (a single file that takes longer than this to send isn't counted in between), but not what the web interface asks on its own, so a browser left open on the Explorer still signs out. Only a super admin can lengthen or turn it off; whoever manages system settings can shorten it. A session ends up to a minute after this. |
+
+| Key | On screen | Default | Accepted values | Effect |
+|---|---|---|---|---|
+| `session_lifetime_hours` | **Sessions last** | `SESSION_TTL_HOURS` (12) until a value is saved here | 1 to 720 hours | How long a session lasts from its sign-in, whatever the activity; the cookie lasts as long. The page says when `SESSION_TTL_HOURS` still decides it; once a value is saved, changing the variable has no effect. Shortening it also ends sooner, in the same change, every open session that would last longer from its sign-in (the audit entry counts them, `sessions_shortened`); lengthening it leaves open sessions as they were. Only a super admin can lengthen it (`access.denied`, reason `session_lifetime_longer`, for anyone else); whoever manages system settings can shorten it. A password change keeps the session's end. |
+| `session_max_per_user` | **Most sessions per user** | `0` (no limit), on every install, new or upgraded | `0`, or 1 to 100 | How many sessions one account may have at once, counted at each sign-in (local or SSO) once the browser's previous session has ended; sessions unused past **End unused sessions after** are deleted then and don't count. Lowering it doesn't end sessions already open. |
+| `session_limit_action` | **At the most, a new sign-in** | `end_oldest` | `end_oldest` (**ends the session used longest ago**), `refuse` (**is refused**) | What a sign-in does at the limit: end the sessions used longest ago (last use, or sign-in if never used) until there is room, with the sign-in (`session.revoke`, reason `session_limit`); or refuse it with "You already have the most sessions allowed. Sign out of one of them, or wait for it to end." (HTTP 409 `session_limit_reached` locally, `#/login?sso_error=session_limit` through SSO; `user.login_failed` or `user.sso_login_failed`, reason `session_limit`; not counted toward the login lockouts). |
+
+Lowering **Most sessions per user** or changing **At the most, a new sign-in** to **is refused** is open to whoever manages system settings; raising it, turning it off (0) or changing to **ends the session used longest ago** is a super admin's (`access.denied`, reason `session_limit_looser`, for anyone else).
+
+Sessions end by the server's clock, in UTC. Keep it in time with NTP: a clock that jumps forward ends sessions (and their idle time) sooner, one that jumps back keeps them longer.
 
 A super admin also has **End every other session**, which signs out every account on every device except their own session (audited as `session.revoke`, `reason` `admin_all`).
+
+#### Sign-in banner card
+
+| Key | On screen | Default | Accepted values | Effect |
+|---|---|---|---|---|
+| `signin_banner_text` | **Sign-in banner** | empty (no banner) | Plain text, up to 2000 characters once the spaces at its ends are trimmed; line breaks are kept (`\r\n` saved as `\n`), any other control character is refused (HTTP 422) | Shown on the sign-in page above the form and the SSO button, as text: nothing in it is formatted or run as HTML. Anyone who opens the sign-in page sees it. Only a super admin can change it (`access.denied`, reason `signin_banner_changed`, for anyone else); the change is audited with the old and new text. |
 
 #### Temporary access
 
@@ -343,7 +383,7 @@ Applies to local accounts whenever a password is set (own change, first sign-in,
 
 ## Settings → Redaction
 
-On **Settings → Redaction**, super admins only (anyone else, `manage_system_settings` included, is refused). Rules, and what each source turns off or adds, are set there and in each source's editor: [redaction.md](redaction.md). Redaction applies to the viewer, Tail, downloads and alerts: an alert's query runs on redacted lines, so a replaced value can't match, and only redacted lines reach its webhook.
+On **Settings → Redaction**, super admins only (anyone else, `manage_system_settings` included, is refused). Rules, and what each source turns off or adds, are set there and in each source's editor: [redaction.md](redaction.md). Redaction applies to the viewer, Tail, downloads and alerts: an alert's query runs on redacted lines, so a replaced value can't match, and only redacted lines reach its channels.
 
 On a push-agent source, an agent of this version redacts on its own host with the same rules, so the original content never reaches PerchTail. If it can't run a custom rule, the request fails with the rule's name. While downloads are redacted, an archive inside an archive can't be downloaded from an agent (its files still open one by one). An agent older than 0.7 has its content requests refused until it is upgraded ([agent-service.md](agent-service.md#what-the-agent-tells-the-server)).
 

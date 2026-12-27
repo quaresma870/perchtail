@@ -1,4 +1,4 @@
-// Display helpers for the audit log table (#239): a readable target instead
+// Display helpers for the audit log table: a readable target instead
 // of a type and a bare id, and the metadata as key/value pairs.
 
 import type { AuditLogEntry } from './types'
@@ -19,6 +19,35 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
   monitoring_token: 'Monitoring token',
   audit_log: 'Audit log',
   access_report: 'Access report',
+}
+
+/** The filters chosen on the Audit log page. `since` and `until` are the
+ * datetime-local inputs' values, in this browser's zone, or empty. */
+export interface AuditFilters {
+  targetTypes: Iterable<string>
+  targets: Iterable<string>
+  actions: Iterable<string>
+  since: string
+  until: string
+}
+
+/** The filters as GET /audit and GET /audit/export take them, times in UTC. */
+export function auditFilterParams(filters: AuditFilters): URLSearchParams {
+  const params = new URLSearchParams()
+  for (const t of filters.targetTypes) params.append('target_type', t)
+  for (const t of filters.targets) params.append('target', t)
+  for (const a of filters.actions) params.append('action', a)
+  if (filters.since) params.set('since', new Date(filters.since).toISOString())
+  if (filters.until) params.set('until', new Date(filters.until).toISOString())
+  return params
+}
+
+/** The export of every entry the filters select, in the hash chain's order:
+ * never the page's sorting or paging, which the server refuses. */
+export function auditExportUrl(format: 'csv' | 'jsonl', filters: AuditFilters): string {
+  const params = auditFilterParams(filters)
+  params.set('format', format)
+  return `/audit/export?${params.toString()}`
 }
 
 export function targetTypeLabel(targetType: string): string {

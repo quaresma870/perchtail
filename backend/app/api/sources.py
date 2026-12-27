@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Literal
 
 from cryptography import x509
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func
@@ -35,6 +35,7 @@ from app.auth.rbac import (
     get_source_in_reach,
     holds_capability_at,
     move_keeps_access_within,
+    not_found,
     record_access_denied,
     require_capability,
     require_global_capability,
@@ -111,11 +112,11 @@ class SourcePublic(BaseModel):
     port: int | None
     base_path: str
     roots: list[SourceRootModel] = []
-    # WinRM (#169): the stored choice (null = inferred from the port) and
+    # WinRM: the stored choice (null = inferred from the port) and
     # what is actually used.
     winrm_scheme: Literal["https", "http"] | None = None
     winrm_effective_scheme: Literal["https", "http"] | None = None
-    # The JEA endpoint (#169), or null for the WinRS shell.
+    # The JEA endpoint, or null for the WinRS shell.
     winrm_configuration: str | None = None
     tls_ca_pem: str | None = None
     # SMB: require signed messages, ask for SMB 3 encryption.
@@ -125,28 +126,28 @@ class SourcePublic(BaseModel):
     is_system: bool
     rule_count: int
     has_credential: bool
-    # When the credential was last set (#248); null if unknown or none.
+    # When the credential was last set; null if unknown or none.
     credential_updated_at: datetime | None = None
     has_agent_token: bool
     agent_connected: bool
     agent_last_seen_at: datetime | None
     agent_os: str | None
-    # The version the agent reported (#215), and whether it's older than this
+    # The version the agent reported, and whether it's older than this
     # server: the agent should then be upgraded (0.5.3+ agents stream large
     # files, for example).
     agent_version: str | None
     agent_outdated: bool
-    # What the agent last announced it can do (#382, #249): "redaction/1"
+    # What the agent last announced it can do: "redaction/1"
     # when it redacts on its host; empty for an older agent, which leaves
     # redaction to the server.
     agent_features: list[str] = []
-    # Reachability (#276): "ok", "failing" or "unknown"; for an agent source,
+    # Reachability: "ok", "failing" or "unknown"; for an agent source,
     # its live connection ("ok" connected, "failing" not). When it was last
     # known, and the public reason when failing.
     status: str
     status_checked_at: datetime | None
     status_message: str | None
-    # File-name index (#304): on/off, when it last listed the source, how
+    # File-name index: on/off, when it last listed the source, how
     # many files it found, and why the last pass stopped short (None = it
     # reached every folder).
     name_index_enabled: bool
@@ -159,7 +160,7 @@ class SourcePublic(BaseModel):
     agent_connection_replaced: AgentConnectionReplaced | None = None
     # What the requesting user may do on this source (view, download,
     # manage_rules, run_now, manage_source), so the UI can hide actions it would refuse --
-    # e.g. Download buttons for a view-only role (#174). Informational only:
+    # e.g. Download buttons for a view-only role. Informational only:
     # every endpoint still checks on its own.
     my_capabilities: list[Capability] = []
 
@@ -172,7 +173,7 @@ class SourceCreate(BaseModel):
     host: SingleLineText
     port: int | None = None
     base_path: SingleLineText
-    # Two or more folders read by one source (#161); see app/source_roots.py.
+    # Two or more folders read by one source; see app/source_roots.py.
     # When given, base_path is ignored and the first root's path is used.
     roots: list[SourceRootModel] | None = None
     winrm_scheme: Literal["https", "http"] | None = None
@@ -420,7 +421,7 @@ def _bad_request(detail: str) -> HTTPException:
 
 def _validate_base_path(protocol: Protocol, base_path: str) -> str:
     """Catches the base paths that can never work for a protocol, with a
-    message that says what to enter instead (#159). Only checked when a
+    message that says what to enter instead. Only checked when a
     path is set or changed, so existing sources keep loading."""
     path = base_path.strip()
     if any(ord(c) < 32 for c in path):
@@ -504,7 +505,7 @@ def _reject_encrypted_private_key(credential: dict | None) -> None:
 
 
 def _validate_ca_pem(protocol: Protocol, pem: str | None) -> str | None:
-    """None/"" clears it; anything else must be PEM certificates (#169)."""
+    """None/"" clears it; anything else must be PEM certificates."""
     if not pem or not pem.strip():
         return None
     if protocol != Protocol.winrm:
@@ -522,7 +523,7 @@ _CONFIGURATION_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def _validate_winrm_configuration(protocol: Protocol, name: str | None) -> str | None:
-    """A PowerShell session configuration name (#169), or None for the WinRS
+    """A PowerShell session configuration name, or None for the WinRS
     shell. Only letters, digits, dot, dash and underscore: it goes into the
     WSMan resource URI."""
     name = (name or "").strip() or None
@@ -572,7 +573,7 @@ def _validate_scope(
     if folder_id is not None:
         folder = session.get(Folder, folder_id)
         if folder is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Folder not found")
+            raise not_found("Folder not found", user=user)
         if not folder_in_reach(session, user, folder_id):
             raise concealed("Folder not found", reason="folder_out_of_reach", user=user)
         if folder.customer_id != customer_id:
@@ -582,7 +583,7 @@ def _validate_scope(
             )
     elif customer_id is not None:
         if session.get(Customer, customer_id) is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found")
+            raise not_found("Customer not found", user=user)
         if not customer_in_reach(session, user, customer_id):
             raise concealed("Customer not found", reason="customer_out_of_reach", user=user)
 
@@ -655,7 +656,7 @@ def list_sources(
 
 @router.get("/recent", response_model=list[SourcePublic])
 def list_recent_sources(
-    limit: int = 8,
+    limit: int = Query(default=8, ge=1, le=50),
     user: User = Depends(get_current_active_user),
     session: Session = Depends(get_session),
 ):
@@ -914,11 +915,11 @@ def update_source(
     }
     location_changed = any(before[k] != after[k] for k in _location(source))
     if location_changed:
-        # A new host or path is a different set of files (#159): how far
+        # A new host or path is a different set of files: how far
         # alerts got into each file no longer applies.
         forget_source(session, source.id)
     if location_changed or not (source.enabled and source.name_index_enabled):
-        # The file-name index (#304) follows the same rule: off means its
+        # The file-name index follows the same rule: off means its
         # names are dropped now, and another host or path is other files.
         drop_source_names(session, source.id)
 
@@ -935,7 +936,7 @@ def update_source(
         or smb_changed
     ):
         # How the source is reached changed: the old status says nothing
-        # about the new settings (#276).
+        # about the new settings.
         source.status = source.status_checked_at = source.status_message = None
         source.check_failures = 0
         source.check_backoff_until = None
@@ -1025,7 +1026,7 @@ def index_names_now(
     source: Source = Depends(require_capability(Capability.run_now, get_current_active_user)),
     session: Session = Depends(get_session),
 ):
-    """'Index now' for the file-name index (#304): lists the source's files
+    """'Index now' for the file-name index: lists the source's files
     again in the background, without waiting for the next pass. `started`
     is false when a pass for this source is already running."""
     if not system_settings.get_bool(session, "name_index_enabled"):
@@ -1055,7 +1056,7 @@ def check_connection(
     actionable message (SourceError.public_message) plus the effective base
     path; a closed port, a refused connection and a timeout all get the same
     neutral message, and the raw library error, which can carry UNC paths,
-    host keys or internals, only goes to the server log (#170). A disabled
+    host keys or internals, only goes to the server log. A disabled
     source is off, so it isn't contacted (409)."""
     if not source.enabled:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SOURCE_DISABLED)
@@ -1063,9 +1064,9 @@ def check_connection(
     if connector is None:
         return ConnectionCheckResult(ok=False, detail=f"protocol {source.protocol} not supported")
 
-    # Each root of a multi-root source is checked on its own (#161), so the
+    # Each root of a multi-root source is checked on its own, so the
     # answer names the folder that fails rather than just "failed". The
-    # result is also the source's status for everyone (#276).
+    # result is also the source's status for everyone.
     roots = source_roots.roots_of(source) or [{"label": None, "path": source.base_path}]
     # The check may take as long as the source does: not on a connection.
     end_transaction(session)
@@ -1151,7 +1152,7 @@ def regenerate_agent_token(
     return AgentTokenResult(token=token)
 
 
-# --- Base path picker (#159) ---------------------------------------------
+# --- Base path picker ---------------------------------------------
 
 _PICKER_PROTOCOLS = (Protocol.ssh, Protocol.smb, Protocol.winrm)
 _PICKER_MAX_ENTRIES = 1000
@@ -1239,7 +1240,7 @@ def _picker_source(session: Session, user: User, payload: FolderPickRequest) -> 
     )
     return Source(
         # No id: this is a draft of the settings, so what it finds mustn't be
-        # recorded as the saved source's status (#276).
+        # recorded as the saved source's status.
         id=None,
         name=saved.name if saved else "picker",
         protocol=protocol,
@@ -1332,7 +1333,7 @@ def pick_folder(
     session: Session = Depends(get_session),
 ):
     """Lists the folders at `path` on a source's host so the Base path can
-    be picked instead of typed (#159). Folders only, never file names, and
+    be picked instead of typed. Folders only, never file names, and
     only for users who can create sources (and manage the saved source,
     when there is one); each listing is audited, since it reaches outside
     any configured base path. A connection that can't be made is answered
@@ -1369,7 +1370,7 @@ def pick_folder(
     )
 
 
-# --- Bulk credential update (#248) ----------------------------------------
+# --- Bulk credential update ----------------------------------------
 
 _CREDENTIAL_PROTOCOLS = (Protocol.ssh, Protocol.smb, Protocol.winrm)
 _MAX_BULK_SOURCES = 200
@@ -1399,7 +1400,7 @@ def update_credentials(
     user: User = Depends(require_manage),
     session: Session = Depends(get_session),
 ):
-    """Sets one new credential on many sources at once (#248) -- e.g. a
+    """Sets one new credential on many sources at once -- e.g. a
     service account's new password. Each source still stores its own
     encrypted copy; nothing is shared between them. With test_first, a
     source is only updated if the new credential reaches it. Audited per

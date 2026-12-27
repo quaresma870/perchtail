@@ -1,4 +1,5 @@
 import json
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
@@ -16,6 +17,7 @@ from app.auth.models import (
     User,
 )
 from app.auth.providers.oidc import (
+    _LOOPBACK_HOSTS,
     DISCOVERY_ENDPOINTS,
     InsecureIdPURLError,
     IssuerMismatchError,
@@ -27,14 +29,18 @@ from app.auth.providers.oidc import (
     require_https,
 )
 from app.auth.rbac import (
+    concealed,
     forbidden,
+    not_found,
     require_global_capability,
     require_role_within_authority,
     role_within_authority,
 )
+from app.config import get_settings
 from app.crypto import encrypt_secret
-from app.db import get_session
+from app.db import end_transaction, get_session
 from app.logging_config import get_logger
+from app.webhook_safety import UnsafeWebhookURLError, assert_webhook_url_is_safe
 
 logger = get_logger(__name__)
 
@@ -203,6 +209,24 @@ def _require_https_issuer(issuer: str) -> None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+ISSUER_NOT_PUBLIC_DETAIL = "The issuer URL must resolve to a public address."
+
+
+def _require_public_issuer(issuer: str) -> None:
+    """The issuer must resolve only to public addresses, the policy
+    _idp_request (app/auth/providers/oidc.py) applies again before each
+    request to the IdP, since DNS can change between saving and use. The
+    same SSO_ALLOW_HTTP_LOCALHOST exception for a loopback host applies.
+    The answer names neither the address nor the resolution error."""
+    host = (urlsplit(issuer.strip()).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS and get_settings().sso_allow_http_localhost:
+        return
+    try:
+        assert_webhook_url_is_safe(issuer.strip())
+    except UnsafeWebhookURLError as exc:
+        raise HTTPException(status_code=422, detail=ISSUER_NOT_PUBLIC_DETAIL) from exc
+
+
 @router.get("", response_model=list[SSOProviderPublic])
 def list_providers(user: User = Depends(require_manage), session: Session = Depends(get_session)):
     configs = session.exec(select(SSOProviderConfig)).all()
@@ -218,6 +242,10 @@ def create_provider(
     _assert_single_enabled(session, enabled=payload.enabled)
     _require_trust_change_within_authority(session, user)
     _require_https_issuer(payload.issuer)
+    # Resolving the issuer waits on DNS: nothing is written yet, so the read
+    # transaction ends here and holds no connection during the wait.
+    end_transaction(session)
+    _require_public_issuer(payload.issuer)
 
     config = SSOProviderConfig(
         protocol=SSOProtocol.oidc,
@@ -298,7 +326,9 @@ def _require_mappable_role(session: Session, user: User, role_id: int) -> Role:
     next login, so it's held to the same rule as assigning a role directly
     (see rbac.role_within_authority) -- otherwise manage_sso alone could
     map a group to Super Admin."""
-    role = _require_role_exists(session, role_id)
+    role = session.get(Role, role_id)
+    if role is None:
+        raise not_found("Role not found", user=user)
     require_role_within_authority(session, user, role)
     return role
 
@@ -397,11 +427,26 @@ def create_group_mapping(
     return _mapping_public(mapping, role.name)
 
 
-def _get_mapping_or_404(session: Session, mapping_id: int) -> SSOGroupRoleMapping:
+MAPPING_NOT_FOUND = "Mapping not found"
+
+
+def _get_mapping_or_404(session: Session, user: User, mapping_id: int) -> SSOGroupRoleMapping:
     mapping = session.get(SSOGroupRoleMapping, mapping_id)
     if mapping is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mapping not found")
+        raise not_found(MAPPING_NOT_FOUND, user=user)
     return mapping
+
+
+def _require_mapping_role_within_authority(
+    session: Session, user: User, mapping: SSOGroupRoleMapping
+) -> None:
+    """A mapping whose role is beyond the actor's authority can't be changed
+    or deleted, and is refused with the same 404 as a mapping that doesn't
+    exist (audited as `role_beyond_authority`), as every route naming such
+    a role answers."""
+    role = session.get(Role, mapping.role_id)
+    if role is not None and not role_within_authority(session, user, role):
+        raise concealed(MAPPING_NOT_FOUND, reason="role_beyond_authority", user=user)
 
 
 @router.patch("/group-mappings/{mapping_id}", response_model=GroupRoleMappingPublic)
@@ -411,10 +456,8 @@ def update_group_mapping(
     user: User = Depends(require_manage),
     session: Session = Depends(get_session),
 ):
-    mapping = _get_mapping_or_404(session, mapping_id)
-    current_role = session.get(Role, mapping.role_id)
-    if current_role is not None:
-        require_role_within_authority(session, user, current_role)
+    mapping = _get_mapping_or_404(session, user, mapping_id)
+    _require_mapping_role_within_authority(session, user, mapping)
     _require_order_within_authority(
         session,
         user,
@@ -449,14 +492,12 @@ def delete_group_mapping(
     user: User = Depends(require_manage),
     session: Session = Depends(get_session),
 ):
-    mapping = _get_mapping_or_404(session, mapping_id)
+    mapping = _get_mapping_or_404(session, user, mapping_id)
     # Deleting a mapping takes its role away from the group's members at
     # their next sign-in (they drop to No Access without another match), so
     # it's held to the same rule as creating it: within the actor's
     # authority, which a super-admin role never is for a delegated admin.
-    role = session.get(Role, mapping.role_id)
-    if role is not None:
-        require_role_within_authority(session, user, role)
+    _require_mapping_role_within_authority(session, user, mapping)
     _require_order_within_authority(session, user, orders=[mapping.order], mapping_id=mapping.id)
     session.delete(mapping)
 
@@ -521,11 +562,20 @@ def update_provider(
 
     if payload.enabled is not None:
         _assert_single_enabled(session, enabled=payload.enabled, exclude_id=provider_id)
+    if payload.issuer is not None:
+        _require_https_issuer(payload.issuer)
+        if payload.issuer != raw.get("issuer"):
+            # Resolving the issuer waits on DNS: every check that reads is
+            # done and nothing is changed yet, so the read transaction ends
+            # here and holds no connection during the wait.
+            end_transaction(session)
+            _require_public_issuer(payload.issuer)
+
+    if payload.enabled is not None:
         config.enabled = payload.enabled
     if payload.name is not None:
         config.name = payload.name
     if payload.issuer is not None:
-        _require_https_issuer(payload.issuer)
         raw["issuer"] = payload.issuer
     if payload.client_id is not None:
         raw["client_id"] = payload.client_id

@@ -5,7 +5,7 @@ Revises: a4c2e8f1b937
 Create Date: 2026-11-04 05:00:00.000000
 
 An explicit HTTPS/HTTP choice for WinRM sources and a per-source CA
-certificate (#169). Both null for existing sources, which keep inferring
+certificate. Both null for existing sources, which keep inferring
 the scheme from the port.
 """
 

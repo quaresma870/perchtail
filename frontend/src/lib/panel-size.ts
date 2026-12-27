@@ -1,4 +1,4 @@
-// Height of the Find all panel (#285), dragged by the user and remembered
+// Height of the Find all panel, dragged by the user and remembered
 // in this browser only.
 
 const KEY = 'perchtail.findAllHeight'

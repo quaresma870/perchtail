@@ -14,12 +14,12 @@ class DirEntry:
     path: str
     is_dir: bool
     size: int
-    # Last modification, as seconds since the epoch (#273); None when the
+    # Last modification, as seconds since the epoch; None when the
     # source doesn't say (an agent older than 0.6).
     mtime: float | None = None
     # A directory's identity on the source (its resolved real path, or
     # device:inode), when the connector knows it: recursive walks keep the
-    # ones they've listed, so a symlink loop ends (#347). Not compared.
+    # ones they've listed, so a symlink loop ends. Not compared.
     real_key: str | None = field(default=None, compare=False)
     # Where the entry really is, relative to the base path, when a link
     # (the entry itself or a folder above it) leads somewhere else; None
@@ -29,7 +29,7 @@ class DirEntry:
 
 class DirListing(list):
     """What list_directory returns when the source cut the listing short
-    (an agent caps a huge folder, #347): a list of DirEntry with
+    (an agent caps a huge folder): a list of DirEntry with
     `truncated` set. `real_dir` is where the listed folder really is,
     relative to the base path, when a link leads there (None otherwise)."""
 
@@ -41,7 +41,7 @@ def is_truncated(entries) -> bool:
     return bool(getattr(entries, "truncated", False))
 
 
-# The most entries a folder or archive listing returns (#347); the response
+# The most entries a folder or archive listing returns; the response
 # says when there were more.
 MAX_LISTING_ENTRIES = 5000
 
@@ -72,8 +72,8 @@ class SourcePermissionError(SourceError):
 class SourceNotFoundError(SourceError):
     status_code = 404
     public_message = "Not found on the source"
-    # Lets the viewer say "no longer exists" and drop it from the tree
-    # (#272). Every path that can't be read (hidden by the rules, a link to
+    # Lets the viewer say "no longer exists" and drop it from the tree.
+    # Every path that can't be read (hidden by the rules, a link to
     # a hidden target, a folder asked for as a file) gets the same answer
     # (app/api/errors.py, not_found_content).
     error_code = "not_found_on_source"
@@ -93,6 +93,49 @@ class SourceNotAFileError(SourceError):
 
 # The audit reason of a read refused as SourceNotAFileError.
 NOT_A_FILE = "not_a_file"
+
+
+class SourcePathTooLongError(SourceNotFoundError):
+    """A whole path too long for the source or for the connector to ask the
+    source about: a WinRS command line past cmd.exe's limit, PowerShell's
+    PathTooLongException, ENAMETOOLONG, SMB's STATUS_NAME_TOO_LONG or the
+    agent's path_too_long. Answered exactly as a path that isn't there, and
+    audited with the reason `path_too_long`, so a refusal for its length is
+    never taken for a file that doesn't exist."""
+
+
+# The audit reason of a path refused as SourcePathTooLongError.
+PATH_TOO_LONG = "path_too_long"
+
+
+class SourceInvalidNameError(SourceError):
+    """A path with a segment the source's file system can't accept as a
+    name: a Windows device name (CON, NUL, ...) or a segment longer than
+    Windows allows on an SMB or WinRM source or a Windows agent's, a name the
+    SMB server or Windows calls invalid (STATUS_OBJECT_NAME_INVALID,
+    ERROR_INVALID_NAME), or a link that loops. A whole path
+    too long is SourcePathTooLongError instead. Answered exactly as a path
+    that isn't there (SourceNotFoundError's status, message and code); the
+    endpoints that serve content audit it with the reason `invalid_name`."""
+
+    status_code = 404
+    public_message = SourceNotFoundError.public_message
+    error_code = SourceNotFoundError.error_code
+
+
+# The audit reason of a read refused as SourceInvalidNameError.
+INVALID_NAME = "invalid_name"
+
+
+def require_valid_windows_name(relative_path: str) -> None:
+    """Raises SourceInvalidNameError when a segment of `relative_path` is a
+    Windows device name or longer than MAX_SEGMENT_CHARS, before the source
+    is contacted (SMB and WinRM sources, and agents that report Windows)."""
+    from app.rules import MAX_SEGMENT_CHARS, is_windows_device_name
+
+    for segment in relative_path.replace("\\", "/").split("/"):
+        if len(segment) > MAX_SEGMENT_CHARS or is_windows_device_name(segment):
+            raise SourceInvalidNameError(f"{relative_path}: not a valid name on Windows")
 
 
 class SourceLockedError(SourceError):
@@ -151,8 +194,7 @@ class SourceHostKeyError(SourceError):
 
 class SourceNoCredentialError(SourceAuthError):
     """The source has no saved credential yet (e.g. imported without one).
-    Raised before connecting, instead of a raw error from decrypting None
-    (#206)."""
+    Raised before connecting, instead of a raw error from decrypting None."""
 
     public_message = "This source has no credential yet: set one in its settings"
 
@@ -185,6 +227,19 @@ class LinkTargetHiddenError(PathOutsideBaseError):
     symlink, itself or a folder above it) whose target is outside the base
     path or hidden by the rules. Answered as 404 like PathOutsideBaseError;
     the endpoints that serve content audit it (`link_target_hidden`)."""
+
+
+# The audit reason of a path refused as PathChangedDuringReadError.
+CHANGED_DURING_READ = "changed_during_read"
+
+
+class PathChangedDuringReadError(LinkTargetHiddenError):
+    """A file or folder that, once opened or listed, may no longer be the
+    one the rules were checked on: the object opened isn't the one checked,
+    the folder changed while it was listed, or the path asked for now
+    resolves elsewhere. It may be a malicious swap or a legitimate change
+    made at that same moment. Answered as the same 404 as a path that isn't
+    there, and audited with its own reason (`changed_during_read`)."""
 
 
 # Called with where a path really is, relative to the base path, when a link
@@ -242,20 +297,54 @@ def too_large(size: int, limit: int) -> FetchTooLargeError:
     )
 
 
-def copy_with_limit(src: BinaryIO, destination: Path, limit: int) -> int:
+class SizeBoundReader:
+    """Reads `src` up to `size` bytes and then reports its end, so a file
+    still being written is read as it was when it was opened (its `stat`)
+    and what is written afterwards is left to the Tail. A file that shrank
+    (rotated or truncated) ends where it ends, as before."""
+
+    def __init__(self, src: BinaryIO, size: int):
+        self._src = src
+        self._left = max(int(size), 0)
+
+    def read(self, size: int = -1) -> bytes:
+        if self._left <= 0:
+            return b""
+        want = self._left if size is None or size < 0 else min(size, self._left)
+        data = self._src.read(want)
+        self._left -= len(data)
+        return data
+
+    def close(self) -> None:
+        self._src.close()
+
+    def __enter__(self) -> "SizeBoundReader":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def copy_with_limit(
+    src: BinaryIO, destination: Path, limit: int, *, stop_at: int | None = None
+) -> int:
     """Streams src into destination in chunks, refusing to write more than
-    `limit` bytes (the file may have grown since it was listed). Deletes the
-    partial file on any failure. Returns the number of bytes written.
+    `limit` bytes (the file may have grown since it was listed). With
+    `stop_at` (the size the file had when it was opened for the copy), the
+    copy ends there without an error, whatever was written to the file
+    since. Deletes the partial file on any failure. Returns the number of
+    bytes written.
 
     Each chunk counts towards the progress of the /open it serves, and a
     Cancel stops the copy before the next one (app/fetch_control.py); the
     caller's `with` closes the source file."""
     from app import fetch_control
 
+    reader = src if stop_at is None else SizeBoundReader(src, stop_at)
     written = 0
     try:
         with open(destination, "wb") as dst:
-            while chunk := src.read(_CHUNK):
+            while chunk := reader.read(_CHUNK):
                 written += len(chunk)
                 if written > limit:
                     raise too_large(written, limit)
@@ -267,7 +356,7 @@ def copy_with_limit(src: BinaryIO, destination: Path, limit: int) -> int:
     return written
 
 
-# Incremental follow (#254): each connector's read_range(source, path,
+# Incremental follow: each connector's read_range(source, path,
 # offset, length, head) returns a RangeRead -- the file's current size, its
 # first `head` bytes and up to `length` bytes from `offset` -- in one round
 # trip, without fetching the rest of the file. A poll reads at

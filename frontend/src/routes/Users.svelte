@@ -31,17 +31,17 @@
   let newEmail = ''
   let newRoleId: number | null = null
   let creating = false
-  // Create and reset password open in popups (#301).
+  // Create and reset password open in popups.
   let newUserOpen = false
   let createError = ''
   let resetResult: { username: string; password: string } | null = null
-  // Edit (#356): name, email, role and status in one popup.
+  // Edit: name, email, role and status in one popup.
   type EditForm = { user: AppUser; displayName: string; email: string; roleId: number; active: boolean }
   let editing: EditForm | null = null
   let savingEdit = false
   let editError = ''
   let resetCopied = false
-  // Access (#246, #247): role, groups, own grants, temporary access and
+  // Access: role, groups, own grants, temporary access and
   // "Why can this user see…?".
   let accessOf: AppUser | null = null
 
@@ -222,7 +222,7 @@
     }
   }
 
-  // Sort and filters (#238), kept for the browser session.
+  // Sort and filters, kept for the browser session.
   const VIEW_KEY = 'perchtail.view.users'
   let view = loadViewState(VIEW_KEY, {
     sort: null as SortState | null,
@@ -408,7 +408,10 @@
     {#if newUserOpen}
       <Modal title="New user" on:close={() => (newUserOpen = false)}>
         <form id="new-user-form" class="modal-form" on:submit|preventDefault={createUser}>
-          <label class="field">Username <input class="input" bind:value={newUsername} required /></label>
+          <label class="field"
+            >Username (up to 40 characters)
+            <input class="input" bind:value={newUsername} maxlength="40" required />
+          </label>
           <label class="field">Display name (optional) <input class="input" bind:value={newDisplayName} /></label>
           <label class="field">Email (optional) <input class="input" type="email" bind:value={newEmail} /></label>
           <label class="field"

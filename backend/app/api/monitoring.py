@@ -13,13 +13,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlmodel import Session, col, func, select
 
-from app import request_context, system_settings
+from app import request_context, system_settings, upgrade
 from app.agent_registry import get_agent_registry
 from app.alerts import interval as alerts_interval
 from app.alerts import last_pass as alerts_last_pass
 from app.api.auth import get_current_active_user
 from app.api.routing import ReleasingRoute
 from app.audit import record_audit_event
+from app.auth import access_cache
 from app.auth.models import AuditChainState, GlobalCapability, User
 from app.auth.rbac import require_global_capability
 from app.config import get_settings
@@ -30,7 +31,7 @@ from app.limits import current_limits, get_limiter
 from app.log_rotation import retention_pressure
 from app.logging_config import get_logger
 from app.metrics import PROMETHEUS_CONTENT_TYPE, render_metrics
-from app.models import Alert, AlertDelivery, MonitoringToken, Protocol, Source
+from app.models import Alert, MonitoringToken, NotificationDelivery, Protocol, Source
 from app.monitoring_access import hash_token as _hash_token
 from app.monitoring_access import require_monitoring_network
 from app.name_index import interval as name_index_interval
@@ -127,8 +128,8 @@ def _require_monitoring_bearer_token(
 class DatabaseHealth(BaseModel):
     reachable: bool
     latency_ms: float | None
-    # The SQLite file and its write-ahead log (#346), or on PostgreSQL the
-    # database's pg_database_size and no WAL (#306); None when it can't be
+    # The SQLite file and its write-ahead log, or on PostgreSQL the
+    # database's pg_database_size and no WAL; None when it can't be
     # read.
     size_bytes: int | None = None
     wal_bytes: int | None = None
@@ -138,13 +139,13 @@ class ScratchHealth(BaseModel):
     used_bytes: int
     max_bytes: int
     used_fraction: float
-    # Free space kept on the scratch filesystem (#345): below it, new
+    # Free space kept on the scratch filesystem: below it, new
     # fetches are refused (507). None when the filesystem can't be read.
     min_free_bytes: int | None = None
 
 
 class LimitsHealth(BaseModel):
-    """Server-side limits on connector work (#344, app/limits.py): slots in
+    """Server-side limits on connector work (app/limits.py): slots in
     use now and the limits (Settings -> Explorer and limits). sources_in_use is keyed by
     source id; rejected counts requests answered 503 since this process
     started, by which limit was full (global, source, user)."""
@@ -182,7 +183,7 @@ class AgentHealth(BaseModel):
 
 
 class NameIndexHealth(BaseModel):
-    """The file-name index (#304) over enabled sources that take part in
+    """The file-name index over enabled sources that take part in
     it. oldest_* is the source whose last pass (whatever its outcome) is
     the oldest; sources_with_message counts the ones whose last pass failed
     or stopped short."""
@@ -196,7 +197,7 @@ class NameIndexHealth(BaseModel):
 
 
 class SourceChecksHealth(BaseModel):
-    """Background source checks (#276, #343) over enabled sources."""
+    """Background source checks over enabled sources."""
 
     failing: int
     backing_off: int
@@ -213,7 +214,7 @@ class AuditIntegrityHealth(BaseModel):
 class SchedulerJobHealth(BaseModel):
     id: str
     next_run_at: str | None
-    # The job's stored record (#327); None until it has run once.
+    # The job's stored record; None until it has run once.
     name: str | None = None
     last_started_at: str | None = None
     last_finished_at: str | None = None
@@ -226,15 +227,28 @@ class SchedulerJobHealth(BaseModel):
 
 class SchedulerHealth(BaseModel):
     running: bool
-    # Jobs whose last run failed (#330).
+    # Jobs whose last run failed.
     failed_jobs: int
     jobs: list[SchedulerJobHealth]
 
 
+class AccessCacheHealth(BaseModel):
+    """The access cache (app/auth/access_cache.py): whether it is on, users
+    cached now, and since this process started the requests served from it
+    (hits), those that loaded the user's access (misses) and the commits that
+    emptied it (invalidations)."""
+
+    enabled: bool
+    entries: int
+    hits: int
+    misses: int
+    invalidations: int
+
+
 class AlertsHealth(BaseModel):
-    """Live alerts (#305): the last pass, whether the next one is late,
+    """Live alerts: the last pass, whether the next one is late,
     files that didn't fit in it and wait for the next ones, webhook calls
-    waiting to be retried, and deliveries given up on (#328)."""
+    waiting to be retried, and deliveries given up on."""
 
     last_pass_at: str | None
     last_pass_age_seconds: float | None
@@ -249,7 +263,7 @@ class LogsHealth(BaseModel):
     max_total_bytes: int
     retention_days: int
     # True once the LOG_MAX_TOTAL_MB limit has deleted logs that
-    # LOG_RETENTION_DAYS would still have kept (#172): logging is too
+    # LOG_RETENTION_DAYS would still have kept: logging is too
     # verbose for the space it has. Doesn't change the overall status.
     size_limit_deleted_early: bool
     size_limit_deleted_files: int
@@ -264,6 +278,7 @@ class DetailedHealth(BaseModel):
     database: DatabaseHealth
     scratch: ScratchHealth
     limits: LimitsHealth
+    access_cache: AccessCacheHealth
     disks: dict[str, DiskHealth]
     sources_by_protocol: dict[str, int]
     agent: AgentHealth
@@ -308,9 +323,10 @@ def detailed_health(session: Session = Depends(get_session)):
     dependencies=[Depends(require_monitoring_network), Depends(_require_monitoring_bearer_token)],
 )
 def prometheus_metrics(session: Session = Depends(get_session)):
-    """The same report in the Prometheus text format (#331)."""
+    """The same report in the Prometheus text format."""
     return PlainTextResponse(
-        render_metrics(compute_health(session)), media_type=PROMETHEUS_CONTENT_TYPE
+        render_metrics(compute_health(session), upgrade.last_results(session)),
+        media_type=PROMETHEUS_CONTENT_TYPE,
     )
 
 
@@ -381,7 +397,9 @@ def compute_health(session: Session) -> DetailedHealth:
         last_pass_age_seconds=_age_seconds(last["at"], now),
         overdue=sweep_overdue,
         files_waiting=last["stats"].files_waiting if last["stats"] else 0,
-        pending_deliveries=session.exec(select(func.count()).select_from(AlertDelivery)).one(),
+        pending_deliveries=session.exec(
+            select(func.count()).select_from(NotificationDelivery)
+        ).one(),
         failed_deliveries=session.exec(select(func.sum(Alert.failed_deliveries))).one() or 0,
     )
 
@@ -448,6 +466,9 @@ def compute_health(session: Session) -> DetailedHealth:
             ),
         ),
         limits=LimitsHealth(**get_limiter().snapshot(current_limits(session))),
+        access_cache=AccessCacheHealth(
+            enabled=access_cache.enabled(), **access_cache.get_access_cache().snapshot()
+        ),
         disks=disks,
         sources_by_protocol=sources_by_protocol,
         agent=AgentHealth(configured=agent_configured, connected=agent_connected),

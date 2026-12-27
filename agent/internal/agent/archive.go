@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// Archives on the host (#382, #249): with redaction, the agent lists an
+// Archives on the host: with redaction, the agent lists an
 // archive's members and extracts and decompresses them itself, so the
 // original never leaves the host. The rules are the server's
 // (backend/app/archives.py): .zip, .tar.gz and .tgz files are archives,
@@ -79,6 +79,13 @@ var errEmptyArchive = errors.New("the archive is empty")
 // is read first (zipEntryCount) and a .zip stating more is unreadable.
 const MaxZipEntries = 50000
 
+// maxZipVersion is the highest "version needed to extract" a .zip entry may
+// state, as on the server (Python's zipfile, MAX_EXTRACT_VERSION): the
+// server refuses an archive with an entry above it, so the agent does too.
+const maxZipVersion = 63
+
+var errZipVersion = errors.New("the archive needs a newer zip version than can be read")
+
 var errTooManyZipEntries = errors.New("the archive has more than " + strconv.Itoa(MaxZipEntries) + " entries")
 
 var (
@@ -97,43 +104,70 @@ var (
 // when there is no such record; the zip reader then refuses the file
 // itself.
 func zipEntryCount(r io.ReaderAt, size int64) (uint64, bool) {
-	if size < zipEndLength {
+	endOffset, end, ok := findZipEnd(r, size)
+	if !ok {
 		return 0, false
+	}
+	entries := uint64(binary.LittleEndian.Uint16(end[10:]))
+	record, _, present, ok := findZip64End(r, endOffset)
+	if !present {
+		return entries, true
+	}
+	if !ok {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint64(record[32:]), true
+}
+
+// findZipEnd finds the end-of-central-directory record of the .zip r (of
+// size bytes) as the server's zipfile finds it: the last 22 bytes first,
+// then the last 64 KiB. It returns the record's offset and its 22 bytes,
+// or false when there is none.
+func findZipEnd(r io.ReaderAt, size int64) (int64, []byte, bool) {
+	if size < zipEndLength {
+		return 0, nil, false
 	}
 	tailLength := zipEndLength
 	tail := make([]byte, tailLength)
 	if _, err := r.ReadAt(tail, size-tailLength); err != nil {
-		return 0, false
+		return 0, nil, false
 	}
 	if !bytes.Equal(tail[:4], zipEndSignature) || tail[20] != 0 || tail[21] != 0 {
 		tailLength = min(size, zipEndLength+0xFFFF)
 		tail = make([]byte, tailLength)
 		if _, err := r.ReadAt(tail, size-tailLength); err != nil {
-			return 0, false
+			return 0, nil, false
 		}
 	}
 	at := bytes.LastIndex(tail, zipEndSignature)
 	if at < 0 || int64(len(tail)-at) < zipEndLength {
-		return 0, false
+		return 0, nil, false
 	}
-	entries := uint64(binary.LittleEndian.Uint16(tail[at+10:]))
-	locatorOffset := size - tailLength + int64(at) - zip64LocatorLength
+	return size - tailLength + int64(at), tail[at : at+int(zipEndLength)], true
+}
+
+// findZip64End reads, as zipfile does, the ZIP64 record right before the
+// ZIP64 locator right before the end record at endOffset. present is
+// false when there is no locator; ok is false when there is one but no
+// ZIP64 record before it. It also returns the locator itself.
+func findZip64End(r io.ReaderAt, endOffset int64) (record, locator []byte, present, ok bool) {
+	locatorOffset := endOffset - zip64LocatorLength
 	if locatorOffset < 0 {
-		return entries, true
+		return nil, nil, false, true
 	}
-	locator := make([]byte, zip64LocatorLength)
+	locator = make([]byte, zip64LocatorLength)
 	if _, err := r.ReadAt(locator, locatorOffset); err != nil || !bytes.Equal(locator[:4], zip64LocatorSig) {
-		return entries, true
+		return nil, nil, false, true
 	}
 	recordOffset := locatorOffset - zip64EndRecordLength
 	if recordOffset < 0 {
-		return 0, false
+		return nil, locator, true, false
 	}
-	record := make([]byte, zip64EndRecordLength)
+	record = make([]byte, zip64EndRecordLength)
 	if _, err := r.ReadAt(record, recordOffset); err != nil || !bytes.Equal(record[:4], zip64EndSignature) {
-		return 0, false
+		return nil, locator, true, false
 	}
-	return binary.LittleEndian.Uint64(record[32:]), true
+	return record, locator, true, true
 }
 
 // errNoTarHeader is a .tar.gz whose content, once decompressed, ends before
@@ -190,15 +224,36 @@ func isTransparentGzipName(name string) bool {
 func lastSegment(name string) string { return name[strings.LastIndex(name, "/")+1:] }
 
 // normalizeMemberName is the server's normalize_member_name: /-separated,
-// without empty, "." or ".." segments.
+// without empty, "." or ".." segments, and without a Windows drive (an
+// ASCII letter and ":") at the start of its first segment: "C:/x.log" and
+// "c:x.log" are "x.log", while "a/C:/x.log" keeps its name.
 func normalizeMemberName(name string) string {
 	var parts []string
 	for _, part := range strings.Split(strings.ReplaceAll(name, "\\", "/"), "/") {
-		if part != "" && part != "." && part != ".." {
+		if !droppedSegment(part) {
 			parts = append(parts, part)
 		}
 	}
+	for len(parts) > 0 && startsWithDrive(parts[0]) {
+		if rest := parts[0][2:]; droppedSegment(rest) {
+			parts = parts[1:]
+		} else {
+			parts[0] = rest
+		}
+	}
 	return strings.Join(parts, "/")
+}
+
+func droppedSegment(part string) bool { return part == "" || part == "." || part == ".." }
+
+// startsWithDrive says segment starts with a Windows drive: an ASCII letter
+// and ":".
+func startsWithDrive(segment string) bool {
+	if len(segment) < 2 || segment[1] != ':' {
+		return false
+	}
+	c := segment[0] | 0x20
+	return c >= 'a' && c <= 'z'
 }
 
 // archiveEntry is one entry of an archive, in the archive's order.
@@ -219,9 +274,22 @@ type archiveEntry struct {
 // listed says whether the server's list_members lists the entry.
 func (e archiveEntry) listed() bool { return e.regular || e.isDir }
 
+// MaxTarEntries is the most entries of a .tar.gz that are read, as on the
+// server (backend/app/archives.py, MAX_TAR_ENTRIES): entries of any type
+// are counted (a global pax header isn't one, as tarfile reads it with the
+// header after it); past it the rest of the archive is left unread and a
+// listing says it was cut short.
+const MaxTarEntries = 50000
+
 // walkArchive calls fn for each entry of the archive f (named name), in
 // order, until fn returns false or an error.
 func walkArchive(f contentFile, name string, fn func(archiveEntry) (bool, error)) error {
+	return walkArchiveCut(f, name, nil, fn)
+}
+
+// walkArchiveCut is walkArchive, setting *cut (when cut isn't nil) when a
+// .tar.gz has more than MaxTarEntries entries and the walk stopped there.
+func walkArchiveCut(f contentFile, name string, cut *bool, fn func(archiveEntry) (bool, error)) error {
 	switch {
 	case isZipName(name):
 		st, err := f.Stat()
@@ -242,8 +310,20 @@ func walkArchive(f contentFile, name string, fn func(archiveEntry) (bool, error)
 			return archiveUnreadable(errTooManyZipEntries)
 		}
 		for _, zf := range zr.File {
+			// Only the low byte is the version; the high byte is reserved
+			// and ignored, as in Python's zipfile.
+			if zf.ReaderVersion&0xff > maxZipVersion {
+				return archiveUnreadable(errZipVersion)
+			}
+		}
+		// Every entry with bytes of its own, as on the server.
+		central, err := zipCentralEntries(f, st.Size(), zr.File)
+		if err != nil {
+			return archiveUnreadable(err)
+		}
+		for i, zf := range zr.File {
 			entryName := zipName(zf)
-			zf := zf
+			zf, e := zf, central[i]
 			more, err := fn(archiveEntry{
 				name:      entryName,
 				size:      clampSize(zf.UncompressedSize64),
@@ -252,6 +332,13 @@ func walkArchive(f contentFile, name string, fn func(archiveEntry) (bool, error)
 				regular:   !strings.HasSuffix(entryName, "/"),
 				encrypted: zf.Flags&0x1 != 0,
 				open: func() (io.Reader, error) {
+					// A local header that names another member, or isn't the
+					// one archive/zip reads, is unreadable, as zipfile says
+					// on the server ("File name in directory ... and header
+					// ... differ").
+					if err := requireLocalHeaderName(f, e, zf); err != nil {
+						return nil, archiveUnreadable(err)
+					}
 					r, err := zf.Open()
 					// A member whose local header is damaged or cut short,
 					// though the index lists it, can't be read, as the
@@ -290,6 +377,7 @@ func walkArchive(f contentFile, name string, fn func(archiveEntry) (bool, error)
 		defer gz.Close()
 		read := &headReader{r: gz}
 		tr := tar.NewReader(read)
+		entries := 0
 		for sawEntry := false; ; {
 			header, err := tr.Next()
 			// As the server's tarfile: an archive that ends before its first
@@ -314,6 +402,13 @@ func walkArchive(f contentFile, name string, fn func(archiveEntry) (bool, error)
 			}
 			if header.Typeflag != tar.TypeXGlobalHeader {
 				sawEntry = true
+				entries++
+				if entries > MaxTarEntries {
+					if cut != nil {
+						*cut = true
+					}
+					return nil
+				}
 			}
 			entry := archiveEntry{
 				name:    tarName(header),
@@ -451,7 +546,8 @@ func listArchive(meter *readMeter, basePath, relPath, expectReal string, maxEntr
 	members := make([]ArchiveMemberWire, 0)
 	truncated := false
 	encoded := 0
-	err = walkArchive(f, relPath, func(e archiveEntry) (bool, error) {
+	cut := false
+	err = walkArchiveCut(f, relPath, &cut, func(e archiveEntry) (bool, error) {
 		if !e.listed() {
 			return true, nil
 		}
@@ -471,7 +567,7 @@ func listArchive(meter *readMeter, basePath, relPath, expectReal string, maxEntr
 	if err != nil {
 		return nil, false, err
 	}
-	return members, truncated, nil
+	return members, truncated || cut, nil
 }
 
 // resolveMemberName is the server's _zip_member_name (backend/app/archives.py): the member's name
@@ -513,9 +609,23 @@ func lastIndexes(entries []archiveEntry) map[string]int {
 	return last
 }
 
+// declaredTooLarge refuses, before any of its content is read, a member
+// whose header declares more than maxDecompressed bytes (no limit when
+// maxDecompressed <= 0): the central directory's uncompressed size in a
+// zip, the member's header in a tar. A header that declares less than the
+// member holds is still stopped while it is read (limitedReader).
+func declaredTooLarge(e archiveEntry, maxDecompressed int64) error {
+	if maxDecompressed > 0 && e.size > maxDecompressed {
+		return &TooLargeError{Size: e.size, Limit: maxDecompressed, Kind: limitDecompressed}
+	}
+	return nil
+}
+
 // withMember calls fn with a reader of the member requested of the archive
-// f (named name), as the server's extract_member opens it.
-func withMember(f contentFile, name, requested string, fn func(archiveEntry, io.Reader) error) error {
+// f (named name), as the server's extract_member opens it. A member whose
+// header declares more than maxDecompressed bytes is refused before its
+// content is read (declaredTooLarge).
+func withMember(f contentFile, name, requested string, maxDecompressed int64, fn func(archiveEntry, io.Reader) error) error {
 	entries, err := archiveHeads(f, name)
 	if err != nil {
 		return err
@@ -528,6 +638,10 @@ func withMember(f contentFile, name, requested string, fn func(archiveEntry, io.
 	if entries[index].encrypted {
 		return errMemberEncrypted
 	}
+	// From the headers already read: a .tar.gz isn't read a second time.
+	if err := declaredTooLarge(entries[index], maxDecompressed); err != nil {
+		return err
+	}
 	i := 0
 	found := false
 	err = walkArchive(f, name, func(e archiveEntry) (bool, error) {
@@ -536,6 +650,10 @@ func withMember(f contentFile, name, requested string, fn func(archiveEntry, io.
 			return true, nil
 		}
 		found = true
+		// Again, as the archive may have changed between the two reads.
+		if err := declaredTooLarge(e, maxDecompressed); err != nil {
+			return false, err
+		}
 		r, err := e.open()
 		if err != nil {
 			return false, err

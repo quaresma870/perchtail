@@ -1,7 +1,13 @@
-"""SSRF guard for Alert.webhook_url (see app/alerts.py, app/api/alerts.py).
+"""SSRF guard for the addresses the server connects to on someone's say-so.
+
+Its callers: notification webhooks and Slack channels
+(app/notifications/send.py, app/api/notifications.py), the single sign-on
+identity provider (app/auth/providers/oidc.py) and the system SMTP server
+(app/email_delivery.py). tests/test_code_invariants.py keeps outbound HTTP
+and SMTP to those modules.
 
 A webhook URL is user-supplied but fetched by the server itself
-(app.alerts.send_webhook), so an attacker can point it at loopback,
+(notifications/send.py), so an attacker can point it at loopback,
 link-local, or other internal addresses to probe or reach infrastructure
 that would otherwise be unreachable from outside. Resolve the hostname and
 reject anything that resolves to a non-public address.
@@ -29,6 +35,13 @@ super admin and is often an internal relay, so private addresses are
 allowed, but loopback, link-local (cloud metadata included), multicast,
 unspecified and reserved addresses are not. The caller connects to the IP it
 returns, never to the hostname, for the same rebinding reason.
+
+A refused webhook URL always raises UnsafeWebhookURLError with the same
+fixed message (WEBHOOK_URL_REFUSED), whatever the reason: naming the address
+a host resolves to, or telling a name that doesn't resolve from one that
+resolves to a refused address, would let any user who can save a webhook
+map the internal network's names. The real reason is logged server-side
+(webhook_url.refused).
 """
 
 import ipaddress
@@ -36,14 +49,44 @@ import socket
 from dataclasses import dataclass
 from urllib.parse import urlparse, urlunparse
 
+from app.logging_config import get_logger
+
+logger = get_logger(__name__)
+
+# The only text a refused webhook URL ever shows its user (see the module
+# docstring): never the address it resolves to, nor why it was refused.
+WEBHOOK_URL_REFUSED = "this URL can't be used: it must reach a public address"
+
 
 class UnsafeWebhookURLError(ValueError):
-    """Raised when a webhook URL's host resolves to a disallowed address."""
+    """Raised when a webhook URL has no host, its host doesn't resolve or
+    resolves to a disallowed address. Its message is always
+    WEBHOOK_URL_REFUSED."""
+
+    def __init__(self, reason: str = WEBHOOK_URL_REFUSED) -> None:
+        # The reason may name the host and its address: logged, never shown.
+        if reason != WEBHOOK_URL_REFUSED:
+            logger.warning("webhook_url.refused", reason=reason)
+        super().__init__(WEBHOOK_URL_REFUSED)
+
+
+# The only text a refused SMTP host ever shows (audit, 422, send result):
+# never the name's address, nor whether it didn't resolve or was refused.
+SMTP_HOST_REFUSED = (
+    "The SMTP server can't be used: its name doesn't resolve, or resolves to a loopback, "
+    "link-local, multicast, unspecified or reserved address"
+)
 
 
 class UnsafeSmtpHostError(ValueError):
     """Raised when the SMTP server's host can't be resolved or resolves to
-    an address the SMTP policy refuses."""
+    an address the SMTP policy refuses. Its message is always
+    SMTP_HOST_REFUSED; the reason is logged (smtp_host.refused)."""
+
+    def __init__(self, reason: str = SMTP_HOST_REFUSED) -> None:
+        if reason != SMTP_HOST_REFUSED:
+            logger.warning("smtp_host.refused", reason=reason)
+        super().__init__(SMTP_HOST_REFUSED)
 
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address

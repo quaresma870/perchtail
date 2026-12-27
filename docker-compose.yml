@@ -1,5 +1,9 @@
 services:
   perchtail:
+    # The published image of this version, or the one PERCHTAIL_IMAGE names
+    # in .env (a one-click upgrade writes it there, docs/updater.md).
+    # `docker compose build` builds this checkout instead.
+    image: ${PERCHTAIL_IMAGE:-ghcr.io/quaresma870/perchtail:1.1.0}
     build: .
     restart: unless-stopped
     # Longer than SHUTDOWN_TIMEOUT_SECONDS (20 s), so running background jobs

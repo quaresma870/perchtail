@@ -101,7 +101,7 @@ class RoleGrant(SQLModel, table=True):
     role: Role = Relationship(back_populates="grants")
 
 
-# --- Groups, a user's own grants and temporary access (#246, #247) ---------
+# --- Groups, a user's own grants and temporary access ---------
 #
 # A user's access is the union of what their role, each of their groups,
 # their own grants and each of their active temporary grants gives (see
@@ -243,12 +243,12 @@ class User(SQLModel, table=True):
     # IdP's claim.
     username: str = Field(unique=True, index=True)
     password_hash: str | None = None
-    # My profile (#243). Optional; set by the user (or an admin) for local
+    # My profile. Optional; set by the user (or an admin) for local
     # accounts, and from the IdP's claims on each sign-in for SSO accounts.
     # The email is stored lowercased and is unique (app/profile.py).
     display_name: str | None = None
     email: str | None = Field(default=None, unique=True, index=True)
-    # Display preferences that follow the user (#273, app/preferences.py):
+    # Display preferences that follow the user (app/preferences.py):
     # explorer sort order, connections list/tree view. Null = defaults.
     preferences: dict | None = Field(default=None, sa_column=Column(JSON))
     role_id: int = Field(foreign_key="role.id")
@@ -272,7 +272,7 @@ class User(SQLModel, table=True):
     # Set on admin-created local accounts;
     # cleared once the user picks their own password.
     must_change_password: bool = False
-    # When the local password was last set (#245), for the optional expiry
+    # When the local password was last set, for the optional expiry
     # under Settings -> Sign-in security. Null for SSO accounts.
     password_changed_at: datetime | None = None
     # Optional TOTP second factor for local accounts -- SSO accounts delegate
@@ -322,7 +322,7 @@ class MfaBackupCode(SQLModel, table=True):
 
 
 class PasswordHistory(SQLModel, table=True):
-    """A local account's previous password hashes (#245), kept only while
+    """A local account's previous password hashes, kept only while
     the "don't reuse the last N passwords" rule is on, and only as many as
     it needs (app/password_policy.py). argon2id hashes, never the
     passwords."""
@@ -336,7 +336,7 @@ class PasswordHistory(SQLModel, table=True):
 
 
 class PasswordResetToken(SQLModel, table=True):
-    """A pending password-reset link (#244, app/auth/password_reset.py).
+    """A pending password-reset link (app/auth/password_reset.py).
     Only the SHA-256 of the token is stored, never the token. It works once
     (the row is deleted when it's used, and when a new link is asked for),
     until expires_at, and only while the account's password hash and email
@@ -477,7 +477,7 @@ class AuditChainState(SQLModel, table=True):
     # up to a year after upgrade with nothing to show on the banner.
     status: str = "unknown"
     broken_row_id: int | None = None
-    # Known breaks from the #213 race (#217, see app.audit_integrity). The
+    # Known breaks from the pre-0.5.2 race (see app.audit_integrity). The
     # cutoff is the newest row written before upgrading to 0.5.3, set by
     # its migration: only rows up to it can be marked as known. The race
     # was fixed in 0.5.2, so a fork after it is never offered. Null on an
@@ -488,6 +488,18 @@ class AuditChainState(SQLModel, table=True):
     race_break_count: int = 0
     known_break_count: int = 0
     known_breaks_recorded_at: datetime | None = None
+    # The signed tip of the chain, outside the rows: the row_hash of the
+    # newest signed AuditLog row (or the purge anchor when every row has
+    # been purged), and an HMAC-SHA256 of it under the chain key
+    # (app.audit_hash_chain.compute_tip_mac). Moved to each new row in the
+    # same transaction and write lock as the audit write (chain_new_entry).
+    # It lets verification catch deletion of the most recent rows: the
+    # newest surviving row no longer matches the signed tip, and no one
+    # without the key can repoint it. Null only before the chain has
+    # started (backfilled at startup for an existing install, since a
+    # migration has no key).
+    tip_hash: str | None = None
+    tip_mac: str | None = None
 
 
 class AuditOutbox(SQLModel, table=True):

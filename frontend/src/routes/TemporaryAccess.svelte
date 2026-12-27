@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Settings -> Temporary access (#247): the temporary access that hasn't
+  // Settings -> Temporary access: the temporary access that hasn't
   // ended, within the reader's purview, soonest to end first, with Revoke;
   // and Grant temporary access while the feature is on. Needs manage_users.
   import { onMount } from 'svelte'

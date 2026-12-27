@@ -1,6 +1,6 @@
 # Code scanning with CodeQL, as a workflow of its own rather than GitHub's
 # default setup: default setup only analyses pull requests to main, so a
-# finding first showed up on the release PR (#259) instead of in the PR that
+# finding first showed up on the release PR instead of in the PR that
 # introduced it. This runs on every PR to dev and main, on pushes to both, and
 # weekly, with the security-extended query suite (more security queries than
 # the default suite, at the cost of some noise).
@@ -48,7 +48,7 @@ jobs:
           check-latest: true
           cache: false
 
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -59,6 +59,6 @@ jobs:
         working-directory: agent
         run: go build ./...
 
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}

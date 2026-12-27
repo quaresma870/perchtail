@@ -1,4 +1,4 @@
-"""WinRM sources behind a JEA endpoint (#169).
+"""WinRM sources behind a JEA endpoint.
 
 When a WinRM source names a PowerShell session configuration
 (Source.winrm_configuration), the connector speaks PSRP (pypsrp) to that
@@ -14,7 +14,11 @@ typed parameters -- no script text is ever sent:
 - Get-PerchTailRoots              the folders the role allows
 
 The role itself only accepts paths under the roots its administrator
-configured, and refuses junctions and links below them; the account needs
+configured, and refuses junctions and links below them, checking again on
+the handle of each file it opens that it is the path asked for
+(PERCHTAIL_LINK_TARGET otherwise, a LinkTargetHiddenError), and refuses a
+folder asked for as a file (PERCHTAIL_IS_A_DIRECTORY, a SourceNotAFileError);
+the account needs
 neither administrator rights nor a remote shell. Outputs are the same
 formats the WinRS connector already parses (collectors/winrm.py)."""
 
@@ -29,7 +33,12 @@ from pypsrp.wsman import WSMan
 
 from app import fetch_control
 from app.collectors import base as collector_base
-from app.collectors.base import DirEntry, PathOutsideBaseError
+from app.collectors.base import (
+    DirEntry,
+    LinkTargetHiddenError,
+    PathOutsideBaseError,
+    SourceNotAFileError,
+)
 from app.collectors.ranged import check_length, check_size
 from app.crypto import decrypt_credential
 from app.logging_config import get_logger
@@ -86,6 +95,26 @@ def _run[T](source: Source, operation: Callable[[RunspacePool], T]) -> T:
     return winrm.with_envelope_fallback(source, attempt)[0]
 
 
+def _gone(text: str) -> bool:
+    """.NET's messages for a file or folder that isn't there when it is
+    opened or measured."""
+    lowered = text.lower()
+    return "could not find file" in lowered or "could not find a part of the path" in lowered
+
+
+def _error_text(error: object) -> str:
+    """An ErrorRecord's message (its ToString), followed by its
+    FullyQualifiedErrorId and CategoryInfo reason when they are there: the
+    message alone doesn't name the exception's type (PathTooLongException),
+    which is the same in every language of Windows."""
+    parts = [str(error)]
+    for name in ("fq_error", "reason"):
+        value = getattr(error, name, None)
+        if isinstance(value, str) and value and value not in parts:
+            parts.append(value)
+    return " | ".join(parts)
+
+
 def _call(pool: RunspacePool, command: str, **parameters) -> str:
     """Runs one of the role's functions and returns its text output. A
     marker the role throws becomes the matching exception; any other error
@@ -96,18 +125,32 @@ def _call(pool: RunspacePool, command: str, **parameters) -> str:
         ps.add_parameter(name, value)
     output = ps.invoke()
     if ps.had_errors:
-        text = "; ".join(str(error) for error in ps.streams.error) or "PowerShell error"
+        text = "; ".join(_error_text(error) for error in ps.streams.error) or "PowerShell error"
+        if "PERCHTAIL_LINK_TARGET" in text:
+            # The file the role opened isn't the path it checked: a junction
+            # or link put in place meanwhile (Open-PerchTailFile).
+            raise LinkTargetHiddenError("the file opened is not the path asked for")
         if "PERCHTAIL_OUTSIDE_BASE" in text:
             raise PathOutsideBaseError("path outside the JEA role's roots")
         if "PERCHTAIL_NOT_A_DIRECTORY" in text:
             raise NotADirectoryError("not a directory")
+        if "PERCHTAIL_IS_A_DIRECTORY" in text:
+            # A folder asked for as a file: refused like a missing file,
+            # audited as not_a_file.
+            raise SourceNotAFileError("is a directory")
         if "PERCHTAIL_NOT_FOUND" in text:
+            raise FileNotFoundError("not found")
+        if _gone(text):
+            # The file went away between the role's check and its open
+            # (.NET's FileNotFoundException or DirectoryNotFoundException),
+            # or a role before 1.1.0 opened a folder: not found.
             raise FileNotFoundError("not found")
         raise RuntimeError(text)
     return "".join(str(item) for item in output if item is not None).strip()
 
 
 def list_directory(source: Source, rules: list[Rule], relative_path: str = "") -> list[DirEntry]:
+    collector_base.require_valid_windows_name(relative_path)
     from app.collectors import winrm
 
     path = winrm._remote_path(source, relative_path)
@@ -130,6 +173,7 @@ def list_drives(source: Source) -> list[str]:
 
 
 def fetch_file(source: Source, relative_path: str, destination: Path) -> None:
+    collector_base.require_valid_windows_name(relative_path)
     from app.collectors import winrm
 
     path = winrm._remote_path(source, relative_path)
@@ -152,7 +196,9 @@ def fetch_file(source: Source, relative_path: str, destination: Path) -> None:
                         "Read-PerchTailBlock",
                         Path=path,
                         Offset=written,
-                        Length=_CHUNK_BYTES,
+                        # Never past the size it had when it was opened:
+                        # what is written since is left to the Tail.
+                        Length=min(_CHUNK_BYTES, size - written),
                     )
                 )
                 if not block:
@@ -175,6 +221,7 @@ def fetch_file(source: Source, relative_path: str, destination: Path) -> None:
 def read_range(
     source: Source, relative_path: str, offset: int, length: int, head: int = 0
 ) -> collector_base.RangeRead:
+    collector_base.require_valid_windows_name(relative_path)
     from app.collectors import winrm
 
     path = winrm._remote_path(source, relative_path)
@@ -259,6 +306,7 @@ def open_ranged(source: Source, relative_path: str):
     size and once more with the smaller one when the server refuses it
     (winrm.with_envelope_fallback). The role checks the path on every call
     (its roots, no junction or link below them)."""
+    collector_base.require_valid_windows_name(relative_path)
     from app.collectors import winrm
 
     path = winrm._remote_path(source, relative_path)

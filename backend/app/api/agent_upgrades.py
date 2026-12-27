@@ -1,4 +1,4 @@
-"""Settings -> Agents (#319): the remote-upgrade policy and window, every
+"""Settings -> Agents: the remote-upgrade policy and window, every
 push agent with its version, policy and last attempt, and the actions --
 upgrade one agent, every outdated one, resume a suspended one. Only for users
 who can manage sources (the same create_source capability that edits them
@@ -43,6 +43,7 @@ from app.auth.models import Capability, GlobalCapability, User
 from app.auth.rbac import (
     SOURCE_NOT_FOUND,
     concealed,
+    not_found,
     record_access_denied,
     require_global_capability,
     source_in_reach,
@@ -360,6 +361,8 @@ def _agent_source(
     if source is None or source.is_system:
         if source is not None and user is not None and not user.role.is_super_admin:
             raise concealed(SOURCE_NOT_FOUND, reason="source_out_of_reach", user=user)
+        if source is None and user is not None:
+            raise not_found(SOURCE_NOT_FOUND, user=user)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=SOURCE_NOT_FOUND)
     if user is not None and not source_in_reach(session, user, source):
         raise concealed(SOURCE_NOT_FOUND, reason="source_out_of_reach", user=user)

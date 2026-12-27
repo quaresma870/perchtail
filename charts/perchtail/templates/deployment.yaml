@@ -94,6 +94,14 @@ spec:
             - name: {{ $name }}
               value: {{ $value | toString | quote }}
             {{- end }}
+            {{- if .Values.updater.url }}
+            # The updater's address and the file holding its token, never the
+            # token itself in the environment (docs/kubernetes.md).
+            - name: UPDATER_URL
+              value: {{ .Values.updater.url | quote }}
+            - name: UPDATER_TOKEN_FILE
+              value: /etc/perchtail/updater/{{ .Values.updater.existingSecretKey }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -129,6 +137,11 @@ spec:
               mountPath: /scratch
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.updater.url }}
+            - name: updater-token
+              mountPath: /etc/perchtail/updater
+              readOnly: true
+            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -143,6 +156,15 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: {{ .Values.tmp.sizeLimit }}
+        {{- if .Values.updater.url }}
+        - name: updater-token
+          secret:
+            secretName: {{ required "updater.existingSecret must name the Secret holding the updater's token when updater.url is set" .Values.updater.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.updater.existingSecretKey }}
+                path: {{ .Values.updater.existingSecretKey }}
+        {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

@@ -1,4 +1,4 @@
-// Redaction settings (#382, #249): what the screens for super admins show
+// Redaction settings: what the screens for super admins show
 // about the rules. The server decides and enforces everything; this only
 // describes it.
 

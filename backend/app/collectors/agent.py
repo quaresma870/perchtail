@@ -9,6 +9,7 @@ from app import fetch_control
 from app.agent_registry import (
     FEATURE_LINKS,
     FEATURE_REDACTION,
+    FEATURE_SIZE,
     AgentCommandError,
     get_agent_registry,
 )
@@ -67,10 +68,10 @@ FOLLOWS_LINKS = True
 # say where links lead (an agent older than FEATURE_LINKS).
 AGENT_UPDATE_REQUIRED = "agent_update_required"
 
-# Size of each fetch_chunk the agent sends (#205): about 1.4 MB once
+# Size of each fetch_chunk the agent sends: about 1.4 MB once
 # base64-encoded, well under uvicorn's 16 MiB WebSocket message limit.
 FETCH_CHUNK_BYTES = 1024 * 1024
-# The most entries one agent listing may carry (#347). An agent from 0.7 on
+# The most entries one agent listing may carry. An agent from 0.7 on
 # stops there, or earlier once the message nears 8 MiB, and says the
 # listing is truncated, so a huge folder stays well under the 16 MiB
 # WebSocket message limit instead of failing every time. Rules are applied
@@ -120,6 +121,99 @@ def _real_path(value) -> str | None:
     return None
 
 
+# --- Answers checked before use ---------------------------------------------
+#
+# Each answer from the agent is checked against what its command expects
+# before any of its fields is used: a field that is missing, of the wrong type
+# or not valid base64 is a SourceError (502, as the agent's other failures),
+# never an unexpected exception. The answers to the redacted commands are
+# checked further down (_verified, read_range_redacted, list_archive).
+
+
+def _invalid_answer(command: str, field: str) -> SourceError:
+    return SourceError(f"the agent sent an invalid {command} answer ({field})")
+
+
+def _answer(result, command: str) -> dict:
+    if not isinstance(result, dict):
+        raise _invalid_answer(command, "not an object")
+    return result
+
+
+def _base64_field(result: dict, command: str, field: str) -> bytes:
+    """`field` of the answer, a base64 string, decoded."""
+    value = result.get(field)
+    if not isinstance(value, str):
+        raise _invalid_answer(command, field)
+    try:
+        return base64.b64decode(value, validate=True)
+    except ValueError as exc:  # binascii.Error is a ValueError
+        raise _invalid_answer(command, field) from exc
+
+
+def _size_field(result: dict, command: str, field: str = "size") -> int:
+    """`field` of the answer, a byte count: an int, not negative."""
+    value = as_int(result.get(field))
+    if value is None or value < 0:
+        raise _invalid_answer(command, field)
+    return value
+
+
+def _list_answer(result) -> tuple[list[dict], bool]:
+    """A `list` answer's entries (each with a `name`, `is_dir` and `size` of
+    the right type) and whether the agent says it cut the listing. An agent
+    sends `entries` as null for an empty folder."""
+    result = _answer(result, "list")
+    raw_entries = result.get("entries")
+    if raw_entries is None:
+        raw_entries = []
+    if not isinstance(raw_entries, list):
+        raise _invalid_answer("list", "entries")
+    for raw in raw_entries[:AGENT_LIST_MAX_ENTRIES]:
+        if not isinstance(raw, dict):
+            raise _invalid_answer("list", "entry")
+        name = raw.get("name")
+        if not isinstance(name, str) or not name:
+            raise _invalid_answer("list", "name")
+        if not isinstance(raw.get("is_dir"), bool):
+            raise _invalid_answer("list", "is_dir")
+        _size_field(raw, "list")
+    return raw_entries, bool(result.get("truncated"))
+
+
+def _fetch_answer(result) -> bytes | None:
+    """The content of a `fetch` answer sent in one message (an agent older
+    than 0.5.3), or None when it was streamed (already in the sink)."""
+    result = _answer(result, "fetch")
+    streamed = result.get("streamed")
+    if streamed is not None and not isinstance(streamed, bool):
+        raise _invalid_answer("fetch", "streamed")
+    if streamed:
+        return None
+    return _base64_field(result, "fetch", "content_b64")
+
+
+def _read_range_answer(result) -> collector_base.RangeRead:
+    """A `read_range` answer: the file's size, its first bytes and the bytes
+    read from the offset."""
+    result = _answer(result, "read_range")
+    size = _size_field(result, "read_range")
+    head = _base64_field(result, "read_range", "head_b64")
+    data = _base64_field(result, "read_range", "data_b64")
+    return collector_base.RangeRead(size, head, data)
+
+
+def _require_valid_name(source: Source, relative_path: str) -> None:
+    """Refuses, before the agent is asked, a name Windows can't accept
+    (collectors.base.require_valid_windows_name, as SMB and WinRM do) when
+    the agent reported running on Windows: an agent before 1.1.0 answers a
+    device name as a link out of the base path and a name too long with an
+    error of its own. Any other agent, or one that never said its system, is
+    asked as before."""
+    if source.agent_os == "windows":
+        collector_base.require_valid_windows_name(relative_path)
+
+
 def _following_links(source: Source, relative_path: str, target_check: TargetCheck, send):
     """Sends a content command through `send(expect_real)`, first expecting
     `relative_path` itself. When the agent answers that the path really is
@@ -136,6 +230,7 @@ def _following_links(source: Source, relative_path: str, target_check: TargetChe
     `real`); an agent older than that code only says so once it was asked
     for where the path really is, so that is `attempt`."""
     require_links(source)
+    _require_valid_name(source, relative_path)
     attempt = relative_path
     for _ in range(2):
         try:
@@ -180,7 +275,7 @@ def list_directory(source: Source, rules: list[Rule], relative_path: str = "") -
     through a connection the agent dialed out to establish rather than one
     this app dials directly.
 
-    The listing is cut at AGENT_LIST_MAX_ENTRIES entries (#347), here too
+    The listing is cut at AGENT_LIST_MAX_ENTRIES entries, here too
     in case an older agent sent more: a DirListing with `truncated` set.
 
     From an agent that says where links lead (FEATURE_LINKS), as for local
@@ -188,14 +283,15 @@ def list_directory(source: Source, rules: list[Rule], relative_path: str = "") -
     (`real_dir`), and an entry a link leads elsewhere is listed only when
     the rules show its own path and its target too (`target`). An entry
     whose target isn't a path the rules can be checked on is left out."""
+    _require_valid_name(source, relative_path)
     links = FEATURE_LINKS in get_agent_registry().features(source.id)
     result = get_agent_registry().send_command_sync(
         source.id, "list", path=relative_path, max_entries=AGENT_LIST_MAX_ENTRIES
     )
+    raw_entries, truncated = _list_answer(result)
     case_insensitive = rules_case_insensitive(source)
-    raw_entries = result.get("entries") or []
     entries = DirListing()
-    entries.truncated = bool(result.get("truncated")) or len(raw_entries) > AGENT_LIST_MAX_ENTRIES
+    entries.truncated = truncated or len(raw_entries) > AGENT_LIST_MAX_ENTRIES
     if links and "real_dir" in result:
         real_dir = result.get("real_dir")
         if not (
@@ -226,7 +322,7 @@ def list_directory(source: Source, rules: list[Rule], relative_path: str = "") -
             )
         if not visible:
             continue
-        # mtime_ms (#273): agents from 0.6 on; None from older ones.
+        # mtime_ms: agents from 0.6 on; None from older ones.
         mtime_ms = raw.get("mtime_ms")
         entries.append(
             DirEntry(
@@ -251,14 +347,21 @@ def fetch_file(
     efficiency out of what's still just a log-file viewer).
 
     The file comes in chunks of FETCH_CHUNK_BYTES, each written to
-    `destination` as it arrives (#205), so neither side holds the whole
+    `destination` as it arrives, so neither side holds the whole
     file in memory, and a large file stays under the WebSocket message
     limit. An agent older than 0.5.3 ignores `chunk_size` and sends the
     whole file in one message, handled as before.
 
     Through a link, only when `target_check` allows where it leads
-    (_following_links)."""
+    (_following_links). An agent that announced FEATURE_SIZE says the file's
+    size before its first chunk, which becomes the /open's expected size, as
+    the other connectors' stat does (app/fetch_control.py)."""
     limit = collector_base.max_fetch_bytes()
+    on_size = (
+        fetch_control.expecting()
+        if FEATURE_SIZE in get_agent_registry().features(source.id)
+        else None
+    )
 
     def send(expect_real: str) -> dict:
         with destination.open("wb") as sink:
@@ -272,6 +375,7 @@ def fetch_file(
                 sink=fetch_control.counting(sink),
                 limit=limit,
                 require_feature=FEATURE_LINKS,
+                on_size=on_size,
             )
 
     try:
@@ -282,10 +386,13 @@ def fetch_file(
         if isinstance(exc, AgentCommandError) and exc.code == "too_large":
             raise collector_base.too_large(exc.size or limit + 1, limit) from exc
         raise
-    if result.get("streamed"):
+    try:
+        content = _fetch_answer(result)
+    except SourceError:
+        destination.unlink(missing_ok=True)
+        raise
+    if content is None:
         return
-
-    content = base64.b64decode(result["content_b64"])
     if len(content) > limit:
         destination.unlink(missing_ok=True)
         raise collector_base.too_large(len(content), limit)
@@ -312,7 +419,7 @@ def read_range(
     *,
     target_check: TargetCheck = None,
 ) -> collector_base.RangeRead:
-    """Incremental follow (#254): the agent reads the file's first `head`
+    """Incremental follow: the agent reads the file's first `head`
     bytes and up to `length` bytes from `offset` off its own disk, and
     answers with the file's size. Every agent that is asked knows the
     command: it was added in 0.6, and an agent without links/1 (older than
@@ -331,25 +438,24 @@ def read_range(
             require_feature=FEATURE_LINKS,
         )
 
-    result = _following_links(source, relative_path, target_check, send)
-    head_bytes = base64.b64decode(result.get("head_b64") or "")
-    data = base64.b64decode(result.get("data_b64") or "")
+    answer = _read_range_answer(_following_links(source, relative_path, target_check, send))
     if (
-        len(data) > collector_base.RANGE_MAX_BYTES
-        or len(head_bytes) > collector_base.RANGE_MAX_HEAD_BYTES
+        len(answer.data) > collector_base.RANGE_MAX_BYTES
+        or len(answer.head) > collector_base.RANGE_MAX_HEAD_BYTES
     ):
         raise collector_base.SourceError("the agent sent more than it was asked for")
-    return collector_base.RangeRead(int(result.get("size", 0)), head_bytes, data)
+    return answer
 
 
-# --- Redaction on the host (#382, #249) --------------------------------------
+# --- Redaction on the host --------------------------------------
 #
 # An agent that announced FEATURE_REDACTION gets the source's redaction rules
 # in a `redact` block with every command that returns content, redacts on its
 # host, and lists and extracts archives and .gz files itself, so the original
 # never leaves the host. Its answers are checked before anything is used: a
 # content answer must say it was redacted, with the digest of the rules sent
-# (fail closed: anything else is discarded and nothing is served). Commands
+# and the version of the redaction engine that ran, ENGINE_VERSION (fail
+# closed: anything else is discarded and nothing is served). Commands
 # are only ever sent to a connection that announced the feature.
 
 # Redacted, content can be longer than the original (a short value becomes a
@@ -411,6 +517,20 @@ def _unverified(detail: str) -> AgentRedactionError:
     return AgentRedactionError(
         f"the agent's answer isn't redacted as asked: {detail}", code="unverified"
     )
+
+
+def _require_redacted(result: dict, block: dict) -> None:
+    """Refuses an answer that doesn't prove its content was redacted with the
+    block's rules by this server's engine: `redacted` true, the digest of the
+    rules sent, and the engine version that ran, which must be ENGINE_VERSION
+    (an agent that leaves it out, an older one, or runs another engine is
+    refused, never served as redacted)."""
+    if result.get("redacted") is not True or result.get("digest") != block["digest"]:
+        raise _unverified("no redaction with the rules sent")
+    engine = result.get("engine")
+    # `type is int`: JSON true would compare equal to 1.
+    if type(engine) is not int or engine != ENGINE_VERSION:
+        raise _unverified("not redacted by this redaction engine")
 
 
 def redaction_block(source_id: int, rules: list[dict], output_encoding: str) -> dict:
@@ -495,8 +615,7 @@ def _counts(value) -> dict[str, int]:
 def _verified(result: dict, block: dict) -> RedactedFetch:
     """The redaction a streamed fetch's closing message reports, once it
     proves the content was redacted with the block's rules."""
-    if result.get("redacted") is not True or result.get("digest") != block["digest"]:
-        raise _unverified("no redaction with the rules sent")
+    _require_redacted(result, block)
     if result.get("streamed") is not True:
         raise _unverified("not streamed")
     size = as_int(result.get("size"))
@@ -772,8 +891,7 @@ def read_range_redacted(
         result = _following_links(source, relative_path, target_check, send)
     except AgentCommandError as exc:
         _raise_command_error(exc, expanding=False)
-    if result.get("redacted") is not True or result.get("digest") != block["digest"]:
-        raise _unverified("no redaction with the rules sent")
+    _require_redacted(result, block)
     if result.get("head_b64"):
         raise _unverified("the start of the file was sent")
     try:

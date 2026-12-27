@@ -37,7 +37,7 @@ export function findWhitespaceRuns(lineText: string): WhitespaceRun[] {
  * line up with CodeMirror's own for the LF/CRLF files this tool actually
  * sees). Returns the set of 1-indexed line numbers that end in `\r` --
  * how the "show all characters" toggle flags CRLF lines, relevant given
- * this tool spans both Linux and Windows sources (CLAUDE.md). */
+ * this tool spans both Linux and Windows sources. */
 export function findCrlfLineNumbers(content: string): Set<number> {
   const result = new Set<number>()
   content.split('\n').forEach((raw, index) => {

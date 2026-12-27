@@ -1,5 +1,8 @@
+import asyncio
+import errno
 import gzip
 import hashlib
+import inspect
 import io
 import os
 import shutil
@@ -17,6 +20,7 @@ from typing import Annotated, BinaryIO, Literal, NamedTuple
 from urllib.parse import quote
 
 import anyio
+from anyio.lowlevel import RunVar
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, StringConstraints
@@ -25,7 +29,11 @@ from starlette.types import Receive, Scope, Send
 
 from app import fetch_control, request_context, source_roots, system_settings
 from app.agent_registry import get_agent_registry
-from app.api.auth import get_current_active_user
+from app.api.auth import (
+    get_current_active_user,
+    get_current_user_setting_up_mfa,
+    session_cookie,
+)
 from app.api.errors import PathNotFound
 from app.api.routing import ReleasingRoute
 from app.archives import (
@@ -51,6 +59,12 @@ from app.archives import (
 from app.audit import record_audit_event
 from app.auth.models import Capability, User
 from app.auth.rbac import require_capability
+from app.auth.sessions import (
+    active_user,
+    get_user_of_running_session,
+    hash_token,
+    use_running_session,
+)
 from app.collectors import local as local_collector
 from app.collectors.agent import (
     AGENT_UPDATE_REQUIRED,
@@ -60,17 +74,24 @@ from app.collectors.agent import (
     require_links,
 )
 from app.collectors.base import (
+    CHANGED_DURING_READ,
+    INVALID_NAME,
     LINK_TARGET_HIDDEN,
     NOT_A_FILE,
+    PATH_TOO_LONG,
     RANGE_MAX_BYTES,
     DirEntry,
     FetchTooLargeError,
+    PathChangedDuringReadError,
     PathOutsideBaseError,
+    SizeBoundReader,
     SourceArchiveUnreadableError,
     SourceError,
+    SourceInvalidNameError,
     SourceMemberUnreadableError,
     SourceNotAFileError,
     SourceNotFoundError,
+    SourcePathTooLongError,
     SourcePermissionError,
     SourceUnreachableError,
     is_truncated,
@@ -100,12 +121,14 @@ from app.redaction import (
     marker,
     redact_stream,
     redact_window,
+    rules_digest,
 )
 from app.redaction_rules import effective_redaction_rules, engine_rules
 from app.rules import (
     is_dir_visible,
     is_entry_visible,
     is_explicitly_excluded,
+    is_safe_archive_name,
     is_safe_relative_path,
     is_safe_windows_relative_path,
     is_visible,
@@ -174,7 +197,7 @@ class BrowseEntry(BaseModel):
     is_dir: bool
     size: int
     is_archive: bool
-    # Last modification, seconds since the epoch (#273); null when the
+    # Last modification, seconds since the epoch; null when the
     # source doesn't say.
     mtime: float | None = None
 
@@ -304,8 +327,25 @@ WHOLE_ARCHIVE_REFUSED_MESSAGE = (
 )
 WHOLE_ARCHIVE_REFUSED_ERROR_CODE = "archive_not_downloadable_whole"
 _SKIPPED_REASON = "can't be included whole; open or download its files one by one"
+# What SKIPPED.txt says of a file a folder ZIP couldn't read.
+_UNREADABLE_FILE_TEXT = "couldn't be read"
 # The reasons recorded in the audit log, which only view_audit_log can read.
 _AUDIT_REFUSAL_REASON = "archive_hidden_members"
+# A folder ZIP left out a file before reading it: its name isn't safe as an
+# entry name on every system (app.rules.is_safe_archive_name).
+_AUDIT_UNSAFE_NAME_REASON = "unsafe_name"
+# A folder ZIP left out a file the rules no longer show when its turn came;
+# SKIPPED.txt only says it couldn't be read.
+_AUDIT_HIDDEN_SINCE_REASON = "hidden_by_rules"
+# A folder ZIP ended before this file: the request it answers would be
+# refused by then (_folder_zip_recheck).
+_AUDIT_ACCESS_ENDED_REASON = "access_ended"
+# A folder ZIP ended before this file: the redaction rules its files are sent
+# with aren't those of the source any more.
+_AUDIT_REDACTION_CHANGED_REASON = "redaction_rules_changed"
+# A folder ZIP ended before this file: the source isn't reached the way it was
+# when the ZIP started (_SOURCE_CONNECTION_FIELDS).
+_AUDIT_SOURCE_CHANGED_REASON = "source_changed"
 # Redaction is on and a whole archive would carry its members unredacted.
 _AUDIT_REDACTION_ARCHIVE_REASON = "redaction_whole_archive"
 # Redaction is on and the content is in an encoding it can't redact (UTF-32).
@@ -693,7 +733,7 @@ def _materialize(
     return filename
 
 
-# Listings are capped (#347): at most `listing_max_entries` (a System
+# Listings are capped: at most `listing_max_entries` (a System
 # setting) entries come back, folders first, then by name; these headers
 # say when there were more.
 TRUNCATED_HEADER = "X-Listing-Truncated"
@@ -745,7 +785,7 @@ def _archive_flat_entries(
     source: Source, archive_path: str, members: list[ArchiveMember], rules: list[Rule]
 ) -> list[BrowseEntry]:
     """Every rule-visible member of an archive, folders included (named or
-    implied by a deeper member), as one flat list (#347): the explorer
+    implied by a deeper member), as one flat list: the explorer
     builds the tree from it and keeps it for the open tab instead of
     fetching the archive again for every folder clicked inside it. Same
     rule filtering as the folder-by-folder listing."""
@@ -793,19 +833,19 @@ def browse(
     response: Response,
     source: Source = Depends(readable_source(Capability.view)),
     path: str = "",
-    # Set by the explorer's refresh (#272): re-listing a source the user
+    # Set by the explorer's refresh: re-listing a source the user
     # already has open isn't opening it again, so it isn't audited.
     refresh: bool = False,
-    # For an archive (#347): every member at once, as a flat list, instead
+    # For an archive: every member at once, as a flat list, instead
     # of one folder inside it.
     all_members: bool = Query(default=False, alias="all"),
     user: User = Depends(get_current_active_user),
     session: Session = Depends(get_session),
 ) -> list[BrowseEntry]:
     """A folder's entries, or an archive's members, live and through the
-    rules. Capped at the `listing_max_entries` System setting (#347): the
+    rules. Capped at the `listing_max_entries` System setting: the
     X-Listing-Truncated header says when there were more. Takes a
-    connector slot (#344): 503 with Retry-After when none is free."""
+    connector slot: 503 with Retry-After when none is free."""
     _require_safe_path(source, path)
     limit = _listing_max_entries(session)
     audit_listing = (
@@ -884,7 +924,7 @@ def _browse(
         try:
             if _lists_on_agent(source):
                 # The agent lists the archive itself, so the archive never
-                # leaves the host only to be listed (#382, #249).
+                # leaves the host only to be listed.
                 with _agent_unreadable(source, archive_path, None):
                     members, listing_cut = connector.call(
                         "list_archive", source, archive_path, rules=rules
@@ -973,7 +1013,7 @@ def _browse(
         ],
         limit,
     )
-    # The source may have cut the listing itself (an agent, #347).
+    # The source may have cut the listing itself (an agent).
     return listed, *_cut(capped, is_truncated(entries), "source")
 
 
@@ -983,19 +1023,24 @@ def redaction_rules_for(session: Session, source: Source) -> CompiledRules | Non
     app.redaction_rules.redaction_applies). The same for every user, super
     admins included. A stored rule the engine can't run fails the request
     rather than letting the content out unredacted."""
-    if not system_settings.get_bool(session, "redaction_enabled"):
-        return None
-    rules = effective_redaction_rules(session, source.id)
-    if not rules:
+    rules = _applied_redaction_rules(session, source.id)
+    if rules is None:
         return None
     try:
-        return compile_rules(engine_rules(rules))
+        return compile_rules(rules)
     except RedactionRuleError as exc:
         logger.error("redaction.rules_invalid", source_id=source.id, error=str(exc))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="The redaction rules can't be applied. An administrator needs to check them.",
         ) from exc
+
+
+def _applied_redaction_rules(session: Session, source_id: int) -> list[dict] | None:
+    """The rules redaction_rules_for compiles, in the engine's format."""
+    if not system_settings.get_bool(session, "redaction_enabled"):
+        return None
+    return engine_rules(effective_redaction_rules(session, source_id)) or None
 
 
 # Where redaction ran, as the audit log says it (metadata.redaction_at).
@@ -1007,7 +1052,7 @@ def agent_redaction_rules(session: Session, source: Source) -> list[dict] | None
     """For content redaction applies to: the rules to send the source's
     agent, in its `redact` block, when the agent redacts on its host (it
     announced redaction/1 on this connection), so the original never leaves
-    the host (#382, #249). None when the content is redacted on the server:
+    the host. None when the content is redacted on the server:
     a source that isn't an agent, or an agent that can't redact on the host
     (an older one), which falls back to the server, logged once per
     connection. An agent whose files can't be read at all (require_links)
@@ -1104,17 +1149,35 @@ class _Resolved(NamedTuple):
     filename: str
     scratch_key: str | None
     redacted: RedactedRead | None = None
+    # A local plain file served in place: the file opened and checked by the
+    # connector (local.open_file), which is what is served, never `path`.
+    # Whoever takes the _Resolved closes it, or hands it to the response.
+    file: BinaryIO | None = None
 
 
-def _redact_file(original: Path, destination: Path, rules: CompiledRules, final: bool):
+@contextmanager
+def _reading(original: Path | BinaryIO) -> Iterator[BinaryIO]:
+    """`original` to read from: a path opened for the block, or a file
+    already open (a local file read in place), left open."""
+    if isinstance(original, Path):
+        with original.open("rb") as opened:
+            yield opened
+    else:
+        yield original
+
+
+def _redact_file(original: Path | BinaryIO, destination: Path, rules: CompiledRules, final: bool):
     """Redacts `original` into `destination`, in the encoding detect_encoding
     finds in its first bytes, for the viewer (UTF-8 out). For an /open with
     progress (app/fetch_control.py), the phase becomes `redacting`, and a
-    Cancel stops the redaction between two reads."""
+    Cancel stops the redaction between two reads. A local file read in
+    place (already open) is read up to the size it had when it was opened:
+    what is written to it since is left to the Tail."""
     control = fetch_control.redacting()
-    with original.open("rb") as opened:
+    with _reading(original) as opened:
+        size = os.fstat(opened.fileno()).st_size
         src = opened if control is None else fetch_control.CancellableReader(opened, control)
-        head = src.read(HEAD_BYTES)
+        head = src.read(min(HEAD_BYTES, size))
         if unsupported_compressed_format(head):
             raise RedactionFormatRefused()
         try:
@@ -1123,7 +1186,9 @@ def _redact_file(original: Path, destination: Path, rules: CompiledRules, final:
             raise RedactionEncodingRefused() from exc
         src.seek(0)
         with destination.open("wb") as dst:
-            result = redact_stream(src, dst, rules, final=final, source_encoding=encoding)
+            result = redact_stream(
+                SizeBoundReader(src, size), dst, rules, final=final, source_encoding=encoding
+            )
     return RedactedRead(
         result.counts,
         result.source_offset,
@@ -1179,9 +1244,10 @@ def _resolve_redacted(
         fetched = destination.with_name(f"{destination.name}.source")
         plain = destination.with_name(f"{destination.name}.plain")
         in_place = source.protocol == Protocol.local and not complete
+        original: Path | BinaryIO | None = None
         try:
             if in_place:
-                original = _local_plain_path(source, path, rules)
+                original = _open_local_plain(source, path, rules)
                 served_filename = filename
             else:
                 served_filename = _materialize(source, path, member, rules, fetched)
@@ -1193,8 +1259,7 @@ def _resolve_redacted(
                     fetched.unlink()
                     original = plain
                     served_filename = served_filename[: -len(".gz")]
-            with _local_file_gone(path, in_place):
-                redacted = _redact_file(original, destination, redaction, final=complete)
+            redacted = _redact_file(original, destination, redaction, final=complete)
         except FetchTooLargeError as exc:
             _drop_scratch(key)
             raise _fetch_too_large(exc) from exc
@@ -1202,6 +1267,8 @@ def _resolve_redacted(
             _drop_scratch(key)
             raise
         finally:
+            if in_place and original is not None and not isinstance(original, Path):
+                original.close()
             fetched.unlink(missing_ok=True)
             plain.unlink(missing_ok=True)
     return _Resolved(destination, served_filename, key, redacted)
@@ -1216,7 +1283,7 @@ def _resolve_on_agent(
     agent_rules: list[dict],
     rules: list[Rule],
 ) -> _Resolved:
-    """_resolve_redacted when the agent redacts on its host (#382, #249):
+    """_resolve_redacted when the agent redacts on its host:
     it reads the file, the archive member or the .gz file (decompressed)
     and sends only what it redacted, straight into scratch, so the original
     never reaches the server. A plain file's unfinished last line comes as
@@ -1283,39 +1350,34 @@ def _decompress_gzip_member(compressed: Path, destination: Path) -> None:
         raise RedactionUnreadableRefused() from exc
 
 
-def _local_plain_path(source: Source, path: str, rules: list[Rule]) -> Path:
-    """A local file served in place, followed through a link only when the
-    rules show where it leads (collectors.base.require_target). A folder, or
-    a link to one, is refused (collectors.base.refuse_directory). A file
-    that isn't there answers as on every other connector
-    (SourceNotFoundError, 404), once the rules allowed the path and where
-    it leads; one gone before it is read, through _local_file_gone."""
+def _open_local_plain(source: Source, path: str, rules: list[Rule]) -> BinaryIO:
+    """A local file served in place, opened and checked by the connector
+    (local.open_file): followed through a link only when the rules show
+    where it leads (collectors.base.require_target), a folder or a link to
+    one refused (collectors.base.refuse_directory), and the descriptor
+    checked to be the file the rules were checked on, so a path swapped
+    for a link meanwhile is refused as a link to a hidden target. What is
+    served is read from this open file, never from the path. A file that
+    isn't there answers as on every other connector (SourceNotFoundError,
+    404), once the rules allowed the path and where it leads; a path the
+    file system can't accept answers the same 404, as SourcePathTooLongError
+    when it is too long and SourceInvalidNameError for a link that loops.
+    The caller closes it, or hands it to the response."""
     _require_local_source_allowed(source)
-    if source_roots.is_multi_root(source):
-        rooted, inner = source_roots.split(source, path)
-        label = path.partition("/")[0]
-        resolved = local_collector.resolve_file(
-            rooted, inner, target_check_for(source, rules, label)
-        )
-    else:
-        resolved = local_collector.resolve_file(source, path, target_check_for(source, rules))
-    if not resolved.exists():
-        raise SourceNotFoundError(path)
-    return resolved
-
-
-@contextmanager
-def _local_file_gone(path: str, in_place: bool = True) -> Iterator[None]:
-    """A local file served in place (_local_plain_path) that is gone by the
-    time it is read answers as one that isn't there (SourceNotFoundError,
-    404), never 500. With `in_place` false (the content is in scratch), the
-    error goes out as it is."""
     try:
-        yield
+        if source_roots.is_multi_root(source):
+            rooted, inner = source_roots.split(source, path)
+            label = path.partition("/")[0]
+            return local_collector.open_file(rooted, inner, target_check_for(source, rules, label))
+        return local_collector.open_file(source, path, target_check_for(source, rules))
     except FileNotFoundError as exc:
-        if not in_place:
-            raise
         raise SourceNotFoundError(path) from exc
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            raise SourcePathTooLongError(path) from exc
+        if exc.errno == errno.ELOOP:
+            raise SourceInvalidNameError(path) from exc
+        raise
 
 
 def _resolve_content(
@@ -1340,10 +1402,10 @@ def _resolve_content(
     protocols always; local .gz/archive-member, since those produce derived
     bytes that must live somewhere) goes through the scratch store.
 
-    A fetch takes a connector slot while it runs (#344, 503 when none is
+    A fetch takes a connector slot while it runs (503 when none is
     free; a download, `bulk`, never the last one of the source or the last
-    global one) and is refused up front (507) when scratch or its disk is full
-    (#345). A returned scratch entry is busy (ScratchStore.acquire), so
+    global one) and is refused up front (507) when scratch or its disk is full.
+    A returned scratch entry is busy (ScratchStore.acquire), so
     neither the idle sweep nor the size guard deletes it while it is being
     fetched and served: the caller calls end_busy once the response is over
     or fails."""
@@ -1361,11 +1423,16 @@ def _resolve_content(
     )
 
     if not needs_scratch:
-        resolved = _local_plain_path(source, path, rules)
-        if is_archive(filename):
-            with _local_file_gone(path):
-                _require_whole_archive_allowed(source, path, resolved, rules)
-        return _Resolved(resolved, filename, None)
+        opened = _open_local_plain(source, path, rules)
+        try:
+            if is_archive(filename):
+                with local_collector.readable_path(opened) as readable:
+                    _require_whole_archive_allowed(source, path, readable, rules)
+        except BaseException:
+            opened.close()
+            raise
+        # `path` is only the response's nominal path: `file` is what is sent.
+        return _Resolved(Path(path), filename, None, file=opened)
 
     store = get_scratch_store()
     with get_limiter().connector(limits, source.id, bulk=bulk):
@@ -1394,7 +1461,13 @@ def _drop_scratch(key: str) -> None:
 
 # Reads refused before any content was served, audited by the endpoints that
 # serve content with the reason _refused_read_reason gives.
-_REFUSED_READS = (PathOutsideBaseError, AgentUpdateRequiredError, SourceNotAFileError)
+_REFUSED_READS = (
+    PathOutsideBaseError,
+    AgentUpdateRequiredError,
+    SourceNotAFileError,
+    SourcePathTooLongError,
+    SourceInvalidNameError,
+)
 
 
 def _refused_read_reason(exc: BaseException) -> str:
@@ -1402,6 +1475,12 @@ def _refused_read_reason(exc: BaseException) -> str:
         return AGENT_UPDATE_REQUIRED
     if isinstance(exc, SourceNotAFileError):
         return NOT_A_FILE
+    if isinstance(exc, SourcePathTooLongError):
+        return PATH_TOO_LONG
+    if isinstance(exc, PathChangedDuringReadError):
+        return CHANGED_DURING_READ
+    if isinstance(exc, SourceInvalidNameError):
+        return INVALID_NAME
     return LINK_TARGET_HIDDEN
 
 
@@ -1545,7 +1624,7 @@ class _FinishingMixin:
     """Runs `on_finish` once the response is over, whichever way: sent in
     full, cut short by a client that went away, or cancelled. A background
     task isn't enough: it's skipped when the client disconnects, and a slot
-    (#344) or a scratch file held by then would never be released."""
+    or a scratch file held by then would never be released."""
 
     _on_finish: Callable[[], None]
 
@@ -1563,13 +1642,16 @@ class _SnapshotFileResponse(FileResponse):
     while it's being sent would otherwise be read to its new end, more than
     the Content-Length, and the server aborts the response half way.
 
-    The file is opened when the response is made and sent from that open
-    file: one deleted afterwards (a log rotated away) is still sent whole,
-    and one already gone raises FileNotFoundError there, where the endpoint
-    can still answer 404 (_local_file_gone) instead of failing half way."""
+    It is sent from an open file: one deleted afterwards (a log rotated
+    away) is still sent whole. With `file` (a local file opened and checked
+    by the connector, _open_local_plain, so one gone before that already
+    answered 404), that open file is sent and `path` isn't opened;
+    otherwise `path` (a scratch copy) is opened when the response is made.
+    The response closes it either way."""
 
-    def __init__(self, path: Path, **kwargs):
-        file = open(path, "rb")  # noqa: SIM115 - closed once the response is over
+    def __init__(self, path: Path, *, file: BinaryIO | None = None, **kwargs):
+        if file is None:
+            file = open(path, "rb")  # noqa: SIM115 - closed once the response is over
         try:
             stat_result = os.fstat(file.fileno())
             super().__init__(path, stat_result=stat_result, **kwargs)
@@ -1617,10 +1699,88 @@ class _FinishingFileResponse(_FinishingMixin, _SnapshotFileResponse):
         self._on_finish = on_finish
 
 
+# How many streamed downloads cut short have their generator closed at once.
+# Their threads are apart from the ones endpoints and dependencies run on
+# (anyio's default limiter), so clean-ups waiting for the database never leave
+# a request without one.
+_MAX_CLEANUPS = 2
+# One limiter per event loop, which is what a CapacityLimiter belongs to.
+_cleanup_limiter_var: RunVar[anyio.CapacityLimiter] = RunVar("_cleanup_limiter_var")
+# The clean-ups not over yet: the event loop itself only keeps weak
+# references to its tasks.
+_cleanups: set[asyncio.Task[None]] = set()
+
+
+def _cleanup_limiter() -> anyio.CapacityLimiter:
+    try:
+        return _cleanup_limiter_var.get()
+    except LookupError:
+        limiter = anyio.CapacityLimiter(_MAX_CLEANUPS)
+        _cleanup_limiter_var.set(limiter)
+        return limiter
+
+
 class _FinishingStreamingResponse(_FinishingMixin, StreamingResponse):
-    def __init__(self, *args, on_finish: Callable[[], None], **kwargs):
-        super().__init__(*args, **kwargs)
+    """`on_finish` runs on the event loop, so it only does what never waits
+    (releasing the connector slot). What may wait for the disk or the
+    database runs next, even when `on_finish` fails, in worker threads, so
+    the server goes on answering meanwhile, in two steps:
+
+    1. `scratch`, the download's scratch folder, is deleted, at once.
+    2. Only when `stream` isn't over (the download was cut short), `cleanup`
+       closes it, which can write audit entries: at most _MAX_CLEANUPS at
+       once, the others waiting for their turn. It runs even when the first
+       step fails or is cancelled.
+
+    Both run in a task of their own, which the response waits for:
+    cancelling the response, even more than once, neither skips them nor
+    cuts them short. `transfer`, the user's transfer slot, is released only
+    when that task is over, however it ends, so a user who keeps cutting
+    downloads never has more clean-ups pending than transfers allowed, and a
+    download sent whole never waits for the clean-ups of others."""
+
+    def __init__(
+        self,
+        stream: Iterator[bytes],
+        *,
+        scratch: Path,
+        cleanup: Callable[[], None],
+        transfer: Slot,
+        on_finish: Callable[[], None] = lambda: None,
+        **kwargs,
+    ):
+        super().__init__(stream, **kwargs)
         self._on_finish = on_finish
+        self._stream = stream
+        self._scratch = scratch
+        self._cleanup = cleanup
+        self._transfer = transfer
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            cleaning = asyncio.create_task(self._clean_up())
+            _cleanups.add(cleaning)
+            # A callback, not a `finally` in the task: it runs even when the
+            # task is cancelled before it starts.
+            cleaning.add_done_callback(self._cleaned_up)
+            with anyio.CancelScope(shield=True):
+                await asyncio.shield(cleaning)
+
+    async def _clean_up(self) -> None:
+        try:
+            await anyio.to_thread.run_sync(self._delete_scratch)
+        finally:
+            if inspect.getgeneratorstate(self._stream) != inspect.GEN_CLOSED:
+                await anyio.to_thread.run_sync(self._cleanup, limiter=_cleanup_limiter())
+
+    def _delete_scratch(self) -> None:
+        shutil.rmtree(self._scratch, ignore_errors=True)
+
+    def _cleaned_up(self, cleaning: asyncio.Task[None]) -> None:
+        _cleanups.discard(cleaning)
+        self._transfer.release()
 
 
 @router.get("/open")
@@ -1641,7 +1801,7 @@ def open_file(
     read a whole file; `download` gates bulk export (/download, the folder
     ZIP). Every open is audited so reads are as traceable as downloads.
 
-    When redaction applies to the source (#382, #249), the content is
+    When redaction applies to the source, the content is
     redacted on the server before it is stored in scratch or sent, for
     every user, and the redaction headers (_redaction_headers) say so; the
     viewer then follows from X-Source-Offset, not from the length of what
@@ -1659,7 +1819,7 @@ def open_file(
     # The read may take as long as the source does: not on a connection.
     end_transaction(session)
     with fetch_control.controlling(user.id, source.id, request_id):
-        served_path, filename, key, redacted = _resolve_content_audited(
+        served_path, filename, key, redacted, in_place = _resolve_content_audited(
             source,
             path,
             member,
@@ -1695,18 +1855,25 @@ def open_file(
                     if redacted.head_hash is not None
                     else _head_hash(source.id, redacted.head, redacted.source_offset)
                 )
+        elif followable and in_place is not None:
+            # What the first Follow poll compares against, so a file
+            # rotated between this open and that poll is caught too. Read
+            # from the file served in place itself, without moving it.
+            fd = in_place.fileno()
+            size = os.fstat(fd).st_size
+            headers["X-Follow-Head"] = _head_hash(
+                source.id, os.pread(fd, min(FOLLOW_HEAD_BYTES, size), 0), size
+            )
         elif followable:
-            # What the first Follow poll compares against (#254), so a file
-            # rotated between this open and that poll is caught too.
-            with _local_file_gone(path, key is None):
-                size = served_path.stat().st_size
-                with served_path.open("rb") as served:
-                    headers["X-Follow-Head"] = _head_hash(
-                        source.id, served.read(FOLLOW_HEAD_BYTES), size
-                    )
+            # The same, from the scratch copy.
+            size = served_path.stat().st_size
+            with served_path.open("rb") as served:
+                headers["X-Follow-Head"] = _head_hash(
+                    source.id, served.read(FOLLOW_HEAD_BYTES), size
+                )
         # Inline, not an attachment: this is what the viewer reads to display a
         # file, not a download endpoint (downloads go through /download, gated
-        # by the `download` capability -- #174). nosniff (set app-wide) keeps
+        # by the `download` capability). nosniff (set app-wide) keeps
         # a browser from rendering it as HTML.
         options: dict = {
             "filename": filename,
@@ -1715,13 +1882,14 @@ def open_file(
             "content_disposition_type": "inline",
         }
         if key is None:
-            with _local_file_gone(path):
-                return _SnapshotFileResponse(served_path, **options)
+            return _SnapshotFileResponse(served_path, file=in_place, **options)
         # A scratch file stays busy until it has been sent (or the client
         # went away), so the idle sweep can't delete it half way through.
         store = get_scratch_store()
         return _FinishingFileResponse(served_path, on_finish=lambda: store.end_busy(key), **options)
     except BaseException:
+        if in_place is not None:
+            in_place.close()
         if key is not None:
             get_scratch_store().end_busy(key)
         raise
@@ -1797,7 +1965,7 @@ def open_cancel(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-# Incremental follow (#254). The start of the file identifies it: a rotated
+# Incremental follow. The start of the file identifies it: a rotated
 # or truncated log almost always starts differently, even when it has grown
 # back past the viewer's offset by the next poll.
 FOLLOW_HEAD_BYTES = 64
@@ -1818,7 +1986,7 @@ def _head_hash(source_id: int, start: bytes, offset: int) -> str:
     return head_digest(follow_head_key(source_id), start, offset)
 
 
-# Redacted Tail (#382, #249): how much is read before the offset, only to
+# Redacted Tail: how much is read before the offset, only to
 # know whether it falls inside a private-key block. Never sent.
 FOLLOW_CONTEXT_BYTES = 16 * 1024
 # The most a redacted poll reads after the offset; a line with no end
@@ -1838,7 +2006,7 @@ def follow_file(
     user: User = Depends(get_current_active_user),
     session: Session = Depends(get_session),
 ) -> Response:
-    """Incremental follow (#254): what was appended to `path` after `offset`
+    """Incremental follow: what was appended to `path` after `offset`
     bytes, at most RANGE_MAX_BYTES at a time, read fresh from the source
     without transferring the rest of the file.
 
@@ -1856,10 +2024,10 @@ def follow_file(
     whose content turned to an encoding redaction can't read (UTF-32) is
     audited too, with where the refused rest started.
 
-    Takes a connector slot while it reads (#344): 503 with Retry-After when
+    Takes a connector slot while it reads: 503 with Retry-After when
     none is free, as /open.
 
-    When redaction applies to the source (#382, #249), see _follow_redacted:
+    When redaction applies to the source, see _follow_redacted:
     only redacted whole lines come back, offsets stay in bytes of the
     original, and X-Follow-Aligned / X-Follow-Partial tell the viewer how
     the answer starts and ends; X-Follow-Start is where its first line
@@ -2091,7 +2259,7 @@ def _follow_on_agent(
     start: bool = False,
     end: int | None = None,
 ) -> tuple[bytes, dict[str, str], int | None] | Response:
-    """The redacted Tail when the agent redacts on its host (#382, #249):
+    """The redacted Tail when the agent redacts on its host:
     the agent reads, from a little before `offset`, only whole lines and
     redacts them (the same answer as _follow_redacted), and never sends the
     start of the file, only its digests. A refusal (UTF-32, a compressed
@@ -2178,6 +2346,11 @@ def _follow_on_agent(
         headers["X-Follow-Start"] = str(first_line)
     elif read.lines is not None:
         headers["X-Follow-Start"] = str(read.lines[0][0] if read.lines else read.next_offset)
+    elif (start or end is not None) and not read.aligned:
+        # The agent refused the rest part way (UTF-32) and sends no line
+        # positions: the answer starts where it was read, as _follow_redacted
+        # says. An aligned one can't be placed without them.
+        headers["X-Follow-Start"] = str(read_offset)
     if read.aligned:
         headers["X-Follow-Aligned"] = "1"
     if read.read_end < read.size and end is None:
@@ -2290,7 +2463,7 @@ def close_file(
     store.release(key)
 
 
-# Redacted downloads (#382, #249): every redacted download says so in this
+# Redacted downloads: every redacted download says so in this
 # header, and in its file name when the redaction_download_suffix setting
 # is on.
 REDACTED_DOWNLOAD_HEADER = "X-PerchTail-Redacted"
@@ -2312,6 +2485,16 @@ _REDACTION_SKIP_TEXT = {
     _SKIP_FORMAT: "in a compressed format redaction doesn't support",
     _SKIP_TOO_LARGE: "too large once decompressed (MAX_DECOMPRESSED_MB)",
     _SKIP_UNREADABLE: "can't be read as an archive or a compressed file",
+    # Left out before it was read, and not told apart from the rest.
+    _AUDIT_UNSAFE_NAME_REASON: _SKIPPED_REASON,
+    # A file of the folder that couldn't be read (_unreadable_file_reason).
+    "not_found": _UNREADABLE_FILE_TEXT,
+    NOT_A_FILE: _UNREADABLE_FILE_TEXT,
+    PATH_TOO_LONG: _UNREADABLE_FILE_TEXT,
+    LINK_TARGET_HIDDEN: _UNREADABLE_FILE_TEXT,
+    INVALID_NAME: _UNREADABLE_FILE_TEXT,
+    "permission_denied": _UNREADABLE_FILE_TEXT,
+    _AUDIT_HIDDEN_SINCE_REASON: _UNREADABLE_FILE_TEXT,
 }
 # What a corrupt archive or compressed file raises while it is read, and
 # a .zip read in place that changed while it was read.
@@ -2332,6 +2515,15 @@ def download_redaction_rules_for(session: Session, source: Source) -> CompiledRu
     if not system_settings.get_bool(session, "redaction_downloads"):
         return None
     return redaction_rules_for(session, source)
+
+
+def _download_redaction_digest(session: Session, source_id: int) -> str | None:
+    """Identifies the rules download_redaction_rules_for gives (their
+    rules_digest), or None when a download isn't redacted."""
+    if not system_settings.get_bool(session, "redaction_downloads"):
+        return None
+    rules = _applied_redaction_rules(session, source_id)
+    return None if rules is None else rules_digest(rules)
 
 
 def redacted_filename(name: str) -> str:
@@ -2460,7 +2652,7 @@ def _redaction_skipped_name(names: set[str]) -> str:
 def _redaction_skipped_text(skipped: list[tuple[str, str]]) -> bytes:
     lines = [
         "These files were left out of this redacted download:\n",
-        *(f"{name}: {_REDACTION_SKIP_TEXT[reason]}\n" for name, reason in skipped),
+        *(f"{_listed_name(name)}: {_REDACTION_SKIP_TEXT[reason]}\n" for name, reason in skipped),
     ]
     return "".join(lines).encode("utf-8")
 
@@ -2574,8 +2766,9 @@ class _RedactedDownload(NamedTuple):
     # part way), or None.
     refused_at: int | None = None
     # Content redacted while it is sent: the file, already open, it is read
-    # from (_redacted_chunks), closed when the download is over.
-    file: BinaryIO | None = None
+    # from (_redacted_chunks), up to the size it had when it was opened,
+    # closed when the download is over.
+    file: SizeBoundReader | None = None
 
 
 # Why the agent left a member of an archive out (fetch_archive), as the
@@ -2604,6 +2797,7 @@ _AGENT_ARCHIVE_ERRORS_KEPT = (
     SourcePermissionError,
     SourceNotFoundError,
     SourceNotAFileError,
+    SourceInvalidNameError,
 )
 
 
@@ -2622,7 +2816,7 @@ def _rebuild_on_agent(
     agent_rules: list[dict],
     work_dir: Path,
 ) -> list[tuple[str, str]]:
-    """_rebuild_redacted when the agent redacts on its host (#382, #249):
+    """_rebuild_redacted when the agent redacts on its host:
     the agent lists the archive (list_archive), the members the rules don't
     hide on purpose are asked for (an archive inside it is left out and
     listed, as the agent can't redact it), and the agent sends them
@@ -2697,8 +2891,8 @@ def _prepare_on_agent(
     limits: Limits,
     agent_rules: list[dict],
 ) -> _RedactedDownload:
-    """_prepare_redacted_download when the agent redacts on its host (#382,
-    #249): everything arrives redacted, in the file's own encoding, and is
+    """_prepare_redacted_download when the agent redacts on its host:
+    everything arrives redacted, in the file's own encoding, and is
     sent as it is. A file or member as it is; a .gz file decompressed (as
     without redaction); a .gz member decompressed on the agent and
     compressed again here; a whole archive rebuilt here from the members
@@ -2808,7 +3002,7 @@ def _prepare_redacted_download(
     member that is one, is rebuilt in the same format with only the members
     the rules don't hide, each redacted (_rebuild_redacted), and sent once
     rebuilt; one that can't be read is refused (403). Takes a connector
-    slot while it fetches (#344)."""
+    slot while it fetches."""
     if not path:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="path is required")
     if not _visible(source, path, rules):
@@ -2836,8 +3030,10 @@ def _prepare_redacted_download(
         work_dir = make_scratch_dir("perchtail-download-")
         try:
             fetched = work_dir / "source"
+            local_file: BinaryIO | None = None
             if in_place:
-                original = _local_plain_path(source, path, rules)
+                local_file = _open_local_plain(source, path, rules)
+                original = fetched
                 served_filename = filename
             else:
                 served_filename = _materialize(
@@ -2870,12 +3066,15 @@ def _prepare_redacted_download(
                 if reason is not None:
                     raise RedactionUnreadableRefused()
                 return _RedactedDownload(rebuilt, served_filename, None, True, None, work_dir)
-            # Opened here and sent from this open file (_redacted_chunks), so a
-            # local file gone before the download starts answers 404
-            # (_local_file_gone) and one deleted while it is sent still is.
-            with _local_file_gone(path, in_place):
-                src = original.open("rb")
+            # Sent from this open file (_redacted_chunks): a local file read in
+            # place is the one the connector opened and checked
+            # (_open_local_plain), so one gone before the download starts
+            # answers 404 and one deleted while it is sent still is. It is
+            # sent up to the size it had when it was opened, as a plain local
+            # file is (_SnapshotFileResponse).
+            src = local_file if local_file is not None else original.open("rb")
             try:
+                size = os.fstat(src.fileno()).st_size
                 head = _read_head(src)
                 src.seek(0)
                 if unsupported_compressed_format(head):
@@ -2888,7 +3087,13 @@ def _prepare_redacted_download(
                 src.close()
                 raise
             return _RedactedDownload(
-                original, served_filename, encoding, False, None, work_dir, file=src
+                original,
+                served_filename,
+                encoding,
+                False,
+                None,
+                work_dir,
+                file=SizeBoundReader(src, size),
             )
         except FetchTooLargeError as exc:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -2937,7 +3142,7 @@ def _download_redacted(
     session: Session,
     agent_rules: list[dict] | None = None,
 ) -> Response:
-    """download_file when the download is redacted (#382, #249), on the
+    """download_file when the download is redacted, on the
     agent with `agent_rules`."""
     # The read may take as long as the source does: not on a connection.
     end_transaction(session)
@@ -3006,7 +3211,7 @@ def _download_redacted(
         _late_refusal_recorder(session, user, source, metadata),
     )
 
-    def finish_stream() -> None:
+    def cleanup() -> None:
         # The generator's own cleanup (its open file) first, if the download
         # was cut short; a generator still running in its thread does it
         # itself.
@@ -3017,14 +3222,17 @@ def _download_redacted(
         else:
             # A generator that never started never closes its file itself.
             close_file()
-        finish()
+        # Again, for a system where a file still open couldn't be deleted.
+        shutil.rmtree(prepared.work_dir, ignore_errors=True)
 
     headers["Content-Disposition"] = _attachment(name)
     return _FinishingStreamingResponse(
         stream,
         media_type=DOWNLOAD_MEDIA_TYPE,
         headers=headers,
-        on_finish=finish_stream,
+        scratch=prepared.work_dir,
+        cleanup=cleanup,
+        transfer=transfer,
     )
 
 
@@ -3039,12 +3247,12 @@ def download_file(
     """One-shot: fetches, streams, and releases within the same request —
     no persistent session, so no /close call is needed afterward.
 
-    Counts as one of the user's transfers (#344) until the client has the
+    Counts as one of the user's transfers until the client has the
     whole file or goes away: 503 with Retry-After when the user already has
     as many downloads and folder ZIPs in progress as allowed.
 
-    When redaction applies and the redaction_downloads setting is on
-    (#382, #249), the download is redacted on the server, for every user
+    When redaction applies and the redaction_downloads setting is on,
+    the download is redacted on the server, for every user
     (_prepare_redacted_download), says so in X-PerchTail-Redacted and, with
     redaction_download_suffix on, in its name (`app.redacted.log`)."""
     _require_safe_path(source, path)
@@ -3067,7 +3275,7 @@ def download_file(
     end_transaction(session)
     transfer = get_limiter().transfer(limits, user.id)
     try:
-        served_path, filename, key, _ = _resolve_content_audited(
+        served_path, filename, key, _, in_place = _resolve_content_audited(
             source, path, member, rules, limits, user, session, "file.download_denied", bulk=True
         )
     except BaseException:
@@ -3076,6 +3284,8 @@ def download_file(
     store = get_scratch_store()
 
     def finish() -> None:
+        if in_place is not None:
+            in_place.close()
         # The scratch file stays busy until the client has it (or went
         # away), then goes with its only reference.
         transfer.release()
@@ -3095,10 +3305,13 @@ def download_file(
         )
         # Its own short transaction, ended before the file is sent.
         end_transaction(session)
-        with _local_file_gone(path, key is None):
-            return _FinishingFileResponse(
-                served_path, filename=filename, on_finish=finish, media_type=DOWNLOAD_MEDIA_TYPE
-            )
+        return _FinishingFileResponse(
+            served_path,
+            file=in_place,
+            filename=filename,
+            on_finish=finish,
+            media_type=DOWNLOAD_MEDIA_TYPE,
+        )
     except BaseException:
         finish()
         raise
@@ -3142,7 +3355,7 @@ def _zip_entries(
 ) -> list[DirEntry]:
     """Every rule-visible file under `current_dir`, from listings alone --
     nothing is fetched yet, so the folder's listed total can be checked
-    against MAX_FETCH_MB before the first download (#191). Nested
+    against MAX_FETCH_MB before the first download. Nested
     .zip/.tar.gz files are included as raw files rather than expanded --
     expanding archives-within-a-bulk-zip isn't worth the complexity for
     what is asked for here (download a folder). An archive holding a
@@ -3150,7 +3363,7 @@ def _zip_entries(
 
     Like the file-name index, the walk stops MAX_DEPTH folders down and
     lists a folder only once, by its identity on the source when the
-    connector knows it (#347): a symlink loop over SSH ends instead of
+    connector knows it: a symlink loop over SSH ends instead of
     logging in again for every level. A folder it would have to leave out
     (below MAX_DEPTH, or a listing the source cut) raises
     _ZipListingIncomplete, so a ZIP is never missing files unannounced."""
@@ -3186,7 +3399,7 @@ _ZIP_READ_BYTES = 1024 * 1024
 class _ZipSink(io.RawIOBase):
     """Where zipfile writes a streamed ZIP: an unseekable buffer that the
     response drains as it fills, so zipfile uses data descriptors and the
-    ZIP is never held whole, on disk or in memory (#345)."""
+    ZIP is never held whole, on disk or in memory."""
 
     def __init__(self):
         super().__init__()
@@ -3211,6 +3424,40 @@ class _ZipSink(io.RawIOBase):
 
 def _arcname(path: str, request_root: str) -> str:
     return path[len(request_root) + 1 :] if request_root else path
+
+
+# Errors that concern one file of a folder ZIP only: that file is left out
+# and the ZIP goes on. Anything else (the source or the agent gone, a
+# timeout, an agent to update, the size limit) still ends the ZIP.
+_FILE_READ_ERRORS = (
+    PathOutsideBaseError,
+    SourceNotFoundError,
+    SourceNotAFileError,
+    SourceInvalidNameError,
+    SourcePermissionError,
+)
+
+
+def _unreadable_file_reason(exc: BaseException) -> str:
+    """The audit reason of a file a folder ZIP left out for an error of
+    that file only (_FILE_READ_ERRORS)."""
+    if isinstance(exc, SourcePathTooLongError):
+        return PATH_TOO_LONG
+    if isinstance(exc, SourceNotFoundError):
+        return "not_found"
+    if isinstance(exc, SourceNotAFileError):
+        return NOT_A_FILE
+    if isinstance(exc, SourceInvalidNameError):
+        return INVALID_NAME
+    if isinstance(exc, PathOutsideBaseError):
+        return LINK_TARGET_HIDDEN
+    return "permission_denied"
+
+
+def _listed_name(name: str) -> str:
+    """`name` for a line of SKIPPED.txt: a control character (a newline in a
+    file name) becomes `?`, so a name can't add lines of its own."""
+    return "".join("?" if ord(ch) < 32 or ord(ch) == 127 else ch for ch in name)
 
 
 def _skipped_list_name(entries: list[DirEntry], request_root: str) -> str:
@@ -3247,6 +3494,104 @@ class _LateSkip(NamedTuple):
     reason: str
 
 
+class _FolderZipEnded(Exception):
+    """A folder ZIP may read nothing more: it ends where it is, without its
+    central directory. `reason` is the audit's."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+# The check every request for a source's content passes, run again before
+# each file of a folder ZIP.
+_downloadable_source = require_capability(Capability.download, get_current_active_user)
+
+# What decides which host, folders and credential a source is read with. Its
+# name, place, reachability and what its agent reports aren't among them.
+_SOURCE_CONNECTION_FIELDS = (
+    "protocol",
+    "host",
+    "port",
+    "base_path",
+    "roots",
+    "credential_ref",
+    "credential_updated_at",
+    "winrm_scheme",
+    "winrm_configuration",
+    "tls_ca_pem",
+    "smb_require_signing",
+    "smb_encrypt",
+    "agent_token_hash",
+)
+
+
+def _source_connection(source: Source) -> tuple:
+    return tuple(getattr(source, field) for field in _SOURCE_CONNECTION_FIELDS)
+
+
+def _folder_zip_recheck(
+    session: Session, user: User, source: Source, session_token: str | None
+) -> Callable[[], list[Rule]]:
+    """What a folder ZIP calls before it reads each file: whether the
+    request it answers would still be accepted, and the source's rules as
+    they are now. The user's session must still exist and not have expired
+    (the idle timeout isn't applied, get_user_of_running_session), and the
+    rest is what the endpoint's own
+    dependencies check: an active account with no forced password change or
+    MFA setup pending, `download` on the source, and a source that exists
+    and is enabled. Raises _FolderZipEnded otherwise; a check that can't be
+    made (the database) raises its own error, which ends the ZIP too.
+
+    A ZIP is sent with one set of redaction rules, or without redaction, from
+    start to end: when what applies to a download of the source changes, it
+    ends too. Call this before those rules are read for the ZIP, so a change
+    made in between is noticed at the first file.
+
+    It is also read from one source configuration: the connector keeps using
+    `source` as the request loaded it, so when a connection setting
+    (_SOURCE_CONNECTION_FIELDS) is no longer what `source` holds, it ends.
+
+    When all of that holds, the ZIP going on counts as use of the session,
+    as a followed file does (use_running_session).
+
+    Runs in a short session of its own, over before the source is read."""
+    bind = session.get_bind()
+    user_id = user.id
+    source_id = source.id
+    # A request without a session (none reaches these endpoints through the
+    # app, get_current_user refuses it) is checked by its user alone.
+    token_hash = None if session_token is None else hash_token(session_token)
+    redaction_digest = _download_redaction_digest(session, source_id)
+    connection = _source_connection(source)
+
+    def recheck() -> list[Rule]:
+        with Session(bind) as check:
+            if token_hash is None:
+                current = active_user(check, user_id)
+            else:
+                current = get_user_of_running_session(check, token_hash)
+            if current is None or current.id != user_id:
+                raise _FolderZipEnded(_AUDIT_ACCESS_ENDED_REASON)
+            try:
+                get_current_active_user(get_current_user_setting_up_mfa(current), check)
+                source_now = _downloadable_source(source_id, current, check)
+            except HTTPException as exc:
+                raise _FolderZipEnded(_AUDIT_ACCESS_ENDED_REASON) from exc
+            if not source_now.enabled:
+                raise _FolderZipEnded(_AUDIT_ACCESS_ENDED_REASON)
+            if _download_redaction_digest(check, source_id) != redaction_digest:
+                raise _FolderZipEnded(_AUDIT_REDACTION_CHANGED_REASON)
+            if _source_connection(source_now) != connection:
+                raise _FolderZipEnded(_AUDIT_SOURCE_CHANGED_REASON)
+            # Before the rules are loaded: this commits.
+            if token_hash is not None and not use_running_session(check, token_hash):
+                raise _FolderZipEnded(_AUDIT_ACCESS_ENDED_REASON)
+            return _rules_for(check, source_id)
+
+    return recheck
+
+
 def _write_zip_member(
     zf: zipfile.ZipFile, sink: _ZipSink, content: Path, arcname: str, compress: int
 ) -> Iterator[bytes]:
@@ -3266,13 +3611,13 @@ def _write_zip_member(
 def _stream_zip(
     connector,
     source: Source,
-    rules: list[Rule],
+    recheck: Callable[[], list[Rule]],
     entries: list[DirEntry],
     request_root: str,
     tmp_dir: Path,
     limit: int,
     skipped_name: str,
-    record_skipped: Callable[[list[_LateSkip]], None],
+    record_skipped: Callable[[list[_LateSkip], _LateSkip | None], None],
 ) -> Iterator[bytes]:
     """Fetches each of `entries` fresh, one at a time and in order, into
     scratch, and streams it into the ZIP the client is receiving -- same
@@ -3286,26 +3631,63 @@ def _stream_zip(
     ZIP. Arcnames are relative to `request_root`; the bytes fetched of what
     goes into the ZIP count against `limit` (MAX_FETCH_MB, _FetchBudget).
 
-    Once the response has started, a failure can only cut the download
-    short (the client sees an incomplete download); it's logged."""
+    A file whose name isn't safe as an entry name (is_safe_archive_name) is
+    left out without being read, and one that can't be read (_FILE_READ_ERRORS:
+    gone, a folder, a link to somewhere hidden, no permission) is left out
+    too; both are listed in `skipped_name` and audited like the rest. Once
+    the response has started, any other failure can only cut the download
+    short (the client sees an incomplete download); it's logged.
+
+    `recheck` (_folder_zip_recheck) runs before each file is read and gives
+    the rules it is read with: a file they no longer show is left out like
+    one that can't be read, and when the request would now be refused
+    (_FolderZipEnded) the ZIP is cut short there, audited but not logged as
+    a failure."""
     sink = _ZipSink()
     budget = _FetchBudget(limit)
-    skipped: list[str] = []
+    skipped: list[tuple[str, str]] = []
     late: list[_LateSkip] = []
+    ended: _LateSkip | None = None
+    entry: DirEntry | None = None
     try:
         with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as zf:
             for index, entry in enumerate(entries):
                 arcname = _arcname(entry.path, request_root)
+                if not is_safe_archive_name(arcname):
+                    # Not read: an extractor could write outside its folder.
+                    logger.warning(
+                        "archive.zip_entry_unsafe_name", source_id=source.id, path=entry.path
+                    )
+                    skipped.append((arcname, _SKIPPED_REASON))
+                    late.append(_LateSkip(entry.path, None, _AUDIT_UNSAFE_NAME_REASON))
+                    continue
+                rules = recheck()
+                if not _visible(source, entry.path, rules):
+                    logger.warning("archive.zip_entry_hidden", source_id=source.id, path=entry.path)
+                    skipped.append((arcname, _UNREADABLE_FILE_TEXT))
+                    late.append(_LateSkip(entry.path, None, _AUDIT_HIDDEN_SINCE_REASON))
+                    continue
                 destination = tmp_dir / f"member-{index}"
                 try:
-                    connector.fetch_file(source, entry.path, destination, rules=rules)
+                    try:
+                        connector.fetch_file(source, entry.path, destination, rules=rules)
+                    except _FILE_READ_ERRORS as exc:
+                        logger.warning(
+                            "archive.zip_entry_unreadable",
+                            source_id=source.id,
+                            path=entry.path,
+                            error_type=type(exc).__name__,
+                        )
+                        skipped.append((arcname, _UNREADABLE_FILE_TEXT))
+                        late.append(_LateSkip(entry.path, None, _unreadable_file_reason(exc)))
+                        continue
                     if is_archive(entry.name) and _archive_has_hidden_members(
                         source, entry.path, destination, rules
                     ):
                         logger.warning(
                             "archive.whole_archive_refused", source_id=source.id, path=entry.path
                         )
-                        skipped.append(arcname)
+                        skipped.append((arcname, _SKIPPED_REASON))
                         late.append(_LateSkip(entry.path, None, _AUDIT_REFUSAL_REASON))
                         continue
                     # What goes into the ZIP counts; an archive left out
@@ -3318,10 +3700,14 @@ def _stream_zip(
                     destination.unlink(missing_ok=True)
             if skipped:
                 zf.writestr(
-                    skipped_name, "".join(f"{arcname}: {_SKIPPED_REASON}\n" for arcname in skipped)
+                    skipped_name,
+                    "".join(f"{_listed_name(name)}: {text}\n" for name, text in skipped),
                 )
         # Closing the ZipFile wrote the central directory.
         yield sink.take()
+    except _FolderZipEnded as exc:
+        # What closing the ZipFile wrote stays in the sink.
+        ended = _LateSkip(entry.path, None, exc.reason)
     except Exception as exc:
         logger.warning(
             "archive.zip_stream_failed",
@@ -3333,8 +3719,8 @@ def _stream_zip(
         raise
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        if late:
-            record_skipped(late)
+        if late or ended is not None:
+            record_skipped(late, ended)
 
 
 def _prepare_redacted_entry(
@@ -3451,14 +3837,14 @@ def _prepare_folder_entry_on_agent(
 def _stream_redacted_zip(
     connector,
     source: Source,
-    rules: list[Rule],
+    recheck: Callable[[], list[Rule]],
     entries: list[DirEntry],
     request_root: str,
     tmp_dir: Path,
     limit: int,
     redaction: CompiledRules,
     skipped_name: str,
-    record_skipped: Callable[[list[_LateSkip]], None],
+    record_skipped: Callable[[list[_LateSkip], _LateSkip | None], None],
     agent_rules: list[dict] | None = None,
 ) -> Iterator[bytes]:
     """_stream_zip for a redacted folder ZIP, one file at a time and in
@@ -3474,11 +3860,13 @@ def _stream_redacted_zip(
     against `limit` (MAX_FETCH_MB, _FetchBudget). Everything left out is
     listed last, in `skipped_name`, and goes to `record_skipped` (the file
     on the source, the member, and why) once the ZIP ends, however it
-    ends."""
+    ends. `recheck` runs before each file is read, as in _stream_zip."""
     sink = _ZipSink()
     budget = _FetchBudget(limit)
     skipped: list[tuple[str, str]] = []
     late: list[_LateSkip] = []
+    ended: _LateSkip | None = None
+    entry: DirEntry | None = None
 
     def leave_out(arcname: str, path: str, reason: str) -> None:
         logger.warning("archive.redaction_skipped", source_id=source.id, path=path, reason=reason)
@@ -3489,6 +3877,13 @@ def _stream_redacted_zip(
         with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as zf:
             for index, entry in enumerate(entries):
                 arcname = _arcname(entry.path, request_root)
+                if not is_safe_archive_name(arcname):
+                    leave_out(arcname, entry.path, _AUDIT_UNSAFE_NAME_REASON)
+                    continue
+                rules = recheck()
+                if not _visible(source, entry.path, rules):
+                    leave_out(arcname, entry.path, _AUDIT_HIDDEN_SINCE_REASON)
+                    continue
                 original = tmp_dir / f"member-{index}"
                 redacted = tmp_dir / f"redacted-{index}"
                 try:
@@ -3529,12 +3924,16 @@ def _stream_redacted_zip(
                             continue
                         compress = zipfile.ZIP_DEFLATED
                     yield from _write_zip_member(zf, sink, redacted, arcname, compress)
+                except _FILE_READ_ERRORS as exc:
+                    leave_out(arcname, entry.path, _unreadable_file_reason(exc))
                 finally:
                     original.unlink(missing_ok=True)
                     redacted.unlink(missing_ok=True)
             if skipped:
                 zf.writestr(skipped_name, _redaction_skipped_text(skipped))
         yield sink.take()
+    except _FolderZipEnded as exc:
+        ended = _LateSkip(entry.path, None, exc.reason)
     except Exception as exc:
         logger.warning(
             "archive.zip_stream_failed",
@@ -3546,8 +3945,8 @@ def _stream_redacted_zip(
         raise
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        if late:
-            record_skipped(late)
+        if late or ended is not None:
+            record_skipped(late, ended)
 
 
 def _fetch_redacted_file_on_agent(
@@ -3594,24 +3993,43 @@ _LATE_SKIP_AUDIT_REASONS = {
 }
 
 
+# A folder ZIP can leave thousands of files out, and an audit entry holds the
+# database's write lock until its commit: they are committed this many at a
+# time, so other writers (a sign-in, another audit entry) get in between.
+_LATE_AUDIT_BATCH_SIZE = 200
+# The pause between two batches. A writer waiting for SQLite's lock isn't
+# told when it is free: it looks again at intervals of up to 100 ms, and
+# without a longer pause the next batch would usually take the lock first.
+_LATE_AUDIT_PAUSE_SECONDS = 0.15
+
+
 def _record_late_entries(
     bind, user_id: int, source_id: int, path: str, entries: list[dict], action: str
 ) -> None:
     """Writes `action` entries after the response started, in their own
-    session, since the request's may be gone by then; a failure is logged,
-    never raised into the response."""
+    session, since the request's may be gone by then, in order and in
+    batches of _LATE_AUDIT_BATCH_SIZE, each its own transaction, with a
+    pause between them holding no lock or connection. A failure ends it: the
+    batches already committed stay, and it is logged with how many entries
+    weren't written, never raised into the response."""
+    written = 0
     try:
         with Session(bind) as late_session:
-            for metadata in entries:
-                record_audit_event(
-                    late_session,
-                    user_id=user_id,
-                    action=action,
-                    target_type="source",
-                    target_id=source_id,
-                    metadata=metadata,
-                )
-            late_session.commit()
+            while written < len(entries):
+                if written:
+                    time.sleep(_LATE_AUDIT_PAUSE_SECONDS)
+                batch = entries[written : written + _LATE_AUDIT_BATCH_SIZE]
+                for metadata in batch:
+                    record_audit_event(
+                        late_session,
+                        user_id=user_id,
+                        action=action,
+                        target_type="source",
+                        target_id=source_id,
+                        metadata=metadata,
+                    )
+                late_session.commit()
+                written += len(batch)
     except Exception as exc:
         logger.error(
             "archive.late_audit_failed",
@@ -3619,23 +4037,26 @@ def _record_late_entries(
             path=path,
             action=action,
             error_type=type(exc).__name__,
+            unwritten=len(entries) - written,
         )
 
 
 def _late_skips_recorder(
     session: Session, user: User, source: Source, folder: str, action: str
-) -> Callable[[list[_LateSkip]], None]:
+) -> Callable[[list[_LateSkip], _LateSkip | None], None]:
     """What records what a folder ZIP left out, once it ends, after its
     folder.download entry was written: one `action` entry
     (file.download_denied without redaction,
     file.download_redaction_skipped with it) per file or archive member,
     with its path on the source, the member, the folder of the ZIP and the
-    reason."""
+    reason. Then, for a ZIP cut short by _FolderZipEnded, one
+    file.download_denied with the file it stopped before (`ended`), the
+    folder and why."""
     bind = session.get_bind()
     user_id = user.id
     source_id = source.id
 
-    def record_skipped(late: list[_LateSkip]) -> None:
+    def record_skipped(late: list[_LateSkip], ended: _LateSkip | None) -> None:
         entries = []
         for item in late:
             metadata: dict = {"path": item.path}
@@ -3644,7 +4065,11 @@ def _late_skips_recorder(
             metadata["folder"] = folder
             metadata["reason"] = _LATE_SKIP_AUDIT_REASONS.get(item.reason, item.reason)
             entries.append(metadata)
-        _record_late_entries(bind, user_id, source_id, folder, entries, action)
+        if entries:
+            _record_late_entries(bind, user_id, source_id, folder, entries, action)
+        if ended is not None:
+            cut = [{"path": ended.path, "folder": folder, "reason": ended.reason}]
+            _record_late_entries(bind, user_id, source_id, folder, cut, "file.download_denied")
 
     return record_skipped
 
@@ -3684,9 +4109,10 @@ def _download_folder_zip_redacted(
     limits: Limits,
     user: User,
     session: Session,
+    recheck: Callable[[], list[Rule]],
     agent_rules: list[dict] | None = None,
 ) -> StreamingResponse:
-    """download_folder_zip when the download is redacted (#382, #249): every
+    """download_folder_zip when the download is redacted: every
     file in the ZIP is redacted when its turn comes (_stream_redacted_zip),
     on the agent with `agent_rules`, what can't be is listed in
     REDACTION-SKIPPED.txt and audited once the ZIP ends
@@ -3754,7 +4180,7 @@ def _download_folder_zip_redacted(
     stream = _stream_redacted_zip(
         connector,
         source,
-        rules,
+        recheck,
         entries,
         path,
         tmp_dir,
@@ -3765,14 +4191,14 @@ def _download_folder_zip_redacted(
         agent_rules,
     )
 
-    def finish_stream() -> None:
-        finish()
+    def cleanup() -> None:
         try:
             stream.close()
         except ValueError:
             pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    transfer_slot, connector_slot = slots
     return _FinishingStreamingResponse(
         stream,
         media_type="application/zip",
@@ -3780,7 +4206,10 @@ def _download_folder_zip_redacted(
             "Content-Disposition": _attachment(name),
             REDACTED_DOWNLOAD_HEADER: "1",
         },
-        on_finish=finish_stream,
+        on_finish=connector_slot.release,
+        scratch=tmp_dir,
+        cleanup=cleanup,
+        transfer=transfer_slot,
     )
 
 
@@ -3799,24 +4228,26 @@ def download_folder_zip(
     source: Source = Depends(readable_source(Capability.download)),
     user: User = Depends(get_current_active_user),
     session: Session = Depends(get_session),
+    session_token: str | None = Depends(session_cookie),
 ) -> StreamingResponse:
     """Zips an entire folder for download (the viewer downloads a single
     file or a zipped folder), fetching each contained
     file fresh — no different from any other read here, just batched.
 
-    The ZIP is streamed as it's built (#345), in order: each file is fetched
+    The ZIP is streamed as it's built, in order: each file is fetched
     into scratch when its turn comes, written to the response and deleted
-    before the next. An archive is checked on the copy that is zipped
-    (_stream_zip), and one that holds a file the rules hide is left out,
+    before the next. The user's access and the rules are checked again
+    before each file (_folder_zip_recheck). An archive is checked on the
+    copy that is zipped (_stream_zip), and one that holds a file the rules hide is left out,
     listed in SKIPPED.txt and audited once the ZIP ends
     (file.download_denied). The folder's listed total is checked against
-    MAX_FETCH_MB before anything is fetched (413). Holds one of the user's
-    transfers and a connector
-    slot until the client has it all or goes away (#344, 503 with
+    MAX_FETCH_MB before anything is fetched (413). Holds a connector slot
+    until the client has it all or goes away, and one of the user's transfers
+    until it is also cleaned up, its audit entries written (503 with
     Retry-After when none is free).
 
-    When redaction applies and the redaction_downloads setting is on
-    (#382, #249), see _download_folder_zip_redacted."""
+    When redaction applies and the redaction_downloads setting is on,
+    see _download_folder_zip_redacted."""
     _require_safe_path(source, path)
     rules = _rules_for(session, source.id)
     if path and not _dir_visible(source, path, rules):
@@ -3828,6 +4259,7 @@ def download_folder_zip(
     connector = _connector(source)
 
     limits = current_limits(session)
+    recheck = _folder_zip_recheck(session, user, source, session_token)
     redaction = download_redaction_rules_for(session, source)
     if redaction is not None:
         # _download_folder_zip_redacted ends the transaction before it lists.
@@ -3840,6 +4272,7 @@ def download_folder_zip(
             limits,
             user,
             session,
+            recheck,
             agent_redaction_rules(session, source),
         )
     # Listing and zipping take as long as the source does: not on a
@@ -3895,7 +4328,7 @@ def download_folder_zip(
     stream = _stream_zip(
         connector,
         source,
-        rules,
+        recheck,
         entries,
         path,
         tmp_dir,
@@ -3904,8 +4337,7 @@ def download_folder_zip(
         _late_skips_recorder(session, user, source, path, "file.download_denied"),
     )
 
-    def finish_stream() -> None:
-        finish()
+    def cleanup() -> None:
         # Runs the generator's own cleanup now if the download was cut
         # short; a generator still running in its thread cleans up itself.
         try:
@@ -3915,9 +4347,13 @@ def download_folder_zip(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     folder_name = path.rsplit("/", 1)[-1] if path else source.name
+    transfer_slot, connector_slot = slots
     return _FinishingStreamingResponse(
         stream,
         media_type="application/zip",
         headers={"Content-Disposition": _attachment(f"{folder_name}.zip")},
-        on_finish=finish_stream,
+        on_finish=connector_slot.release,
+        scratch=tmp_dir,
+        cleanup=cleanup,
+        transfer=transfer_slot,
     )

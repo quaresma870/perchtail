@@ -1,6 +1,6 @@
 """App-wide handlers for connector errors: a SourceError becomes its own
 status with a message that's safe for anyone who can view the source, and
-the underlying detail goes to the log with the request id (#170). Also the
+the underlying detail goes to the log with the request id. Also the
 one place every refused permission is audited (access_denied below), and
 the safety net that turns a read over MAX_FETCH_MB or MAX_DECOMPRESSED_MB
 into its 413 rather than a 500."""
@@ -23,12 +23,18 @@ from app.archives import DecompressionLimitError
 from app.audit import record_audit_event
 from app.auth.rbac import ConcealedDenial, PermissionDenied
 from app.collectors.base import (
+    CHANGED_DURING_READ,
+    INVALID_NAME,
     LINK_TARGET_HIDDEN,
+    PATH_TOO_LONG,
     FetchCancelledError,
     FetchTooLargeError,
+    PathChangedDuringReadError,
     PathOutsideBaseError,
     SourceError,
+    SourceInvalidNameError,
     SourceNotFoundError,
+    SourcePathTooLongError,
 )
 from app.db import get_session
 from app.logging_config import get_logger
@@ -162,8 +168,10 @@ async def access_denied(request: Request, exc: StarletteHTTPException):
     permission refusal (the monitoring allowlist, where no user is known; a
     forced password change) isn't recorded. A refusal answered as 404 so
     it doesn't reveal its target (ConcealedDenial) is recorded the same
-    way; a plain 404 isn't. If recording fails, the refusal still goes
-    out."""
+    way, and so is the 404 of an id that doesn't exist on the routes that
+    hide one (rbac.not_found, reason `not_found`), so both do the same work
+    before answering; any other 404 isn't. If recording fails, the refusal
+    still goes out."""
     if isinstance(exc, PathNotFound):
         return _not_found()
     if exc.status_code == 403 or isinstance(exc, ConcealedDenial):
@@ -184,6 +192,16 @@ async def source_error_handler(request: Request, exc: SourceError) -> JSONRespon
         # with the path asked for, unless the endpoint already recorded it
         # (the file.*_denied events of open, follow and download).
         await _audit_refused_path(request, AGENT_UPDATE_REQUIRED)
+    if isinstance(exc, SourcePathTooLongError):
+        # A path too long to ask the source about: the same 404 as a
+        # missing one, audited as access.denied with its own reason (a
+        # listing, say), unless the endpoint already recorded it.
+        await _audit_refused_path(request, PATH_TOO_LONG)
+    elif isinstance(exc, SourceInvalidNameError):
+        # A name the source can't accept, answered as a path that isn't there
+        # and audited as access.denied (invalid_name) like the other refused
+        # reads, unless the endpoint already recorded it.
+        await _audit_refused_path(request, INVALID_NAME)
     logger.warning(
         "source.error",
         error_type=type(exc).__name__,
@@ -200,10 +218,14 @@ async def source_error_handler(request: Request, exc: SourceError) -> JSONRespon
 async def path_outside_base(request: Request, exc: PathOutsideBaseError) -> JSONResponse:
     """Same answer as a path that isn't there (not_found_content), so
     nothing about the target leaks; audited as `access.denied`
-    (`link_target_hidden`, with the path asked for) unless the endpoint
-    already recorded it (the file.*_denied events of open, follow and
-    download)."""
-    await _audit_refused_path(request, LINK_TARGET_HIDDEN)
+    (`link_target_hidden`, or `changed_during_read` for a path that changed
+    between the rules' check and the read, with the path asked for) unless
+    the endpoint already recorded it (the file.*_denied events of open,
+    follow and download)."""
+    reason = (
+        CHANGED_DURING_READ if isinstance(exc, PathChangedDuringReadError) else LINK_TARGET_HIDDEN
+    )
+    await _audit_refused_path(request, reason)
     return _not_found()
 
 
@@ -240,7 +262,7 @@ async def decompression_too_large(request: Request, exc: DecompressionLimitError
 
 
 async def scratch_full(request: Request, exc: ScratchFullError) -> JSONResponse:
-    # 507 Insufficient Storage (#345): refused before anything was fetched.
+    # 507 Insufficient Storage: refused before anything was fetched.
     return JSONResponse(
         status_code=507,
         content={"detail": {"message": exc.message, "error_code": exc.reason}},
@@ -316,7 +338,7 @@ async def unique_conflict(request: Request, exc: IntegrityError) -> JSONResponse
 
 async def integer_out_of_range(request: Request, exc: OverflowError) -> JSONResponse:
     # SQLite stores signed 64-bit integers; a larger one in the path or body
-    # is invalid input, not a server error (#376). Any other OverflowError
+    # is invalid input, not a server error. Any other OverflowError
     # is a bug and stays a 500.
     if _SQLITE_INTEGER_OVERFLOW not in str(exc):
         raise exc
@@ -324,7 +346,7 @@ async def integer_out_of_range(request: Request, exc: OverflowError) -> JSONResp
 
 
 async def database_value_out_of_range(request: Request, exc: DataError) -> JSONResponse:
-    # The same on PostgreSQL (#306), whose INTEGER columns already refuse a
+    # The same on PostgreSQL, whose INTEGER columns already refuse a
     # number from 2**31 up: the database answers numeric_value_out_of_range.
     # Text with NUL, which PostgreSQL can't store and psycopg refuses before
     # sending, is invalid input too. Any other data error stays a 500.

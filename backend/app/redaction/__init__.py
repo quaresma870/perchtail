@@ -1,5 +1,5 @@
-"""Redaction of secrets, card numbers and personal data in file content
-(#382, #249). See engine.py for how it works."""
+"""Redaction of secrets, card numbers and personal data in file content.
+See engine.py for how it works."""
 
 from app.redaction.encodings import (
     UTF16_BE,

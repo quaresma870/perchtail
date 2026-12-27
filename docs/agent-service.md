@@ -17,7 +17,8 @@ On each connection the agent reports its operating system (**Agent OS**), versio
 - links (symbolic links, Windows junctions) are followed only to targets the source's rules show (see [Permissions](#6-permissions-of-the-agents-account));
 - when redaction applies, content is redacted on the host, so the original never leaves it; otherwise the server redacts ([redaction.md](redaction.md#where-content-is-redacted));
 - a `.zip`, `.tar.gz` or `.tgz` is listed on the host and only the file asked for inside it is sent (a whole archive downloaded, a folder ZIP and a plain `.gz` file are still sent whole);
-- long reads report progress, so they aren't given up after 30 seconds (see [Limits](#limits)).
+- long reads report progress, so they aren't given up after 30 seconds (see [Limits](#limits));
+- from 1.1.0, when the server asks for it as a file is opened, the agent says the file's size before sending it, so the viewer shows the total and a progress bar.
 
 ### Limits
 

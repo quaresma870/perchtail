@@ -1,4 +1,4 @@
-/** Right-click menus (#287): what each menu lists, worked out from what
+/** Right-click menus: what each menu lists, worked out from what
  * applies where it was opened. ContextMenu.svelte only draws the list and
  * says which entry was chosen; the page that opened it runs the action.
  * An entry that doesn't apply isn't listed (there are no disabled ones). */
@@ -47,6 +47,8 @@ export interface LogLineMenuContext {
   /** Older lines Tail dropped from the top: past 0, the line numbers
    * aren't the file's either. */
   droppedLines: number
+  /** Bookmarks in the tab. */
+  bookmarks: number
 }
 
 /** What the editor asks a menu for (CodeMirrorPane's `menu` event): where
@@ -70,11 +72,32 @@ export function logLineMenu(ctx: LogLineMenuContext): MenuEntry[] {
     SEPARATOR,
     selected && { id: 'find-all-selection', label: 'Find all of selection' },
     selected && { id: 'highlight-selection', label: 'Highlight selection' },
-    { id: 'toggle-bookmark', label: 'Toggle bookmark' },
+    { id: 'toggle-bookmark', label: 'Toggle bookmark', shortcut: 'Ctrl+F2' },
+    ...bookmarkEntries(ctx),
     SEPARATOR,
     fileNumbers && { id: 'go-to-line', label: 'Go to line…', shortcut: 'Ctrl+G' },
     fileNumbers && !ctx.archiveMember && { id: 'copy-link', label: 'Copy link to line' },
   ])
+}
+
+export type BookmarkMenuContext = Pick<LogLineMenuContext, 'startLoaded' | 'droppedLines' | 'bookmarks'>
+
+/** Copy and clear the bookmarks, only while there are some; the copy with
+ * line numbers only while they are the file's, as "Copy with line
+ * numbers". */
+function bookmarkEntries(ctx: BookmarkMenuContext): MenuItem[] {
+  if (ctx.bookmarks === 0) return []
+  const fileNumbers = ctx.startLoaded && ctx.droppedLines === 0
+  const entries: MenuItem[] = [{ id: 'copy-bookmarks', label: 'Copy bookmarked lines' }]
+  if (fileNumbers) entries.push({ id: 'copy-bookmarks-with-numbers', label: 'Copy bookmarked lines with line numbers' })
+  entries.push({ id: 'clear-bookmarks', label: 'Clear bookmarks' })
+  return entries
+}
+
+/** The menu of the toolbar's bookmark button (next to Previous and Next):
+ * the same copies and clear as the line's menu. */
+export function bookmarkMenu(ctx: BookmarkMenuContext): MenuEntry[] {
+  return bookmarkEntries(ctx)
 }
 
 export interface TabMenuContext {

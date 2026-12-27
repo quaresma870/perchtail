@@ -10,10 +10,10 @@ PerchTail only reads from sources: it never writes, deletes or changes anything 
 
 ## Stack
 
-- Backend: Python 3.12, FastAPI, SQLModel and SQLAlchemy, Alembic, with SQLite (the default) or PostgreSQL 18.
+- Backend: Python 3.13, FastAPI, SQLModel and SQLAlchemy, Alembic, with SQLite (the default) or PostgreSQL 18.
 - Frontend: Svelte 5, TypeScript, Vite and CodeMirror 6.
-- Push agent: Go.
-- Packaging: a Docker image, a Docker Compose file and a Helm chart.
+- Push agent and updater: Go.
+- Packaging: a Docker image, Docker Compose files and two Helm charts (PerchTail and the updater).
 
 ## Components
 
@@ -21,6 +21,7 @@ PerchTail only reads from sources: it never writes, deletes or changes anything 
 - **Frontend** (`frontend/src/`): the single-page web interface (explorer, viewer, settings), served by the backend as static files.
 - **Push agent** (`agent/`): the first choice for reaching a host. A small Go program that runs on the host, dials out to PerchTail over a WebSocket and answers its read commands, so the host needs no inbound port and PerchTail stores no login for it.
 - **Connectors** (`backend/app/collectors/`): how the backend reaches a host directly when there is no agent (SSH/SFTP, SMB, WinRM, local files), each read-only and each path checked against the source's folders and rules.
+- **Updater** (`updater/`): optional and installed apart, with `docker-compose.updater.yml` or the chart `charts/perchtail-updater`. When a super admin asks, it verifies the new release and replaces PerchTail's version ([docs/updater.md](docs/updater.md)).
 - **Scheduler** (`backend/app/scheduler.py`, `backend/app/jobs.py`): background jobs inside the backend process, such as reachability checks, the file-name index, alerts, backups, scratch cleanup and audit retention.
 
 ## Repository structure
@@ -29,10 +30,11 @@ PerchTail only reads from sources: it never writes, deletes or changes anything 
 .github/      CI and release workflows
 agent/        Go push agent (README.md: configuration and service setup)
 backend/      FastAPI app and Alembic migrations
-charts/       Helm chart for Kubernetes
+charts/       Helm charts for Kubernetes: PerchTail and the updater
 docs/         operator guides, also shown as the in-app help
 frontend/     Svelte web interface
-Dockerfile, docker-compose.yml, docker-compose.postgres.yml, .env.example
+updater/      Go updater for the one-click upgrade
+Dockerfile, docker-compose.yml, docker-compose.postgres.yml, docker-compose.updater.yml, .env.example
 README.md, CHANGELOG.md, ROADMAP.md, CONTRIBUTING.md, SECURITY.md, LICENSE
 ```
 

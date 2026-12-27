@@ -1,11 +1,12 @@
 <script lang="ts">
-  // A user's access (#246, #247), from Settings -> Users: their role, their
+  // A user's access, from Settings -> Users: their role, their
   // groups, their own grants, their temporary access, and "Why can this user
   // see…?" for one source. Every change is saved at once; the server checks
   // each one against the admin's own authority.
   import { createEventDispatcher, onMount } from 'svelte'
   import { api, ApiError } from '../api'
   import { viaText } from '../access-report'
+  import { OUTSIDE_AUTHORITY_ROLE } from '../sso-mappings'
   import { currentUser } from '../auth'
   import { CAPABILITY_HINTS, CAPABILITY_LABELS, SCOPE_TYPE_LABELS } from '../capabilities'
   import { confirmAction } from '../confirm'
@@ -172,7 +173,7 @@
 
     <section>
       <h3>Role</h3>
-      <p class="value">{roleName ?? 'A role outside your access'}</p>
+      <p class="value">{roleName ?? OUTSIDE_AUTHORITY_ROLE}</p>
       <p class="hint">Global capabilities come from the role alone. The role is changed on the Users list.</p>
     </section>
 

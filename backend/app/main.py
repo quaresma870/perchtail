@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from app import instance_lock, key_strength, name_index, source_status
+from app import instance_lock, key_strength, maintenance, name_index, source_status, upgrade
 from app.agent_registry import get_agent_registry
 from app.agent_upgrades import run_scheduled_upgrades
 from app.alerts import run_alert_pass
@@ -37,6 +37,7 @@ from app.api.groups import router as groups_router
 from app.api.help import router as help_router
 from app.api.monitoring import metrics_router
 from app.api.monitoring import router as monitoring_router
+from app.api.notifications import router as notifications_router
 from app.api.redaction_rules import global_router as redaction_rules_global_router
 from app.api.redaction_rules import source_router as redaction_rules_source_router
 from app.api.roles import router as roles_router
@@ -50,11 +51,14 @@ from app.api.system_settings import router as system_settings_router
 from app.api.temporary_access import register_expiry_job as register_temporary_access_expiry
 from app.api.temporary_access import router as temporary_access_router
 from app.api.updates import router as updates_router
+from app.api.upgrade import router as upgrade_router
 from app.api.users import router as users_router
 from app.audit_hash_chain import (
     backfill_chain_if_needed,
     ensure_chain_marker,
+    establish_chain_tip_if_missing,
     first_signed_row_id,
+    mark_tip_established,
     read_chain_marker,
 )
 from app.audit_integrity import report_unsigned_audit_rows, run_audit_integrity_check
@@ -85,6 +89,7 @@ from app.jobs import shutdown as shutdown_background_work
 from app.logging_config import configure_logging, get_logger
 from app.monitoring_access import require_probe_access
 from app.name_index import run_name_index_sweep
+from app.notifications import events as notification_events
 from app.request_context import ClientAddressMiddleware
 from app.scheduler import scheduler
 from app.schema_version import check_database_revision
@@ -139,7 +144,12 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         request_id = request_id_for(request.headers.get("x-request-id"))
         structlog.contextvars.clear_contextvars()
-        structlog.contextvars.bind_contextvars(request_id=request_id)
+        # The method and the path without its query, for LOG_FORMAT=ecs
+        # (`http.request.method`, `url.path`); the json format leaves them out
+        # (app/ecs.py, drop_ecs_only_fields).
+        structlog.contextvars.bind_contextvars(
+            request_id=request_id, http_method=request.method, url_path=request.url.path
+        )
         response = await call_next(request)
         response.headers["x-request-id"] = request_id
         return response
@@ -210,7 +220,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
         # Tells the browser this answer came from PerchTail itself, so a 502
         # about a source isn't mistaken for a proxy saying PerchTail is down
-        # (#276, frontend/src/lib/server-status.ts).
+        # (frontend/src/lib/server-status.ts).
         response.headers["X-PerchTail"] = "1"
         # API answers aren't kept by the browser or a proxy unless their
         # route says otherwise; the built frontend's static files (the mount
@@ -327,7 +337,14 @@ async def lifespan(app: FastAPI):
             "key with python -m app.rotate_credential_key. Remove it once the key is strong.",
         )
 
-    # One instance per DATA_DIR (#334): taken before anything moves files or
+    if not settings.access_cache_enabled:
+        logger.warning(
+            "startup.access_cache_disabled",
+            hint="ACCESS_CACHE_ENABLED is false: each request loads the user's access again. "
+            "Meant to isolate a problem; remove it once done.",
+        )
+
+    # One instance per DATA_DIR: taken before anything moves files or
     # opens the database, held until shutdown has finished.
     try:
         lock = instance_lock.acquire(settings)
@@ -336,7 +353,7 @@ async def lifespan(app: FastAPI):
         raise
     database_lock = None
     try:
-        # PostgreSQL (#306): a server that is too old, not UTF8 or reached
+        # PostgreSQL: a server that is too old, not UTF8 or reached
         # without a verified certificate is refused before anything is read;
         # then the same one-instance guard, in the database itself.
         check_database_server(engine, logger, settings)
@@ -376,7 +393,7 @@ def protected_paths(settings) -> list[Path]:
 @asynccontextmanager
 async def _started(app: FastAPI, settings, database_lock=None):
     report_data_layout(settings)
-    # A database migrated by a newer PerchTail (#334): refuse before
+    # A database migrated by a newer PerchTail: refuse before
     # init_db() touches it.
     check_database_revision(engine, logger)
     leftover = leftover_legacy_database(settings)
@@ -407,6 +424,23 @@ async def _started(app: FastAPI, settings, database_lock=None):
         if sign_legacy_anchor(session, marker_present=chain_marker is not None):
             logger.info("audit_purge.legacy_anchor_recorded")
         session.commit()
+        # Establish the signed chain tip (AuditChainState.tip_*) before the
+        # first verify below, only when none is stored. A migration has no
+        # chain key, so an upgraded install has the tip columns null until
+        # now; without this, verify would read a null tip with signed rows
+        # and the marker present as a truncated tail. Every later audit
+        # write keeps it current (chain_new_entry); a brand-new install has
+        # nothing signed yet, and the first seeded audit row sets it. A
+        # stored tip is left alone even when the newest row no longer
+        # matches it: that is the evidence of a deleted tail. Nor is a tip
+        # the chain marker says was established: one missing now was taken
+        # away, and verification reports it.
+        if establish_chain_tip_if_missing(audit_chain_key(), session):
+            session.commit()
+        # From now on the marker says the tip was established, so taking it
+        # away from the database can't be mistaken for an upgrade.
+        if mark_tip_established(session):
+            logger.info("audit_hash_chain.tip_established")
         # Any row still without a hash was written outside the app.
         report_unsigned_audit_rows(audit_chain_key(), session)
         # Events a migration recorded without the chain key become ordinary
@@ -430,9 +464,23 @@ async def _started(app: FastAPI, settings, database_lock=None):
                 "audit_hash_chain.marker_written", first_row_id=first_signed_row_id(session)
             )
 
+    # Maintenance turned on or off while PerchTail was stopped is audited
+    # before the first request (app/maintenance.py).
+    maintenance.state.reset()
+    maintenance.state.sync()
+    # A one-click upgrade's marker (app/upgrade.py): the new version waits in
+    # upgrade maintenance; a rollback `python -m app.upgrade_rollback` made
+    # is audited; any other version clears it.
+    upgrade_watch = None
+    with Session(engine) as session:
+        if upgrade.at_startup(session) == upgrade.IN_PROGRESS:
+            upgrade_watch = upgrade.UpgradeWatch(engine)
+    if settings.one_click_upgrade == "off":
+        logger.info("startup.one_click_upgrade_locked")
+
     store = get_scratch_store()
     # Nothing in scratch can be in use yet: whatever is there was left by a
-    # crash or a killed container (#329).
+    # crash or a killed container.
     store.clear_leftovers(protected=protected_paths(settings))
     sweep = timedelta(seconds=settings.scratch_sweep_interval_seconds)
     register_job(
@@ -446,18 +494,18 @@ async def _started(app: FastAPI, settings, database_lock=None):
     register_job(
         scheduler, "scratch_size_guard", "Scratch size guard", store.enforce_size_guard, sweep
     )
-    # Live alerts (#305): ticks every 15 s and runs a pass once the interval
+    # Live alerts: ticks every 15 s and runs a pass once the interval
     # set in Settings -> Alerts has gone by.
     register_job(scheduler, "alert_pass", "Live alerts", run_alert_pass, timedelta(seconds=15))
-    # File-name index (#304): every minute it lists whatever sources are due.
+    # File-name index: every minute it lists whatever sources are due.
     register_job(
         scheduler, "name_index_sweep", "File-name index", run_name_index_sweep, timedelta(minutes=1)
     )
-    # Background source check (#276): every minute it checks whatever is due.
+    # Background source check: every minute it checks whatever is due.
     register_job(
         scheduler, "source_checks", "Source checks", run_source_checks, timedelta(minutes=1)
     )
-    # Agent upgrades (#319): every minute it ends attempts that timed out
+    # Agent upgrades: every minute it ends attempts that timed out
     # and, inside the window, upgrades the agents set to "automatic".
     register_job(
         scheduler,
@@ -466,7 +514,7 @@ async def _started(app: FastAPI, settings, database_lock=None):
         run_scheduled_upgrades,
         timedelta(minutes=1),
     )
-    # The long-interval jobs catch up after a restart (#327): with a fresh
+    # The long-interval jobs catch up after a restart: with a fresh
     # interval on every start, a container restarted more often than the
     # interval never ran them.
     register_job(
@@ -501,22 +549,42 @@ async def _started(app: FastAPI, settings, database_lock=None):
         timedelta(days=settings.audit_integrity_check_interval_days),
         catch_up=True,
     )
-    # Scheduled backup (#334): ticks every few minutes and backs up once the
+    # Scheduled backup: ticks every few minutes and backs up once the
     # interval set in Settings -> Backups and updates has gone by; 0 is off. 24
     # hours on a new install; an install upgraded from before 0.7.0 keeps 0
     # (app/system_settings.py, backup_interval_hours).
     register_job(scheduler, "backup", "Scheduled backup", run_scheduled_backup, BACKUP_TICK)
-    # Temporary access (#247): every minute, removes the temporary grants
+    # System events (app/notifications/events.py): every minute it looks at
+    # sources, agents, the version and the key, and sends what is due to the
+    # system channels while system notifications are on.
+    notification_events.at_startup(key_strength.is_weak(settings.credential_encryption_key))
+    register_job(
+        scheduler,
+        "notification_events",
+        "System event notifications",
+        notification_events.run_notification_events,
+        timedelta(minutes=1),
+    )
+    # Temporary access: every minute, removes the temporary grants
     # whose time has passed (they already gave nothing) and audits each.
     register_temporary_access_expiry(scheduler)
     register_db_upkeep_jobs(scheduler)
-    # PostgreSQL (#306): the one-instance lock in the database is checked
+    # PostgreSQL: the one-instance lock in the database is checked
     # every minute and taken again if its connection was lost.
     instance_lock.register_database_lock_check(scheduler, database_lock)
     scheduler.start()
+    # A manual maintenance outlasts a restart: the jobs wait until it ends.
+    if maintenance.state.is_active():
+        maintenance.apply_to_scheduler(True)
+        logger.warning("startup.maintenance_active", via=maintenance.state.via())
+    if upgrade_watch is not None:
+        upgrade_watch.start()
     logger.info("startup.complete")
     yield
-    # Let running jobs and pool work finish, within a limit (#335).
+    if upgrade_watch is not None:
+        upgrade_watch.stop()
+    upgrade.driver.stop()
+    # Let running jobs and pool work finish, within a limit.
     await asyncio.to_thread(
         shutdown_background_work,
         scheduler,
@@ -536,6 +604,9 @@ app = FastAPI(
     docs_url="/docs" if _api_docs else None,
     redoc_url="/redoc" if _api_docs else None,
 )
+# Innermost: a maintenance answer still gets the security headers, the
+# request id and the client address.
+app.add_middleware(maintenance.MaintenanceMiddleware)
 app.add_middleware(OriginCheckMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestIDMiddleware)
@@ -545,6 +616,7 @@ app.add_middleware(ClientAddressMiddleware)
 app.include_router(auth_router)
 app.include_router(access_report_router)
 app.include_router(alerts_router)
+app.include_router(notifications_router)
 app.include_router(files_router)
 app.include_router(archive_router)
 app.include_router(open_progress_router)
@@ -564,6 +636,7 @@ app.include_router(agent_upgrades_router)
 app.include_router(system_settings_router)
 app.include_router(smtp_settings_router)
 app.include_router(updates_router)
+app.include_router(upgrade_router)
 app.include_router(severity_patterns_global_router)
 app.include_router(severity_patterns_source_router)
 app.include_router(redaction_rules_global_router)
@@ -571,6 +644,7 @@ app.include_router(redaction_rules_source_router)
 app.include_router(monitoring_router)
 app.include_router(metrics_router)
 app.include_router(help_router)
+app.include_router(maintenance.build_router())
 
 
 @app.exception_handler(LocalPathNotAllowedError)
@@ -587,20 +661,21 @@ path_outside_base = _path_outside_base
 async def healthz():
     """Liveness: the process is up and answers HTTP. Touches nothing else
     for a local or allowed caller, so a busy database never gets the
-    container restarted. Who may call it: app/monitoring_access.py (#366)."""
+    container restarted. Who may call it: app/monitoring_access.py."""
     return {"status": "ok"}
 
 
 @app.get("/readyz", dependencies=[Depends(require_probe_access)])
 def readyz():
-    """Readiness (#330): a database write works, DATA_DIR is writable and
-    the scheduler runs. 503, naming what failed, when any doesn't. A sync
-    endpoint, so the checks run in the thread pool. Who may call it:
-    app/monitoring_access.py (#366)."""
+    """Readiness: a database write works, DATA_DIR is writable and
+    the scheduler runs. 503, naming what failed, when any doesn't. A ready
+    answer names the running version, so an upgrade can confirm the new
+    version took over. A sync endpoint, so the checks run in the thread
+    pool. Who may call it: app/monitoring_access.py."""
     failures = readiness_failures(engine, get_settings().data_dir, scheduler)
     if failures:
         return JSONResponse(status_code=503, content={"status": "not_ready", "failed": failures})
-    return {"status": "ready"}
+    return {"status": "ready", "version": APP_VERSION}
 
 
 # Serves the built frontend SPA (see Dockerfile's node build stage) at "/".

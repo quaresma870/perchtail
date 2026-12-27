@@ -1,5 +1,5 @@
 """Moves the database, credential salt and SSH known_hosts from the pre-0.5.0
-layout into DATA_DIR (#172).
+layout into DATA_DIR.
 
 Before 0.5.0 they sat directly in the data volume (`/data/perchtail.db`,
 `/data/credential_salt`, `/data/ssh_known_hosts`) next to `logs/` and
@@ -110,7 +110,7 @@ def leftover_legacy_database(settings: Settings | None = None) -> Path | None:
 
 def secure_data_dir(settings: Settings | None = None) -> list[str]:
     """DATA_DIR holds the database, the credential salt and known_hosts:
-    only the app's own user should be able to read them (#193). Makes the
+    only the app's own user should be able to read them. Makes the
     directory 0700 and those files 0600, including ones created by earlier
     versions with the default 0644. SQLite gives its -wal/-shm files the
     database's permissions. LOG_DIR and SCRATCH_DIR get 0700 too: the logs
@@ -121,9 +121,9 @@ def secure_data_dir(settings: Settings | None = None) -> list[str]:
     failed: list[str] = []
     targets: list[tuple[Path, int]] = [
         (Path(settings.data_dir), 0o700),
-        # WinRM CA certificates per source (public, but kept like the rest, #206).
+        # WinRM CA certificates per source (public, but kept like the rest).
         (Path(settings.data_dir) / "winrm_ca", 0o700),
-        # Encrypted backups (#334, app/backup.py).
+        # Encrypted backups (app/backup.py).
         (Path(settings.backup_dir), 0o700),
         (Path(settings.log_dir), 0o700),
         (Path(settings.scratch_dir), 0o700),

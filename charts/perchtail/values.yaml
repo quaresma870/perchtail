@@ -177,9 +177,23 @@ tolerations: []
 affinity: {}
 priorityClassName: ""
 
+# The one-click upgrade (docs/kubernetes.md, "One-click upgrade"): the address
+# of the updater installed with the perchtail-updater chart, and the Secret
+# holding its token. Empty url: no updater, and nothing in the Deployment
+# changes. PerchTail's pod still gets no Kubernetes API access.
+updater:
+  # For example http://perchtail-updater.<namespace>.svc:8080
+  url: ""
+  # The Secret holding the token the updater expects (the one given to the
+  # updater chart as token.existingSecret); mounted read-only as a file.
+  existingSecret: ""
+  existingSecretKey: token
+
 probes:
-  # The first start runs the database migrations: allow it up to
-  # startup.periodSeconds x startup.failureThreshold (5 minutes).
+  # The first start runs the database migrations, and the first start after a
+  # rolled back upgrade restores the backup first: allow it up to
+  # startup.periodSeconds x startup.failureThreshold (5 minutes by default),
+  # and the updater's readyTimeout at least as long.
   startup:
     periodSeconds: 5
     failureThreshold: 60

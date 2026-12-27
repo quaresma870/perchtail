@@ -8,11 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"syscall"
 
 	"github.com/quaresma870/perchtail/agent/internal/redact"
 )
 
-// Redaction on the host (#382, #249). When redaction applies to a source,
+// Redaction on the host. When redaction applies to a source,
 // the server sends the rules in a `redact` block with every command that
 // returns content (rules per command: a rule saved on the server applies to
 // the next request, and there is no state to rebuild after a reconnect),
@@ -222,6 +223,20 @@ func failingRule(specs []redact.RuleSpec) any {
 // its last line.
 func (r *redaction) forDownload() bool { return r.opts.OutputEncoding == "source" }
 
+// isPathTooLong reports whether err says the path is too long for this
+// file system: ENAMETOOLONG, and on Windows ERROR_FILENAME_EXCED_RANGE.
+func isPathTooLong(err error) bool {
+	return errors.Is(err, syscall.ENAMETOOLONG) || isFilenameExceedsRange(err)
+}
+
+// isInvalidName reports whether err says the path can't be a name on this
+// file system: a chain of links that loops (ELOOP), or a name Windows
+// doesn't accept (InvalidNameError).
+func isInvalidName(err error) bool {
+	var name *InvalidNameError
+	return errors.As(err, &name) || errors.Is(err, syscall.ELOOP)
+}
+
 // errorResult answers a failed command: a redaction_error for a
 // redactionError, otherwise errType with the error's code.
 func errorResult(cmd Command, errType string, err error) ErrorResult {
@@ -259,6 +274,14 @@ func errorResult(cmd Command, errType string, err error) ErrorResult {
 		// as a folder and answers as for a path that isn't there.
 		real := dir.Real
 		result.Code, result.Real = "is_directory", &real
+	case isPathTooLong(err):
+		// A path too long for the file system: the server answers as for
+		// a path that isn't there, audited as path_too_long.
+		result.Code = "path_too_long"
+	case isInvalidName(err):
+		// A link that loops, or a name Windows doesn't accept: the server
+		// answers as for a path that isn't there, audited as invalid_name.
+		result.Code = "invalid_name"
 	}
 	return result
 }
@@ -386,6 +409,7 @@ func redactStream(src io.Reader, red *redaction, final bool, blockSize int, star
 	info := RedactionInfo{
 		Redacted:        true,
 		Digest:          red.rules.Digest(),
+		Engine:          redact.EngineVersion,
 		SourceSize:      redactor.SourceSize,
 		SourceOffset:    redactor.SourceOffset,
 		TrailingPartial: redactor.TrailingPartial,
@@ -420,14 +444,12 @@ func withContent(meter *readMeter, basePath string, cmd Command, redacting bool,
 	// Every read of the file, through to the member asked for, counts as
 	// progress (withProgress).
 	f := meter.meter(opened)
-	if cmd.MaxBytes > 0 {
-		st, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		if st.Size() > cmd.MaxBytes {
-			return &TooLargeError{Size: st.Size(), Limit: cmd.MaxBytes, Kind: limitFetch}
-		}
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if cmd.MaxBytes > 0 && st.Size() > cmd.MaxBytes {
+		return &TooLargeError{Size: st.Size(), Limit: cmd.MaxBytes, Kind: limitFetch}
 	}
 	name := lastSegment(cmd.Path)
 	content := func(r io.Reader) error {
@@ -456,14 +478,20 @@ func withContent(meter *readMeter, basePath string, cmd Command, redacting bool,
 			// It would carry the original, compressed.
 			return &redactionError{code: codeNotRedactable, message: "a compressed member can't be redacted unless it is asked for decompressed"}
 		}
-		return withMember(f, name, cmd.Member, func(_ archiveEntry, r io.Reader) error {
+		return withMember(f, name, cmd.Member, cmd.MaxDecompressed, func(_ archiveEntry, r io.Reader) error {
 			return content(&limitedReader{r: r, limit: cmd.MaxDecompressed, kind: limitDecompressed})
 		})
 	}
 	if redacting && (isArchiveName(name) || (cmd.Decompress == "" && isTransparentGzipName(name))) {
 		return &redactionError{code: codeNotRedactable, message: "a whole archive or compressed file can't be redacted"}
 	}
-	return content(&limitedReader{r: f, limit: cmd.MaxBytes, kind: limitFetch})
+	var stored io.Reader = f
+	if cmd.Decompress == "" {
+		// A plain file is read up to the size it had when it was opened:
+		// what is written to it since is left to the Tail.
+		stored = io.LimitReader(f, st.Size())
+	}
+	return content(&limitedReader{r: stored, limit: cmd.MaxBytes, kind: limitFetch})
 }
 
 // serveContentFetch answers a streamed fetch with a `redact` block, a
@@ -530,6 +558,7 @@ func serveFetchArchive(ctx context.Context, cfg Config, cmd Command, send func(a
 		return send(end)
 	}
 	total.Redacted, total.Digest, total.SourceOffset = true, red.rules.Digest(), total.SourceSize
+	total.Engine = redact.EngineVersion
 	return send(RedactedFetchEnd{FetchEnd: end, RedactionInfo: total})
 }
 
@@ -641,6 +670,14 @@ func sendArchiveMember(
 	if red != nil && isArchiveName(lastSegment(e.name)) {
 		return announce(e, false, "nested_archive")
 	}
+	// A member whose header declares more than the limit is left out (or,
+	// not redacted, refuses the command) before any of it is read.
+	if err := declaredTooLarge(e, maxDecompressed); err != nil {
+		if red != nil {
+			return announce(e, false, skipTooLarge)
+		}
+		return err
+	}
 	r, err := e.open()
 	if err != nil {
 		if red != nil {
@@ -749,6 +786,7 @@ func readRangeRedacted(meter *readMeter, basePath, relPath, expectReal string, o
 		DataB64:    "",
 		Redacted:   true,
 		Digest:     red.rules.Digest(),
+		Engine:     redact.EngineVersion,
 		NextOffset: offset,
 		ReadEnd:    offset,
 		HeadDigest: redact.HeadDigest(red.headKey, head, offset),
@@ -795,7 +833,15 @@ func readRangeRedacted(meter *readMeter, basePath, relPath, expectReal string, o
 		body, counts, partial := read.Data, read.Counts, read.TrailingPartial
 		readEnd := readFrom + int64(len(data))
 		next := readFrom + int64(read.End)
-		skipped := next <= offset && readEnd < size
+		// A read that stopped at the end asked for, short of a whole window
+		// (the end of a "Load earlier"), found no line to send: an empty
+		// answer, as the server's. Only a window that filled with no line
+		// ending is a long line.
+		short := readEnd >= offset+length && readEnd-offset < followWindowBytes
+		skipped := next <= offset && readEnd < size && !short
+		if next <= offset && readEnd < size && short {
+			body, counts, partial = []byte{}, map[string]int{}, 0
+		}
 		if skipped {
 			// No line ends within what was read: skip it, fail closed. The
 			// label is what was skipped, as the server's when it reads a

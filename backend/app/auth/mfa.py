@@ -57,7 +57,9 @@ def verify_totp_code(secret: str, code: str) -> bool:
     login/enrollment paths must go through _consume_totp_code instead, which
     additionally rejects a code already used for a prior step."""
     normalized = code.strip().replace(" ", "")
-    if not normalized.isdigit():
+    # ASCII first: isdigit() also takes digits of other scripts, which
+    # compare_digest refuses with an error.
+    if not (normalized.isascii() and normalized.isdigit()):
         return False
     return pyotp.TOTP(secret).verify(normalized, valid_window=_TOTP_VALID_WINDOW)
 
@@ -71,7 +73,9 @@ def _consume_totp_code(session: Session, user: User, secret: str, code: str) -> 
     otherwise be replayed, unlike a backup code, which MfaBackupCode.used_at
     already makes single-use."""
     normalized = code.strip().replace(" ", "")
-    if not normalized.isdigit():
+    # ASCII first: isdigit() also takes digits of other scripts, which
+    # compare_digest refuses with an error.
+    if not (normalized.isascii() and normalized.isdigit()):
         return False
 
     totp = pyotp.TOTP(secret)

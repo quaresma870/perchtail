@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Bulk import/export of customers, folders, sources and rules as YAML
-  // (#179). Preview first (a dry run that shows every change and every
+  // Bulk import/export of customers, folders, sources and rules as YAML.
+  // Preview first (a dry run that shows every change and every
   // problem), then apply in one go. Super admins only.
   import { api, ApiError } from '../lib/api'
   import SettingsLayout from '../lib/components/SettingsLayout.svelte'
@@ -10,7 +10,7 @@
 
   interface PlanItem {
     action: 'create' | 'update' | 'unchanged'
-    kind: 'customer' | 'folder' | 'source'
+    kind: 'customer' | 'folder' | 'source' | 'notification_channel'
     key: string
     changes: string[]
     needs_credential: boolean
@@ -35,7 +35,7 @@
   let error = ''
   let showUnchanged = false
   // Typed credentials for sources with none in the file or saved, by plan
-  // key. SSH sources can take a private key instead of a password (#196).
+  // key. SSH sources can take a private key instead of a password.
   interface TypedCredential {
     username: string
     password: string
@@ -406,7 +406,7 @@
   .key-input {
     font-family: var(--font-mono);
     font-size: 0.72rem;
-    /* A key is one long base64 run: wrap it rather than scroll (#206). */
+    /* A key is one long base64 run: wrap it rather than scroll. */
     min-height: 4.5rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;

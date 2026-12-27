@@ -35,6 +35,7 @@
     runLimited,
     type ExplorerMenu,
     type ExplorerMenus,
+    bookmarkMenu,
     lineLink,
     logLineMenu,
     tabMenu,
@@ -42,6 +43,14 @@
     type LineMenuRequest,
     type MenuEntry,
   } from '../lib/context-menu'
+  import {
+    adjacentTabKey,
+    dropSide,
+    dropTab,
+    ignoresTabShortcuts,
+    moveTabBy,
+    tabShortcut,
+  } from '../lib/viewer-shortcuts'
   import DiffPane from '../lib/components/DiffPane.svelte'
   import FindInDocumentPanel from '../lib/components/FindInDocumentPanel.svelte'
   import FindBar from '../lib/components/FindBar.svelte'
@@ -93,6 +102,9 @@
   import { parsePatternInput } from '../lib/rule-format'
   import { systemSettings } from '../lib/settings'
   import { tabKey } from '../lib/tab-key'
+  import { currentUser } from '../lib/auth'
+  import { fetchListing } from '../lib/listing'
+  import { takeOpenTabs, type SavedTab } from '../lib/reopen-tabs'
   import type { SeverityPattern, Source } from '../lib/types'
   import {
     closeTabs,
@@ -123,8 +135,8 @@
     tailStartOffset,
   } from '../lib/viewer-limits'
 
-  /** The viewer is one explorer across every source the user can see
-   * (#162): machines expand in place in the sidebar, and tabs from
+  /** The viewer is one explorer across every source the user can see:
+   * machines expand in place in the sidebar, and tabs from
    * several sources stay open side by side. Tabs live in `viewerState`
    * (lib/viewer-tabs.ts), so they also survive visiting Search or
    * Settings and coming back. `/viewer/:sourceId` only expands and
@@ -132,7 +144,7 @@
    * Search). */
   export let params: { sourceId?: string } = {}
 
-  // How often Tail polls (#254, #283): a System setting, 1 to 10 s.
+  // How often Tail polls: a System setting, 1 to 10 s.
   $: followIntervalMs = tailIntervalMs($systemSettings.tail_interval_seconds)
 
   const focusSourceId = params.sourceId ? Number(params.sourceId) : null
@@ -147,11 +159,11 @@
   $: newSlowPatterns = $slowSeverityPatterns.slice(dismissedSlowPatterns)
 
   // A failed open/reload/compare shows here, above the editor, with the
-  // server's reason -- it never replaces the explorer (#160).
+  // server's reason -- it never replaces the explorer.
   let notice: (FetchProblem & { retry?: () => void }) | null = null
 
   let paneRef: CodeMirrorPane | null = null
-  // One find bar for Find and Find all (#299). Its search is highlighted in
+  // One find bar for Find and Find all. Its search is highlighted in
   // the editor; Find all lists the matching lines below, for the search as
   // it was when Find all was pressed.
   let findOpen = false
@@ -264,7 +276,7 @@
   $: activeTab = tabs.find((t) => t.key === activeKey) ?? null
   $: activeSource = activeTab ? allSources.find((s) => s.id === activeTab.sourceId) ?? null : null
   $: canDownloadActive = activeSource?.my_capabilities?.includes('download') ?? false
-  // Redaction (#382, #249): a file the viewer got redacted is downloaded
+  // Redaction: a file the viewer got redacted is downloaded
   // redacted too, unless downloads are left out of redaction.
   $: downloadLabel = activeTab?.redacted && $systemSettings.redaction_downloads ? 'Download (redacted)' : 'Download'
   // The same list for as long as the source's patterns don't change, so
@@ -283,14 +295,14 @@
   }
   $: sourceNames = new Set(tabs.map((t) => t.sourceId)).size > 1
 
-  // Advanced filter (#274): the box filters files in the ticked sources and
+  // Advanced filter: the box filters files in the ticked sources and
   // folders instead of connections; the explorer lists every source for
   // picking, and shows the matching files once something is ticked.
   let fileQuery = ''
   // While ticking, the tree stays; the files show on "Show the files" or as
   // soon as something is typed in the filter.
   let pickingScopes = true
-  // One search (#300): with nothing ticked it searches sources and file
+  // One search: with nothing ticked it searches sources and file
   // names everywhere (SearchResults); with sources or folders ticked, their
   // files live, as before. `$advancedFilter` now means "Select" is on (the
   // checkboxes show).
@@ -299,7 +311,7 @@
   $: if ($scopes.length === 0) pickingScopes = true
   const scopeLabel = (scope: Scope) =>
     isGroupScope(scope) ? scope.name : `${sourceLabel(scope.sourceId)}${scope.path ? ` › ${scope.path}` : ''}`
-  // Which sources sit under each customer and folder (#284), from every
+  // Which sources sit under each customer and folder, from every
   // source the user can see, not only the ones the search box shows.
   $: scopeContext.set(contextFromTree(buildConnectionTree(allSources)))
   $: parsedQuery = parseQuery(fileQuery)
@@ -321,7 +333,7 @@
 
   // List or tree: the admin's default (Settings -> Explorer and limits), and -- when
   // switching is allowed -- each user's own choice, kept on the server so
-  // it follows them (#156, #273).
+  // it follows them.
   $: switchable = $systemSettings.connections_view_switchable
   $: connectionsView = switchable ? $connectionsViewPreference : $systemSettings.connections_view_default
 
@@ -329,10 +341,10 @@
     savePreference('connections_view', view)
   }
 
-  // Open folders re-list themselves (#272); the interval is a System setting.
+  // Open folders re-list themselves; the interval is a System setting.
   $: startAutoRefresh($systemSettings.explorer_refresh_seconds)
 
-  // Source statuses (#276) are re-read with the same rhythm (every minute
+  // Source statuses are re-read with the same rhythm (every minute
   // when auto-refresh is off), quietly: no "Loading…", and nothing while
   // the browser tab is hidden.
   let statusTimer: ReturnType<typeof setInterval> | null = null
@@ -557,7 +569,7 @@
       setState({ activeKey: key })
       return true
     }
-    // Bounds on one browser tab (#347): so many files open at once, and a
+    // Bounds on one browser tab: so many files open at once, and a
     // very large file only after a warning.
     if (tabLimitReached(tabs.length)) {
       notice = { message: tabLimitMessage(), retryable: false }
@@ -586,7 +598,7 @@
       }
       if (!response.ok) {
         const problem = await readFetchFailure(response, name)
-        // Gone from the source (#272): its folder is listed again, so it
+        // Gone from the source: its folder is listed again, so it
         // leaves the tree.
         if (problem.missing) refreshFolder(sourceId, parentPath(path))
         notice = {
@@ -600,7 +612,7 @@
       }
       const bytes = new Uint8Array(await response.arrayBuffer())
       // Streaming, so a character the file's end splits is completed by
-      // the first Follow answer (#254) instead of turning into two U+FFFD.
+      // the first Follow answer instead of turning into two U+FFFD.
       const decoder = new TextDecoder()
       const redaction = readRedactionHeaders(response.headers)
       const { text: content, partialChars } = decodeWithPartial(decoder, bytes, redaction.partialBytes)
@@ -647,7 +659,7 @@
     }
   }
 
-  // A file over LARGE_FILE_BYTES waiting for the reader's choice (#347):
+  // A file over LARGE_FILE_BYTES waiting for the reader's choice:
   // its end with Tail, a download, or the whole file anyway.
   // `replaceKey`: Load whole file of that tab, which holds only the end of
   // the file, rather than a new tab.
@@ -783,7 +795,7 @@
     }
   }
 
-  /** Opens only the end of a file: a large one with Tail on (#347, "Tail
+  /** Opens only the end of a file: a large one with Tail on ("Tail
    * the end"), or, without Tail, one over the `open_from_end_mb` setting,
    * which opens whole instead when it can't be read from its end. */
   async function openEnd(
@@ -961,7 +973,7 @@
       member: string | null
       name: string
       size?: number
-      // From a file's right-click menu (#287).
+      // From a file's right-click menu.
       mode?: 'open' | 'tail' | 'end' | 'compare'
     }>,
   ) {
@@ -993,7 +1005,7 @@
   }
 
   // "Compare": a one-shot snapshot of another file -- from any source, so
-  // the same log on two servers can be diffed (#162).
+  // the same log on two servers can be diffed.
   async function pickCompareTarget(sourceId: number, path: string, member: string | null, name: string) {
     try {
       const response = await trackedFetch(openUrl(sourceId, path, member), { credentials: 'include' })
@@ -1259,7 +1271,7 @@
     updateActiveTab({ following: !activeTab.following, newLines: 0 })
   }
 
-  // Incremental follow (#254). Per-tab streaming decoders, so a character
+  // Incremental follow. Per-tab streaming decoders, so a character
   // split across two answers decodes whole, and the tabs whose follow was
   // already announced (audited once, on the first poll). Not reactive.
   const followDecoders = new Map<string, TextDecoder>()
@@ -1267,7 +1279,7 @@
   // A burst bigger than one answer is read in a few more right away.
   const FOLLOW_ROUNDS_PER_TICK = 8
 
-  // The file left the source or is hidden by its rules (#272): Follow stops,
+  // The file left the source or is hidden by its rules: Follow stops,
   // the tab keeps what it had and is marked, its folder is listed again, and
   // a note says so once.
   function markMissing(tab: Tab) {
@@ -1288,7 +1300,7 @@
     let byteSize = tab.byteSize
     let followHead = tab.followHead
     let appended = ''
-    // Redacted (#382, #249): an unfinished last line is shown as a marker
+    // Redacted: an unfinished last line is shown as a marker
     // that the next answer replaces. `partialChars` is that marker's length
     // at the end of what the tab holds plus `appended`; what of it was
     // already in the content before this tick is dropped from it.
@@ -1361,7 +1373,7 @@
     // The unfinished line the answers replaced holds no newline, so the
     // newline count stays right.
     const kept = dropFromContent > 0 ? current.content.slice(0, current.content.length - dropFromContent) : current.content
-    // Tail keeps at most TAIL_MAX_LINES lines (#347): older ones go from
+    // Tail keeps at most TAIL_MAX_LINES lines: older ones go from
     // the top, and the toolbar says so.
     const newlines = (current.newlineCount ?? countNewlines(current.content)) + countNewlines(appended)
     const held = kept + appended
@@ -1398,7 +1410,7 @@
   }
 
   async function followTick() {
-    // A hidden browser tab doesn't poll, to spare the sources (#254).
+    // A hidden browser tab doesn't poll, to spare the sources.
     if (followPolling || document.hidden || !activeTab?.following) return
     followPolling = true
     const tab = activeTab
@@ -1460,11 +1472,12 @@
     }
   }
 
-  // Right-click menus (#287): one menu at a time, on a log line or a tab.
+  // Right-click menus: one menu at a time, on a log line or a tab.
   // Each entry does what its button or shortcut does.
   type OpenMenu =
     | { kind: 'line'; x: number; y: number; opener: HTMLElement; entries: MenuEntry[]; line: number; selection: string }
     | { kind: 'tab'; x: number; y: number; opener: HTMLElement; entries: MenuEntry[]; tabKey: string }
+    | { kind: 'bookmarks'; x: number; y: number; opener: HTMLElement; entries: MenuEntry[] }
     | ({ kind: 'explorer'; x: number; y: number; opener: HTMLElement } & ExplorerMenu)
   let contextMenu: OpenMenu | null = null
   let lastTabKeyMenu: number | null = null
@@ -1557,8 +1570,39 @@
       startLoaded: !startNotLoaded(activeTab),
       archiveMember: activeTab.member !== null,
       droppedLines: activeTab.droppedLines ?? 0,
+      bookmarks: activeTab.bookmarks.length,
     })
     contextMenu = { kind: 'line', ...request, entries }
+  }
+
+  // The toolbar's bookmark actions, under its button.
+  function openBookmarkMenu(event: MouseEvent) {
+    if (!activeTab) return
+    const entries = bookmarkMenu({
+      startLoaded: !startNotLoaded(activeTab),
+      droppedLines: activeTab.droppedLines ?? 0,
+      bookmarks: activeTab.bookmarks.length,
+    })
+    if (entries.length === 0) return
+    const opener = event.currentTarget as HTMLElement
+    const rect = opener.getBoundingClientRect()
+    contextMenu = { kind: 'bookmarks', x: rect.left, y: rect.bottom, opener, entries }
+  }
+
+  // Copy and clear the bookmarks, from the line's menu or the toolbar's.
+  // Copying with line numbers needs them to be the file's, as "Copy with
+  // line numbers".
+  async function runBookmarkAction(id: string) {
+    if (!activeTab || !paneRef) return
+    switch (id) {
+      case 'copy-bookmarks':
+        return copyToClipboard(() => paneRef!.copyBookmarkedLines(false))
+      case 'copy-bookmarks-with-numbers':
+        if (lineNumbersNotFiles(activeTab)) return
+        return copyToClipboard(() => paneRef!.copyBookmarkedLines(true))
+      case 'clear-bookmarks':
+        return updateActiveTab({ bookmarks: [] })
+    }
   }
 
   function tabMenuEntries(tab: Tab): MenuEntry[] {
@@ -1629,6 +1673,10 @@
       }
       case 'toggle-bookmark':
         return toggleBookmark(line)
+      case 'copy-bookmarks':
+      case 'copy-bookmarks-with-numbers':
+      case 'clear-bookmarks':
+        return runBookmarkAction(id)
       case 'go-to-line':
         return openGoToLine()
       case 'copy-link': {
@@ -1688,6 +1736,7 @@
     if (!menu) return
     if (menu.kind === 'line') void runLineMenu(id, menu.line, menu.selection)
     else if (menu.kind === 'tab') runTabMenu(id, menu.tabKey)
+    else if (menu.kind === 'bookmarks') void runBookmarkAction(id)
     else menu.run(id)
   }
 
@@ -1714,8 +1763,85 @@
     goToLineOpen = false
   }
 
+  // Alt+W, Alt+PageUp/PageDown and Alt+Shift+PageUp/PageDown, anywhere on
+  // the page but in a text field, a list box or an open dialog
+  // (lib/viewer-shortcuts.ts).
+  function runTabShortcut(event: KeyboardEvent): boolean {
+    const shortcut = tabShortcut(event)
+    if (shortcut === null || !activeTab || ignoresTabShortcuts(event.target)) return false
+    event.preventDefault()
+    // An open menu (a line's, a tab's or Bookmark actions) was built for the
+    // tab shown when it opened: close it before the shortcut changes that.
+    contextMenu = null
+    const tab = activeTab
+    switch (shortcut) {
+      case 'close':
+        closeTab(tab)
+        break
+      case 'previous':
+      case 'next': {
+        // Only shows the tab: unlike a click, never the second side of an
+        // armed Compare.
+        const key = adjacentTabKey(tabs, tab.key, shortcut === 'next' ? 1 : -1)
+        if (key !== null) setState({ activeKey: key })
+        break
+      }
+      case 'move-left':
+      case 'move-right': {
+        const moved = moveTabBy(tabs, tab.key, shortcut === 'move-right' ? 1 : -1)
+        if (moved !== tabs) setState({ tabs: moved })
+        break
+      }
+    }
+    return true
+  }
+
+  // Dragging a tab onto another puts it before or after it (the side
+  // shown while dragging); the active tab stays the same.
+  const TAB_DRAG_TYPE = 'application/x-perchtail-tab'
+  let draggedTabKey: string | null = null
+  let tabDropTarget: { key: string; side: 'before' | 'after' } | null = null
+
+  function onTabDragStart(tab: Tab, event: DragEvent) {
+    draggedTabKey = tab.key
+    event.dataTransfer?.setData(TAB_DRAG_TYPE, tab.key)
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+  }
+
+  function onTabDragOver(tab: Tab, event: DragEvent) {
+    if (draggedTabKey === null) return
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    const side = dropSide(event.clientX, rect.left, rect.width)
+    if (tabDropTarget?.key !== tab.key || tabDropTarget.side !== side) tabDropTarget = { key: tab.key, side }
+  }
+
+  function onTabDragLeave(tab: Tab, event: DragEvent) {
+    const into = event.relatedTarget as Node | null
+    if (into && (event.currentTarget as HTMLElement).contains(into)) return
+    if (tabDropTarget?.key === tab.key) tabDropTarget = null
+  }
+
+  function onTabDrop(tab: Tab, event: DragEvent) {
+    event.preventDefault()
+    const from = draggedTabKey
+    const side = tabDropTarget?.key === tab.key ? tabDropTarget.side : 'before'
+    draggedTabKey = null
+    tabDropTarget = null
+    if (from === null) return
+    const moved = dropTab(tabs, from, tab.key, side)
+    if (moved !== tabs) setState({ tabs: moved })
+  }
+
+  function onTabDragEnd() {
+    draggedTabKey = null
+    tabDropTarget = null
+  }
+
   function handleKeydown(event: KeyboardEvent) {
     if (!activeTab) return
+    if (runTabShortcut(event)) return
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
       event.preventDefault()
       openFind()
@@ -1725,10 +1851,67 @@
     }
   }
 
+  /** The file's size now, from a live listing of its folder; null when the
+   * folder doesn't list it (gone, hidden by the rules, or not reachable). */
+  async function currentSize(sourceId: number, path: string): Promise<number | null> {
+    try {
+      const listing = await fetchListing(
+        `/sources/${sourceId}/browse?path=${encodeURIComponent(parentPath(path))}`,
+      )
+      const entry = listing.entries.find((e) => e.path === path && !e.is_dir)
+      return entry ? entry.size : null
+    } catch {
+      return null
+    }
+  }
+
+  /** The tabs open when a maintenance began (lib/reopen-tabs.ts), reopened in
+   * their order, one at a time, read again from their sources with the rules
+   * and permissions of now. One that no longer opens is skipped without a
+   * word. A file opened from its end opens from its end again, with its size
+   * and the open_from_end_mb setting of now; Tail goes on from the current
+   * end. */
+  async function reopenSavedTabs(saved: SavedTab[]) {
+    let activeKey: string | null = null
+    let firstKey: string | null = null
+    for (const item of saved) {
+      if (viewerGone) return
+      if (!allSources.some((source) => source.id === item.sourceId)) continue
+      const sourceName = sourceLabel(item.sourceId)
+      const name = (item.member ?? item.path).split('/').pop() || item.path
+      let opened = false
+      if (item.member) {
+        opened = await openFile(item.sourceId, sourceName, item.path, item.member, name, undefined, true)
+      } else {
+        const size = await currentSize(item.sourceId, item.path)
+        if (size !== null) {
+          opened =
+            item.fromEnd && item.follow
+              ? await openEnd(item.sourceId, sourceName, item.path, name, size, true)
+              : await openFile(item.sourceId, sourceName, item.path, null, name, size, true, true)
+        }
+      }
+      notice = null
+      largeFile = null
+      if (!opened) continue
+      const key = tabKey(item.sourceId, item.path, item.member)
+      firstKey ??= key
+      const reopened = get(viewerState).tabs.find((t) => t.key === key)
+      if (item.follow && reopened && !reopened.following) updateTab(key, { following: true, newLines: 0 })
+      if (item.active) activeKey = key
+    }
+    const target = activeKey ?? firstKey
+    if (target) setState({ activeKey: target })
+  }
+
   onMount(async () => {
     migrateLegacyViewChoice()
     window.addEventListener('keydown', handleKeydown)
     await loadSources()
+    // Back from a maintenance: the tabs open before it.
+    const user = get(currentUser)
+    const saved = user ? takeOpenTabs(user.id) : null
+    if (saved) await reopenSavedTabs(saved)
     // Patterns changed in Settings meanwhile reach the open tabs.
     for (const sourceId of new Set(tabs.map((t) => t.sourceId))) ensureSeverityPatterns(sourceId, true)
     if (focusSourceId !== null) {
@@ -1925,10 +2108,19 @@
           <div
             class="tab"
             class:active={tab.key === activeKey}
+            class:dragging={tab.key === draggedTabKey}
+            class:drop-before={tabDropTarget?.key === tab.key && tabDropTarget.side === 'before'}
+            class:drop-after={tabDropTarget?.key === tab.key && tabDropTarget.side === 'after'}
             title={`${tab.sourceName} › ${tabPathText(tab.path, tab.member)}`}
+            draggable="true"
             on:contextmenu={(e) => onTabContextMenu(tab, e)}
             on:mousedown={onTabMouseDown}
             on:auxclick={(e) => onTabAuxClick(tab, e)}
+            on:dragstart={(e) => onTabDragStart(tab, e)}
+            on:dragover={(e) => onTabDragOver(tab, e)}
+            on:dragleave={(e) => onTabDragLeave(tab, e)}
+            on:drop={(e) => onTabDrop(tab, e)}
+            on:dragend={onTabDragEnd}
           >
             <button
               class="tab-label"
@@ -1942,8 +2134,11 @@
               {/if}
               {tab.name}
             </button>
-            <button class="close" on:click={() => closeTab(tab)} aria-label={`Close ${tab.name}`}
-              >×</button
+            <button
+              class="close"
+              on:click={() => closeTab(tab)}
+              aria-label={`Close ${tab.name}`}
+              title={tab.key === activeKey ? 'Close (Alt+W)' : 'Close'}>×</button
             >
           </div>
         {/each}
@@ -2160,7 +2355,7 @@
               Tail
             </button>
             {#if activeTab.following}
-              <!-- Only while Tail is on (#283); set under Settings -> Explorer and limits. -->
+              <!-- Only while Tail is on; set under Settings -> Explorer and limits. -->
               <span class="follow-interval" title="How often Tail checks for new lines (Settings → Explorer and limits)">
                 every {followIntervalMs / 1000} s
               </span>
@@ -2205,7 +2400,7 @@
             <button
               class="icon-btn"
               class:active={activeTab.bookmarks.length > 0}
-              title="Toggle bookmark on current line"
+              title="Toggle bookmark on current line (Ctrl+F2)"
               aria-label="Bookmark"
               on:click={() => toggleBookmark()}
             >
@@ -2214,7 +2409,7 @@
             {#if activeTab.bookmarks.length > 0}
               <button
                 class="icon-btn"
-                title="Previous bookmark"
+                title="Previous bookmark (Shift+F2)"
                 aria-label="Previous bookmark"
                 on:click={() => paneRef?.jumpToPreviousBookmark()}
               >
@@ -2222,11 +2417,20 @@
               </button>
               <button
                 class="icon-btn"
-                title="Next bookmark"
+                title="Next bookmark (F2)"
                 aria-label="Next bookmark"
                 on:click={() => paneRef?.jumpToNextBookmark()}
               >
                 <ToolbarIcon name="chevron-down" />
+              </button>
+              <button
+                class="icon-btn"
+                title="Copy or clear the bookmarks"
+                aria-label="Bookmark actions"
+                aria-haspopup="menu"
+                on:click={openBookmarkMenu}
+              >
+                <ToolbarIcon name="more" />
               </button>
             {/if}
             {#if activeSeverityPatterns.length > 0}
@@ -2308,7 +2512,7 @@
           </div>
         {/if}
         <!-- The Tail notice is anchored to the editor, not the whole area, so
-             it stays over the log when Find all is open below (#298). -->
+             it stays over the log when Find all is open below. -->
         <div class="editor-pane">
           <CodeMirrorPane
             bind:this={paneRef}
@@ -2326,6 +2530,7 @@
             on:bottom={onReachedBottom}
             on:findclosed={closeFind}
             on:menu={(e) => openLineMenu(e.detail)}
+            on:togglebookmark={(e) => toggleBookmark(e.detail)}
           />
           {#if activeTab.newLines > 0}
             <button class="jump-to-end" on:click={jumpToEnd}>
@@ -2369,7 +2574,9 @@
             ? contextMenu.label
             : contextMenu.kind === 'line'
               ? 'Line actions'
-              : 'Tab actions'}
+              : contextMenu.kind === 'bookmarks'
+                ? 'Bookmark actions'
+                : 'Tab actions'}
           opener={contextMenu.opener}
           on:select={(e) => chooseFromMenu(e.detail)}
           on:close={() => (contextMenu = null)}
@@ -2619,6 +2826,16 @@
   .tab.active {
     background: var(--bg);
   }
+  /* Where a dragged tab will land. */
+  .tab.dragging {
+    opacity: 0.5;
+  }
+  .tab.drop-before {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .tab.drop-after {
+    box-shadow: inset -2px 0 0 var(--accent);
+  }
   .tab-label {
     display: flex;
     align-items: center;
@@ -2671,7 +2888,7 @@
     color: var(--text-faint);
     white-space: nowrap;
   }
-  /* Toolbar (#286): quiet buttons, no borders; only what's on gets a fill. */
+  /* Toolbar: quiet buttons, no borders; only what's on gets a fill. */
   .btn-toggle,
   .icon-btn {
     display: inline-flex;

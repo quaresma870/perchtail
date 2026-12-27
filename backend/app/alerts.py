@@ -1,5 +1,5 @@
-"""Live alerts (#305): a webhook is called when lines matching an alert's
-query are written to the files it watches.
+"""Live alerts: the alert's notification channels are told when lines
+matching its query are written to the files it watches.
 
 A pass runs every `alerts_interval_seconds` (Settings -> Alerts, 60 s by
 default). For each enabled alert whose owner may still alert, it resolves
@@ -15,11 +15,12 @@ Each source gets at most FILES_PER_SOURCE files and SOURCE_BUDGET_SECONDS
 per alert per pass; the files checked least recently go first, so the
 rest come round on the next passes, and the backlog shows in monitoring.
 
-Matches are sent as one webhook call per alert per pass (#328): sent
-right away, retried with backoff while it fails for up to an hour
-(AlertDelivery), then dropped and counted on the alert.
+Matches are sent as one notification per alert, per channel and per pass
+(app/notifications/queue.py): sent right away, retried with backoff while
+it fails for up to an hour, then dropped and counted on the channel and the
+alert. A `webhook` channel gets the payload alerts always sent.
 
-When redaction applies to a source (#382, #249), its lines are redacted
+When redaction applies to a source, its lines are redacted
 before the query runs on them, for every alert: a value that was replaced
 can't be matched, and only redacted lines are queued and sent. They are
 redacted as the Tail's (a little is read before the offset, to know whether
@@ -42,29 +43,28 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
-from urllib.parse import urlparse
 
-import httpx
 from sqlmodel import Session, col, delete, func, select
 
 from app import system_settings
 from app.archives import is_archive, is_transparent_gzip
-from app.audit import record_audit_event
 from app.auth.models import Capability, GlobalCapability, User
 from app.auth.rbac import resolve_capability, visible_source_ids
-from app.crypto import decrypt_secret, encrypt_secret, follow_head_key
+from app.crypto import follow_head_key
 from app.db import end_transaction
 from app.logging_config import get_logger
 from app.models import (
     Alert,
-    AlertDelivery,
+    AlertChannel,
     AlertFileState,
     FileNameEntry,
     Folder,
+    NotificationDelivery,
     Protocol,
     Rule,
     Source,
 )
+from app.notifications.queue import deliver_due, flush_held, queue_for_alert
 from app.redaction import (
     UTF16_BE,
     UTF16_LE,
@@ -81,7 +81,6 @@ from app.redaction import (
 from app.redaction_rules import effective_redaction_rules, engine_rules
 from app.rules import compile_linear, glob_matches, is_visible, rules_case_insensitive
 from app.timeutils import utcnow
-from app.webhook_safety import UnsafeWebhookURLError, resolve_pinned_webhook_target
 
 logger = get_logger(__name__)
 
@@ -94,8 +93,6 @@ READ_BYTES = 1024 * 1024
 HEAD_BYTES = 64
 MAX_LINE_CHARS = 2000
 MAX_HITS_PER_DELIVERY = 50
-RETRY_FOR = timedelta(hours=1)
-_WEBHOOK_TIMEOUT_SECONDS = 10.0
 # Redacted, a read starts this much before the offset, as the Tail's
 # (app.api.archive.FOLLOW_CONTEXT_BYTES): only to know whether the offset
 # falls inside a private-key block. Never matched or sent.
@@ -673,78 +670,6 @@ def _payload(alert: Alert, hits: list[Hit]) -> dict:
     }
 
 
-def webhook_url(alert: Alert) -> str:
-    """The alert's webhook URL, decrypted. It is kept encrypted at rest and
-    never returned by the API, since its path or query often carries the
-    receiver's secret."""
-    return decrypt_secret(alert.webhook_url_encrypted)
-
-
-def set_webhook_url(alert: Alert, url: str) -> None:
-    alert.webhook_url_encrypted = encrypt_secret(url)
-
-
-def masked_webhook_url(url: str) -> str:
-    """What the API shows of a webhook URL: its scheme, host and port, with
-    the path and query left out (`https://hooks.example.com/…`)."""
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    port = f":{parsed.port}" if parsed.port else ""
-    return f"{parsed.scheme}://{host}{port}/…"
-
-
-# What the alert's owner is told when the webhook's server couldn't be
-# reached, whatever the reason (refused, timed out, reset, TLS): the same
-# words, so the answer can't be used to probe what answers where. The
-# reason goes to the server log.
-CONNECTION_FAILED = "connection failed"
-
-
-def webhook_is_insecure(url: str) -> bool:
-    """Whether the webhook URL is plain http://. New and edited alerts must
-    use https:// (app/api/alerts.py); an alert saved with http:// before
-    that keeps sending until it is edited, with a warning."""
-    return urlparse(url).scheme.lower() == "http"
-
-
-def post_webhook(url: str, payload: dict, *, alert_id: int | None = None) -> str | None:
-    """Sends one webhook call; None when it worked, else why it didn't.
-    The target is resolved and validated here, and pinned to the address
-    that validation saw (see app/webhook_safety.py: no DNS rebinding). A
-    call to a plain http:// URL logs alert.webhook_insecure (WARNING),
-    without the URL."""
-    if webhook_is_insecure(url):
-        logger.warning("alert.webhook_insecure", alert_id=alert_id)
-    try:
-        target = resolve_pinned_webhook_target(url)
-        with httpx.Client(timeout=_WEBHOOK_TIMEOUT_SECONDS) as client:
-            response = client.post(
-                target.url,
-                json=payload,
-                headers={"Host": target.host_header},
-                extensions={"sni_hostname": target.sni_hostname},
-            )
-        response.raise_for_status()
-        return None
-    except UnsafeWebhookURLError as exc:
-        return f"blocked: {exc}"
-    except httpx.HTTPStatusError as exc:
-        # Never the URL: its path or query often carries the webhook's secret,
-        # and this text is logged and shown on the alert.
-        return f"HTTP {exc.response.status_code}"
-    except httpx.HTTPError as exc:
-        text = str(exc)
-        logger.info(
-            "alert.webhook_connection_failed",
-            error_type=exc.__class__.__name__,
-            # Never the URL (see above).
-            error=None if "://" in text else text,
-        )
-        return CONNECTION_FAILED
-
-
 def sources_out_of_view(session: Session, owner: User, payload: dict) -> list[int]:
     """The sources of a queued delivery's lines that its owner can't view
     any more (or that no longer exist), sorted; empty when every line may
@@ -763,10 +688,6 @@ def sources_out_of_view(session: Session, owner: User, payload: dict) -> list[in
         ):
             lost.append(source_id if isinstance(source_id, int) else -1)
     return sorted(lost)
-
-
-def _backoff(attempts: int) -> timedelta:
-    return timedelta(minutes=min(15, 2 ** max(0, attempts - 1)))
 
 
 def _payload_as_sent(
@@ -799,90 +720,13 @@ def _payload_as_sent(
     return {**payload, "hits": hits}
 
 
-def deliver_due(session: Session) -> None:
-    """Sends (again) every delivery that's due, its lines redacted as they
-    go out when redaction applies to their source. One older than RETRY_FOR
-    is dropped and counted on its alert."""
-    now = utcnow()
-    rules_by_source: dict[int, CompiledRules | None] = {}
-    for delivery in session.exec(
-        select(AlertDelivery).where(AlertDelivery.next_attempt_at <= now)
-    ).all():
-        alert = session.get(Alert, delivery.alert_id)
-        owner = session.get(User, alert.user_id) if alert is not None else None
-        if alert is None or not alert.enabled or not owner_may_alert(owner):
-            # Turned off, or its owner may no longer alert: what was matched
-            # before doesn't go out any more either.
-            session.delete(delivery)
-            session.commit()
-            continue
-        out_of_view = sources_out_of_view(session, owner, delivery.payload)
-        if out_of_view:
-            # The lines were matched while the owner could view their
-            # source; they no longer can (or the source is gone), so the
-            # lines don't go out, and that is audited.
-            logger.warning("alert.delivery_dropped", alert_id=alert.id, source_ids=out_of_view)
-            record_audit_event(
-                session,
-                user_id=None,
-                action="alert.delivery_dropped",
-                target_type="alert",
-                target_id=alert.id,
-                metadata={
-                    "reason": "owner_cannot_view_source",
-                    "owner_id": owner.id,
-                    "source_ids": out_of_view,
-                    "attempts": delivery.attempts,
-                },
-            )
-            session.delete(delivery)
-            session.commit()
-            continue
-        try:
-            payload = _payload_as_sent(session, delivery.payload, rules_by_source)
-        except Exception as exc:  # noqa: BLE001 - fail closed: nothing goes out unredacted
-            logger.error("alert.redaction_failed", alert_id=alert.id, error=str(exc))
-            error = "redaction failed"
-        else:
-            error = post_webhook(webhook_url(alert), payload, alert_id=alert.id)
-        delivery.attempts += 1
-        if error is None:
-            logger.info("alert.webhook_sent", alert_id=alert.id, attempts=delivery.attempts)
-            alert.last_fired_at = now
-            alert.last_error = None
-            session.delete(delivery)
-        elif now - delivery.created_at >= RETRY_FOR:
-            logger.warning("alert.webhook_given_up", alert_id=alert.id, error=error)
-            alert.failed_deliveries += 1
-            alert.last_error = error
-            session.delete(delivery)
-            # A delivery that never got through is in the audit log: matched
-            # log lines that were meant to leave and didn't. Each retry
-            # before it is only in the app log.
-            record_audit_event(
-                session,
-                user_id=None,
-                action="alert.delivery_failed",
-                target_type="alert",
-                target_id=alert.id,
-                metadata={"attempts": delivery.attempts, "error": error},
-            )
-        else:
-            logger.warning("alert.webhook_failed", alert_id=alert.id, error=error)
-            alert.last_error = error
-            delivery.next_attempt_at = now + _backoff(delivery.attempts)
-            session.add(delivery)
-        session.add(alert)
-        session.commit()
-
-
 def queue_delivery(session: Session, alert: Alert, hits: list[Hit]) -> None:
-    now = utcnow()
-    session.add(
-        AlertDelivery(
-            alert_id=alert.id, payload=_payload(alert, hits), created_at=now, next_attempt_at=now
-        )
-    )
+    """One notification of these matches to each of the alert's channels
+    (the caller commits)."""
+    by_source: dict[int, int] = {}
+    for hit in hits:
+        by_source[hit.source_id] = by_source.get(hit.source_id, 0) + 1
+    queue_for_alert(session, alert, _payload(alert, hits), by_source)
 
 
 def interval(session: Session) -> timedelta:
@@ -923,6 +767,8 @@ def run_alert_pass(engine=None, *, force: bool = False) -> PassStats | None:
                     logger.exception("alert.evaluate_failed", alert_id=alert.id)
                     stats.errors.append(f"alert {alert.id}: {exc}")
                     session.rollback()
+            flush_held(session)
+            session.commit()
             deliver_due(session)
             _last_pass["at"] = utcnow()
             _last_pass["stats"] = stats
@@ -935,7 +781,8 @@ def forget_alert(session: Session, alert_id: int) -> None:
     """Drops an alert's per-file positions and pending deliveries (the
     caller deletes the alert and commits)."""
     session.execute(delete(AlertFileState).where(AlertFileState.alert_id == alert_id))
-    session.execute(delete(AlertDelivery).where(AlertDelivery.alert_id == alert_id))
+    session.execute(delete(NotificationDelivery).where(NotificationDelivery.alert_id == alert_id))
+    session.execute(delete(AlertChannel).where(AlertChannel.alert_id == alert_id))
     _forget_unreadable(lambda k: k[0] == alert_id)
 
 
@@ -951,11 +798,14 @@ def drop_scoped_alerts(session: Session, **scope: int) -> None:
 
 
 def pause_all(session: Session) -> int:
-    """Alerts turned off: drops every pending webhook call (they hold
-    matching lines) and returns how many (the caller audits and commits).
-    The alerts themselves are kept."""
-    dropped = session.exec(select(func.count()).select_from(AlertDelivery)).one()
-    session.execute(delete(AlertDelivery))
+    """Alerts turned off: drops every pending notification of an alert (they
+    hold matching lines) and returns how many (the caller audits and
+    commits). The alerts themselves are kept."""
+    pending = NotificationDelivery.alert_id.is_not(None)
+    dropped = session.exec(
+        select(func.count()).select_from(NotificationDelivery).where(pending)
+    ).one()
+    session.execute(delete(NotificationDelivery).where(pending))
     return dropped
 
 

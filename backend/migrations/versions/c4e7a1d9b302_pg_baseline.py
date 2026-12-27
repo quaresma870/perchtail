@@ -4,7 +4,7 @@ Revision ID: c4e7a1d9b302
 Revises: a7c3e9d2f514
 Create Date: 2026-11-26 12:00:00.000000
 
-PostgreSQL support (#306). A PostgreSQL database starts empty: the revisions
+PostgreSQL support. A PostgreSQL database starts empty: the revisions
 before this one were written for SQLite and do nothing on PostgreSQL
 (migrations/engines.py, sqlite_only). This one creates there the whole schema
 of a7c3e9d2f514, frozen as it was then (it doesn't follow the models), and

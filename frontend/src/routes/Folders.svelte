@@ -17,7 +17,7 @@
   let errorsById: Record<number, string> = {}
   let sources: Source[] = []
 
-  // Drag and drop (#355): a folder or a source dragged onto a folder, or
+  // Drag and drop: a folder or a source dragged onto a folder, or
   // onto the customer's top level.
   type Item = { kind: 'folder' | 'source'; id: number }
   let dragged: Item | null = null
@@ -39,7 +39,7 @@
     return map
   }
 
-  // New folder, rename and move open in a popup (#301).
+  // New folder, rename and move open in a popup.
   type Editing =
     | { kind: 'create'; name: string; parentId: number | null }
     | { kind: 'rename'; id: number; name: string }

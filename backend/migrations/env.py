@@ -33,7 +33,7 @@ class _LazyRefusalLogger:
         return getattr(_refusal_logger(), level)
 
 
-# One instance per DATA_DIR (#334): migrating while PerchTail runs on the
+# One instance per DATA_DIR: migrating while PerchTail runs on the
 # same DATA_DIR is refused, before anything is moved or migrated. Released
 # at the end of run_migrations_online().
 _lock = None
@@ -115,7 +115,7 @@ def run_migrations_online() -> None:
     connect_args = engine_options(url).get("connect_args", {})
     connectable = create_engine(url, poolclass=pool.NullPool, connect_args=connect_args)
 
-    # PostgreSQL (#306): the server is checked as at startup, and the
+    # PostgreSQL: the server is checked as at startup, and the
     # advisory lock is taken as the app takes it, so no PerchTail runs on
     # the database while it is migrated.
     try:
@@ -129,7 +129,7 @@ def run_migrations_online() -> None:
         sys.exit(1)
 
     try:
-        # A database migrated by a newer PerchTail (#334): refuse with a clear
+        # A database migrated by a newer PerchTail: refuse with a clear
         # event instead of Alembic's "Can't locate revision".
         revision = database_revision(connectable)
         if not is_known_revision(revision):

@@ -4,13 +4,14 @@
   import { currentUser } from '../lib/auth'
   import SystemSettingsPage from '../lib/components/SystemSettingsPage.svelte'
   import UpdatesCard from '../lib/components/UpdatesCard.svelte'
+  import MaintenanceCard from '../lib/components/MaintenanceCard.svelte'
   import { formatSize } from '../lib/file-details'
   import { failureText, saveSystemSettings } from '../lib/system-settings-page'
   import type { BackupInfo, SystemSettings } from '../lib/types'
 
   let saving = false
 
-  // Backups (#334): the scheduled backup's interval, hours (0 = off), and
+  // Backups: the scheduled backup's interval, hours (0 = off), and
   // the backups in BACKUP_DIR, listed only -- never downloadable.
   let backupIntervalInput = '0'
   let backupIntervalSaved = 0
@@ -52,6 +53,7 @@
 <SystemSettingsPage title="Backups and updates" {apply}>
   {#if $currentUser?.is_super_admin}
     <UpdatesCard />
+    <MaintenanceCard />
   {/if}
 
   <section class="card">

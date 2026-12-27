@@ -6,12 +6,12 @@ import "encoding/json"
 // backend/app/api/agent_ws.py.
 const OSHeader = "X-PerchTail-Agent-OS"
 
-// VersionHeader carries Version on the handshake (#215), so the server can
+// VersionHeader carries Version on the handshake, so the server can
 // show which agent version a source runs and warn when it's out of date.
 const VersionHeader = "X-PerchTail-Agent-Version"
 
 // FeaturesHeader lists, comma-separated, what this agent can do beyond the
-// basic commands (#382, #249), so the server never relies on comparing
+// basic commands, so the server never relies on comparing
 // versions (a local build reports "dev"). The server sends a `redact` block
 // only to an agent that announced FeatureRedaction.
 const FeaturesHeader = "X-PerchTail-Agent-Features"
@@ -30,6 +30,14 @@ const FeatureRedaction = "redaction/1"
 // unanswered. Only while its read moves: a read that hangs sends none.
 const FeatureProgress = "progress/1"
 
+// FeatureSize: before the first fetch_chunk of a streamed fetch of a file as
+// it is stored (no `redact` block, member or decompression) that the server
+// asked the size for (Command.Size), the agent sends
+// a FetchSize with the size of the file it opened, once the path passed every
+// check and the file is open for reading; the server shows it as the open's
+// expected size. Only indicative: the read is bounded as before.
+const FeatureSize = "size/1"
+
 // Version is set at build time by the Release workflow
 // (-ldflags "-X github.com/quaresma870/perchtail/agent/internal/agent.Version=X.Y.Z").
 // A local or CI build reports "dev", which the server doesn't compare.
@@ -43,23 +51,23 @@ type Command struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
 	Path string `json:"path"`
-	// Set on "fetch" by backends from 0.5.3 on (#205): send the file in
+	// Set on "fetch" by backends from 0.5.3 on: send the file in
 	// fetch_chunk messages of at most ChunkSize bytes, then a FetchEnd,
 	// instead of the whole file base64-encoded in one message. MaxBytes > 0
 	// refuses a larger file with an ErrorResult coded "too_large". Older
 	// backends leave both at 0 and get the single FetchResult they expect.
 	ChunkSize int64 `json:"chunk_size,omitempty"`
 	MaxBytes  int64 `json:"max_bytes,omitempty"`
-	// Set on "read_range" (#254, backends from 0.6): read up to Length bytes
+	// Set on "read_range" (backends from 0.6): read up to Length bytes
 	// from Offset, and the file's first HeadLength bytes, which tell the
 	// backend whether it is still the file the viewer has.
 	Offset     int64 `json:"offset,omitempty"`
 	Length     int64 `json:"length,omitempty"`
 	HeadLength int64 `json:"head_length,omitempty"`
-	// Set on "list" by backends from 0.7 (#347): list at most this many
+	// Set on "list" by backends from 0.7: list at most this many
 	// entries (capped at MaxListEntries; 0 means MaxListEntries).
 	MaxEntries int `json:"max_entries,omitempty"`
-	// Set on "upgrade" (#319): the version to upgrade to, and nothing else.
+	// Set on "upgrade": the version to upgrade to, and nothing else.
 	// Where the binary comes from is fixed in the agent (upgrade.go), never
 	// taken from the server.
 	Version string `json:"version,omitempty"`
@@ -101,6 +109,11 @@ type Command struct {
 	// without it, since an older server would take the message for the
 	// command's answer.
 	Progress bool `json:"progress,omitempty"`
+	// Set on a streamed "fetch" by a server that takes FetchSize messages
+	// (FeatureSize) and wants the file's size (an open): the agent sends a
+	// FetchSize before the first chunk. Never sent without it, since an
+	// older server would take the message for the command's answer.
+	Size bool `json:"size,omitempty"`
 }
 
 // DirEntryWire mirrors what collectors/agent.py's list_directory expects
@@ -109,7 +122,7 @@ type DirEntryWire struct {
 	Name  string `json:"name"`
 	IsDir bool   `json:"is_dir"`
 	Size  int64  `json:"size"`
-	// Last modification in Unix milliseconds (#273, agents from 0.6), for
+	// Last modification in Unix milliseconds (agents from 0.6), for
 	// sorting the explorer by time.
 	MTimeMs int64 `json:"mtime_ms"`
 	// Where the entry really is, relative to the base path, when a link
@@ -118,7 +131,7 @@ type DirEntryWire struct {
 	Target *string `json:"target,omitempty"`
 }
 
-// ListResult answers a "list" command. Truncated (#347) says the folder
+// ListResult answers a "list" command. Truncated says the folder
 // has more entries than were sent: the listing stopped at the entry or
 // size cap (ListDirectory). RealDir (FeatureLinks) is where the folder
 // listed really is, relative to the base path, when a link leads there.
@@ -140,13 +153,23 @@ type FetchResult struct {
 	ContentB64 string `json:"content_b64"`
 }
 
-// FetchChunk carries one piece of a streamed fetch (#205), Seq counting
+// FetchChunk carries one piece of a streamed fetch, Seq counting
 // from 0, so the agent never holds more than one chunk of the file.
 type FetchChunk struct {
 	Type    string `json:"type"`
 	ID      string `json:"id"`
 	Seq     int    `json:"seq"`
 	DataB64 string `json:"data_b64"`
+}
+
+// FetchSize tells the server, before the first FetchChunk, the size of the
+// file a streamed fetch reads (FeatureSize), when the command asked for it
+// (Command.Size). Sent once, never for a refused path, a member, a
+// decompression or a redacted read.
+type FetchSize struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Size int64  `json:"size"`
 }
 
 // FetchEnd closes a streamed fetch: Chunks messages, Size bytes in all.
@@ -159,9 +182,10 @@ type FetchEnd struct {
 	Size     int64  `json:"size"`
 }
 
-// RedactionInfo is what redacting a fetch gave (#382, #249). Redacted and
-// Digest (of the rules applied, as the server's rules_digest) are what the
-// server checks before it uses the content; SourceSize is how many bytes of
+// RedactionInfo is what redacting a fetch gave. Redacted, Digest (of the
+// rules applied, as the server's rules_digest) and Engine (the version of
+// the redaction engine that ran, redact.EngineVersion) are what the server
+// checks before it uses the content; SourceSize is how many bytes of
 // the original were read, SourceOffset where a Tail goes on from (the start
 // of an unfinished last line), TrailingPartial how many bytes at the end of
 // the content stand for that line, Counts the values replaced by rule name,
@@ -172,6 +196,7 @@ type FetchEnd struct {
 type RedactionInfo struct {
 	Redacted          bool           `json:"redacted"`
 	Digest            string         `json:"digest"`
+	Engine            int            `json:"engine"`
 	SourceSize        int64          `json:"source_size"`
 	SourceOffset      int64          `json:"source_offset"`
 	TrailingPartial   int            `json:"trailing_partial"`
@@ -231,7 +256,7 @@ type ArchiveMember struct {
 	Skipped   string `json:"skipped,omitempty"`
 }
 
-// ReadRangeResult answers a "read_range" command (#254): the file's size
+// ReadRangeResult answers a "read_range" command: the file's size
 // now, its first bytes, and the bytes read from the requested offset
 // (empty at or past the end), base64-encoded.
 type ReadRangeResult struct {
@@ -243,12 +268,13 @@ type ReadRangeResult struct {
 }
 
 // RedactedReadRangeResult answers a "read_range" command sent with a
-// `redact` block (#382, #249), as the server's redacted Tail does: the
+// `redact` block, as the server's redacted Tail does: the
 // read starts up to followContextBytes before Offset (read only to know
 // whether Offset falls inside a private key, never sent), only whole lines
 // are redacted and sent, and the first bytes of the file are never sent,
 // only their digest.
 //
+// Redacted, Digest and Engine prove the redaction, as in RedactionInfo.
 // DataB64 is the redacted content, at most maxRangeLength bytes.
 // NextOffset is where the next poll starts, in bytes of the original;
 // ReadEnd where the read stopped (more is waiting when it is below Size).
@@ -276,6 +302,7 @@ type RedactedReadRangeResult struct {
 	DataB64           string         `json:"data_b64"`
 	Redacted          bool           `json:"redacted"`
 	Digest            string         `json:"digest"`
+	Engine            int            `json:"engine"`
 	NextOffset        int64          `json:"next_offset"`
 	ReadEnd           int64          `json:"read_end"`
 	HeadDigest        string         `json:"head_digest"`
@@ -307,7 +334,10 @@ type RedactedReadRangeResult struct {
 // where it is, relative to the base path ("" for the base itself), so the
 // server checks its rules on it as a folder; agents before it answered
 // with no code and an Error ending in ": is a directory", once the path
-// was where ExpectReal said. With code "too_large", Limit says which limit was passed:
+// was where ExpectReal said. Code "path_too_long" refuses a path too long
+// for the file system, and code "invalid_name" a link that loops or a name Windows
+// doesn't accept (InvalidNameError); the server answers both as a path that isn't there, audited with that reason; an older
+// server ignores them and shows the error. With code "too_large", Limit says which limit was passed:
 // "fetch" (max_bytes, the file as stored) or "decompressed"
 // (max_decompressed, what extracting or decompressing produced); servers
 // before it guess it from the number in Error.
@@ -331,7 +361,7 @@ type Progress struct {
 	ID   string `json:"id"`
 }
 
-// Pong answers the server's application-level "ping" (#333), which it
+// Pong answers the server's application-level "ping", which it
 // sends so it can tell a dead connection from an idle one. Older agents
 // answer "ping" with an unknown_error, which proves they're alive as well.
 type Pong struct {
@@ -339,7 +369,7 @@ type Pong struct {
 	ID   string `json:"id"`
 }
 
-// UpgradeAccepted answers an "upgrade" command (#319) the agent will carry
+// UpgradeAccepted answers an "upgrade" command the agent will carry
 // out: the host allows it, the build has a signing key and To is newer than
 // From. A refusal is an ErrorResult of type "upgrade_error" with Code
 // "refused". What follows is reported with UpgradeProgress messages and, if

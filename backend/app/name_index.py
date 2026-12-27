@@ -1,4 +1,4 @@
-"""The file-name index (#304): which rule-visible files each source has,
+"""The file-name index: which rule-visible files each source has,
 with their size and modification time -- never their content. It lets the
 explorer search file names across every source without listing every server
 on every search, and lets alerts see which files grew.
@@ -34,7 +34,7 @@ from app.worker_pool import DrainablePool
 logger = get_logger(__name__)
 
 # How deep every recursive walk of a source goes (this index's and the
-# folder ZIP's, #347), a guard against links that loop back up.
+# folder ZIP's), a guard against links that loop back up.
 MAX_DEPTH = 32
 # Sources listed at once. The pool outlives each pass, so a slow source (a
 # WinRM one lists about a folder a second) only holds one worker while the
@@ -86,7 +86,7 @@ def _walk(
     pending: list[tuple[str, int]] = [("", 0)]
     unreadable = too_deep = 0
     # Folders already queued, by their identity on the source when the
-    # connector knows it (#347): a link back to one of them isn't listed
+    # connector knows it: a link back to one of them isn't listed
     # again, so a loop ends at once instead of at MAX_DEPTH.
     visited: set[str] = set()
     while pending:
@@ -258,7 +258,7 @@ def due_source_ids(session: Session) -> list[int]:
             .where(
                 Source.enabled.is_(True),
                 Source.name_index_enabled.is_(True),
-                # A source whose background check is backing off (#343)
+                # A source whose background check is backing off
                 # would only hold a worker until it times out.
                 (col(Source.check_backoff_until).is_(None)) | (Source.check_backoff_until <= now),
                 (col(Source.name_indexed_at).is_(None)) | (Source.name_indexed_at < cutoff),

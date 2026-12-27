@@ -1,7 +1,8 @@
-// Whether PerchTail itself answers (#276). Fed by the requests the app makes
+// Whether PerchTail itself answers. Fed by the requests the app makes
 // anyway; when they keep failing, a light /healthz ping with backoff takes
 // over until the server answers, and App.svelte shows a banner meanwhile.
 import { writable } from 'svelte/store'
+import { noteResponse } from './maintenance'
 
 export const serverReachable = writable(true)
 
@@ -49,7 +50,7 @@ function schedulePing(): void {
     pingTimer = null
     try {
       const response = await fetch('/healthz', { cache: 'no-store' })
-      // A browser elsewhere gets 401 from /healthz (#366), but any answer
+      // A browser elsewhere gets 401 from /healthz, but any answer
       // PerchTail marks as its own means it's back; a proxy's error isn't.
       if (response.ok || response.headers?.has('x-perchtail')) {
         noteAnswered()
@@ -69,6 +70,8 @@ export async function trackedFetch(input: string, init?: RequestInit): Promise<R
     const response = await fetch(input, init)
     if (isGatewayFailure(response)) noteUnanswered()
     else noteAnswered()
+    // A 503 `maintenance` sends the app to the maintenance page.
+    noteResponse(response)
     return response
   } catch (err) {
     noteUnanswered()

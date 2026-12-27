@@ -15,7 +15,7 @@ without request_id), nothing changes: the helpers below cost one
 ContextVar.get."""
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -115,6 +115,22 @@ def expect(size: int | None) -> None:
     control = current.get()
     if control is not None and size is not None and size >= 0:
         control.expected = size
+
+
+def expecting() -> Callable[[int], None] | None:
+    """For a size that arrives on another thread (a push agent's
+    `fetch_size`, read on the event loop, where `current` isn't set): what
+    sets the expected size of the /open in progress, as `expect` does, or
+    None without one."""
+    control = current.get()
+    if control is None:
+        return None
+
+    def set_expected(size: int) -> None:
+        if size >= 0:
+            control.expected = size
+
+    return set_expected
 
 
 def wrote(count: int) -> None:

@@ -108,7 +108,7 @@
     }
   }
 
-  // Adding a mapping opens a popup (#301).
+  // Adding a mapping opens a popup.
   let mappingOpen = false
   let mappingFormError = ''
 

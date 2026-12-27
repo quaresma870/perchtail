@@ -10,7 +10,7 @@ import type {
   BulkAgentUpgradeResult,
 } from './types'
 
-/** Push-agent upgrades from the portal (#319), Settings → Agents: what the
+/** Push-agent upgrades from the portal, Settings → Agents: what the
  * page shows and offers. The server checks everything again; this only
  * decides what to show. */
 

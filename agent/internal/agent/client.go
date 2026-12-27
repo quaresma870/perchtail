@@ -18,12 +18,12 @@ import (
 const (
 	initialBackoff = time.Second
 	maxBackoff     = 30 * time.Second
-	// A connection that stayed up this long was a good one (#333): the next
+	// A connection that stayed up this long was a good one: the next
 	// reconnect starts again from initialBackoff.
 	stableConnection = time.Minute
 )
 
-// Keepalive (#333). The agent pings the server every pingInterval and
+// Keepalive. The agent pings the server every pingInterval and
 // gives up on a connection that has been silent (no message, no pong) for
 // pongWait, so a half-open connection -- a NAT or firewall that dropped it
 // without a word -- is noticed and replaced instead of waiting forever.
@@ -69,8 +69,8 @@ func run(ctx context.Context, cfg Config, upgrades *upgrader, random func() floa
 	}
 }
 
-// backoffAfter starts the backoff over after a connection that stayed up
-// (#333): one drop after hours connected isn't a server that keeps failing.
+// backoffAfter starts the backoff over after a connection that stayed up:
+// one drop after hours connected isn't a server that keeps failing.
 func backoffAfter(backoff, connected time.Duration) time.Duration {
 	if connected >= stableConnection {
 		return initialBackoff
@@ -86,7 +86,7 @@ func nextBackoff(backoff time.Duration) time.Duration {
 	return backoff
 }
 
-// reconnectDelay spreads reconnects out (#333): a random delay between half
+// reconnectDelay spreads reconnects out: a random delay between half
 // and one and a half times the backoff, kept within initialBackoff and
 // maxBackoff, so agents that lost the server at the same moment (a
 // restart) don't all come back at the same instant. random returns a value
@@ -112,10 +112,10 @@ func connectAndServe(ctx context.Context, cfg Config, upgrades *upgrader) (time.
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+cfg.Token)
 	// The backend matches rules case-insensitively for Windows agents, as
-	// NTFS does (#189); it can only know which OS this is if told.
+	// NTFS does; it can only know which OS this is if told.
 	header.Set(OSHeader, runtime.GOOS)
 	header.Set(VersionHeader, Version)
-	header.Set(FeaturesHeader, FeatureRedaction+","+FeatureLinks+","+FeatureProgress)
+	header.Set(FeaturesHeader, FeatureRedaction+","+FeatureLinks+","+FeatureProgress+","+FeatureSize)
 
 	conn, _, err := websocket.DefaultDialer.DialContext(ctx, cfg.ServerURL, header)
 	if err != nil {
@@ -125,7 +125,7 @@ func connectAndServe(ctx context.Context, cfg Config, upgrades *upgrader) (time.
 	connectedAt := time.Now()
 	log.Printf("agent: connected to %s", cfg.ServerURL)
 
-	// A silent server is a dead one (#333): every message and every pong
+	// A silent server is a dead one: every message and every pong
 	// pushes the read deadline back; when it passes, ReadJSON fails and
 	// Run reconnects. Pings are WebSocket control frames, which any server
 	// answers, older PerchTail servers included.
@@ -137,7 +137,7 @@ func connectAndServe(ctx context.Context, cfg Config, upgrades *upgrader) (time.
 
 	// ReadJSON blocks until the backend sends something, so a stop signal
 	// (ctx cancelled) wouldn't be noticed until then and `systemctl stop`
-	// waited out its timeout (#205). Closing the connection unblocks it.
+	// waited out its timeout. Closing the connection unblocks it.
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -204,12 +204,12 @@ func connectAndServe(ctx context.Context, cfg Config, upgrades *upgrader) (time.
 			running.cancel(cmd.ID)
 			continue
 		case "ping":
-			// The server's own check that this connection is alive (#333).
+			// The server's own check that this connection is alive.
 			go func(id string) { _ = send(Pong{Type: "pong", ID: id}) }(cmd.ID)
 			continue
 		case "upgrade":
 			// Not a file command: it takes no slot, and it goes on after
-			// its first answer (#319).
+			// its first answer.
 			go upgrades.handle(connCtx, cmd, send, closeConn)
 			continue
 		}
@@ -239,7 +239,7 @@ func connectAndServe(ctx context.Context, cfg Config, upgrades *upgrader) (time.
 const maxParallelCommands = 8
 
 // commandSlots bounds the commands that run at once: maxParallelCommands
-// in all, of which at most maxParallelRedactions redact (#382, #249).
+// in all, of which at most maxParallelRedactions redact.
 type commandSlots struct {
 	all, redacting chan struct{}
 }
@@ -306,7 +306,7 @@ func (r *inflight) finish(id string) {
 
 // serveCommand answers one command through send, which writes a message
 // to the connection. A fetch the backend asked to stream goes out as
-// fetch_chunk messages and a closing FetchEnd (#205); everything else is a
+// fetch_chunk messages and a closing FetchEnd; everything else is a
 // single message from handleCommand. Only an error from send, meaning the
 // connection is broken, is returned; a failed command is answered with an
 // ErrorResult instead. When ctx is cancelled (the backend sent "cancel"),
@@ -325,8 +325,23 @@ func serveCommand(ctx context.Context, cfg Config, cmd Command, send func(any) e
 	}
 
 	var sendErr error
+	var onSize func(int64) error
+	if cmd.Size {
+		onSize = func(fileSize int64) error {
+			// The file passed every check and is open: its size goes out
+			// before the first chunk (FeatureSize), unless the fetch was
+			// cancelled meanwhile. Only when the server asked for it: an
+			// older server would take it for the command's answer.
+			if ctx.Err() != nil {
+				return errCancelled
+			}
+			sendErr = send(FetchSize{Type: "fetch_size", ID: cmd.ID, Size: fileSize})
+			return sendErr
+		}
+	}
 	seq := 0
 	chunks, size, err := streamFetch(readMeterFrom(ctx), cfg.BasePath, cmd.Path, cmd.ExpectReal, cmd.ChunkSize, cmd.MaxBytes,
+		onSize,
 		func(data []byte) error {
 			if ctx.Err() != nil {
 				return errCancelled
